@@ -11,7 +11,7 @@ internal sealed class Results
     public string Folder { get; }
     public string TextPath => Path.Combine(Folder,"summary.txt");
     readonly List<object> events = new();
-    public ReturnSummary Summary {get;}=new();
+    public ReturnSummary Summary {get;}=new(LabGuard.Scope);
     public bool Passed { get; private set; } = true;
     public bool Incomplete {get;private set;}
     public string Current {get;set;} = "pre";
@@ -25,6 +25,10 @@ internal sealed class Results
     }
     public void Record(string check, bool ok, string info="",bool pending=false)
     {
+        if(check=="END"){
+            Current="end";
+            if(ok && !Summary.AllMeasured){ok=false;info="INCOMPLETE";}
+        }
         var at=DateTimeOffset.Now;
         if(pending) Incomplete=true;
         else if(!ok) Passed=false;

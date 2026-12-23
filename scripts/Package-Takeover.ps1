@@ -70,6 +70,15 @@ try{
     $env:DOTNET_HOST_TRACE='1';$env:DOTNET_HOST_TRACEFILE=$trace
     & $exe --selfcheck | Out-Host
     if($LASTEXITCODE){throw "Portable selfcheck failed: $LASTEXITCODE"}
+    $checks=@(Get-ChildItem -Path (Join-Path $release 'selfcheck/*/result.txt') -File)
+    if($checks.Count -ne 1 -or [IO.File]::ReadAllText($checks[0].FullName).Trim() -cne 'XZ2 本机离线 · WG 仅自检 · AWG 仅自检'){
+        throw 'Portable selfcheck summary does not match both protocols'
+    }
+    $report=Get-Content -LiteralPath (Join-Path $checks[0].DirectoryName 'results.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    if(!$report.passed -or !$report.finished -or $report.scope -ne 'offline' -or
+      ($report.events.Where({$_.check -ceq 'DRY_NO_TUN' -and $_.state -ceq 'PASS'}).mode -join ',') -cne 'wg,awg'){
+        throw 'Portable selfcheck JSON does not match both protocols'
+    }
     $evidence=[IO.File]::ReadAllText($trace)
     foreach($module in @("host\fxr\$RuntimeVersion\hostfxr.dll","shared\Microsoft.NETCore.App\$RuntimeVersion\coreclr.dll","shared\Microsoft.WindowsDesktop.App\$RuntimeVersion\PresentationFramework.dll")){
         if(!$evidence.Contains((Join-Path $runtime $module),[StringComparison]::OrdinalIgnoreCase)){throw "App-local load not verified for $module"}

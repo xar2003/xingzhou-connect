@@ -39,6 +39,31 @@ PersistentKeepalive = 25
 """;
 Node wg = Import.Parse(input, "样例");
 {
+    var dry=new Xingzhou.Desktop.ReturnSummary("offline");
+    dry.Note("pre","BEGIN","PASS");
+    dry.Note("wg","DRY_NO_TUN","PASS");
+    dry.Note("awg","DRY_NO_TUN","PASS");
+    dry.Note("awg","END","PASS");
+    Check(dry.AllMeasured && dry.Text()=="XZ2 本机离线 · WG 仅自检 · AWG 仅自检","dry end is not a protocol measurement");
+    var pre=new Xingzhou.Desktop.ReturnSummary("offline");
+    pre.Note("pre","PRECHECK_CONFLICT","FAIL");
+    Check(!pre.AllMeasured && pre.Text().Contains("WG 未执行 · AWG 未执行 · PRECHECK_CONFLICT"),"precheck does not claim a takeover");
+    string[] common=["BASELINE","PROFILE_DPAPI","TRAY_READY","BROKER_UAC_TUN","WINDOWS_TCP_UDP","TRAY_HIDDEN","SAME_TCP_ACROSS_TRAY","PROCESS_DENY","SITE_ALLOW","SITE_DENY","RUNTIME_SITE_ACK","RUNTIME_SITE_OPEN","ALLOW_AFTER_DENY","AFTER_RULES","CORE_STILL_RUNNING","NORMAL_DISCONNECT","ADAPTER_REMOVED","DNS_ADDRESS_GATEWAY_RESTORED","IPV4_ROUTE_TABLE_RESTORED","BEST_ROUTES_RESTORED","PRIOR_CORE_RETAINED","TEMPORARY_PROFILE_REMOVED"];
+    var full=new Xingzhou.Desktop.ReturnSummary("offline");
+    foreach(var step in common.Concat(new[]{"LOCAL_ENCRYPTED_PEER","PUBLIC_ROUTES_AND_TUN_DNS","TUN_DNS"}))full.Note("wg",step,"PASS");
+    Check(!full.AllMeasured && full.Text().Contains("WG 未完成"),"missing OS resolver is incomplete");
+    full.Note("wg","WINDOWS_RESOLVER","PASS");
+    Check(full.AllMeasured && full.Text().Contains("WG 通过 / 恢复正常 · AWG 未执行"),"full takeover and recovery");
+    full.Note("wg","ADAPTER_REMOVED","FAIL");
+    Check(!full.AllMeasured && full.Text().Contains("恢复待核实"),"incomplete adapter removal");
+    var lan=new Xingzhou.Desktop.ReturnSummary("lan");
+    foreach(var step in common.Concat(new[]{"NODE_DNS_TLS","ORIGINAL_ROUTES_DNS_UNCHANGED","TUN_DNS_ISOLATED_CONTROL"}))lan.Note("awg",step,"PASS");
+    Check(!lan.AllMeasured,"LAN requires standard DNS evidence");
+    lan.Note("awg","TUN_DNS_53","REVIEW");
+    lan.Note("awg","END","PARTIAL");
+    Check(lan.AllMeasured && lan.Text().Contains("AWG 部分通过 / 恢复正常"),"LAN inconclusive DNS retained");
+}
+{
     string link = "Xingzhou.Tests.Broker." + Guid.NewGuid().ToString("N");
     using var server = new NamedPipeServerStream(link,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
         PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
