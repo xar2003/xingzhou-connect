@@ -17,6 +17,12 @@ internal static class Entry
             if (args.Length == 1 && args[0] == "--verify-packages")
             {
                 foreach (string m in new[] { "wg", "awg", "tcp" }) parts.VerifyBundled(m);
+                foreach (var arch in new[] { "amd64", "arm64" })
+                {
+                    var image = Deployment.ReadImage(Deployment.Embedded(typeof(App).Assembly, arch), arch);
+                    var manual = Path.Combine(AppContext.BaseDirectory, "server", "xz-server-linux-" + arch);
+                    if (File.Exists(manual) && !SHA256.HashData(image).SequenceEqual(SHA256.HashData(File.ReadAllBytes(manual)))) return 7;
+                }
                 return 0;
             }
             var app = new App();

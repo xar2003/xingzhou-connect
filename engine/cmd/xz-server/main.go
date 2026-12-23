@@ -28,7 +28,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port 51820 --client 10.99.0.2 --dns 1.1.1.1]  |  trial SOURCE_IP --host LAN_IP [options]  |  version")
+var release = "0.1.0-preview.3"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -63,7 +64,7 @@ func command(args []string) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "version":
-			fmt.Println("XINGZHOU server 0.1.0-preview.2")
+			fmt.Println("XINGZHOU server", release)
 			return nil
 		case "serve":
 			return serve()
@@ -80,23 +81,7 @@ func command(args []string) error {
 		}
 		return trial(o, addr, "trial-"+o.Mode)
 	}
-	if args[0] != "install" && args[0] != "plan" {
-		return usage
-	}
-	o, e := parse(args[1:])
-	if e != nil {
-		return e
-	}
-	fmt.Printf("Protocol %s  ·  Endpoint %s:%d/udp  ·  Peer %s/32\n", o.Mode, o.Host, o.Port, o.Client)
-	fmt.Println("No changes to firewall, SSH, NAT, or kernel forwarding. Permit the selected UDP port in your provider firewall.")
-	if e = preflight(o); e != nil {
-		return e
-	}
-	if args[0] == "plan" {
-		fmt.Println("Preflight passed. No files written.")
-		return nil
-	}
-	return install(o)
+	return manageServer(args)
 }
 func serve() error {
 	dir := os.Getenv("CREDENTIALS_DIRECTORY")
@@ -161,7 +146,7 @@ func serve() error {
 func main() {
 	debug.SetTraceback("none")
 	if e := command(os.Args[1:]); e != nil {
-		fmt.Fprintln(os.Stderr, e)
+		fmt.Fprintln(os.Stderr, "XZ_SERVER:", e)
 		os.Exit(1)
 	}
 }

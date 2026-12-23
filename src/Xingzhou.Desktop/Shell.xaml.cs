@@ -227,7 +227,7 @@ public partial class Shell : Window
             rows.Children.Add(Divider());
             Option("\uE8F1", "手动填写", "输入服务器地址、端口和密钥。", "手动配置", () => NewNode());
             rows.Children.Add(Divider());
-            Option("\uE968", "从服务器开始", "为新主机准备部署命令和独立配置。", "部署指南", () => Go(5));
+            Option("\uE968", "从服务器开始", "通过 SSH 安装服务并加密保存配对节点。", "一键部署", () => Go(5));
             Body.Children.Add(PanelCard(rows, 24));
         }
         else

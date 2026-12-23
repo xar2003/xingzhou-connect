@@ -4,7 +4,7 @@ param([string]$RuntimeRoot=(Join-Path $env:ProgramFiles 'dotnet'),[ValidatePatte
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $stage=Join-Path $root artifacts/takeover
-$label='Xingzhou-Windows-Check-0.1.0-preview.2-x64'
+$label='Xingzhou-Windows-Check-0.1.0-preview.3-x64'
 $release=Join-Path $stage $label
 $i=1
 while((Test-Path -LiteralPath $release) -or (Test-Path -LiteralPath "$release.zip") -or (Test-Path -LiteralPath "$release.zip.sha256")){
@@ -16,7 +16,7 @@ $exe=Join-Path $release Xingzhou.Takeover.exe
 Copy-Item -LiteralPath (Join-Path $stage 'portable/app/Xingzhou.Takeover.exe') -Destination $exe
 Copy-Item -LiteralPath (Join-Path $root docs/TAKEOVER.md) -Destination (Join-Path $release 'README.md')
 $instructions=@'
-行舟 Windows 接管验收  ·  0.1.0-preview.2  ·  x64
+行舟 Windows 接管验收  ·  0.1.0-preview.3  ·  x64
 
 1. 在没有重要业务的 Windows 10/11 x64 测试机上解压整个 ZIP 到本机可写文件夹。
 2. 保持一张有 IPv4 默认网关的网卡在线。无需连接树莓派，无需安装 .NET。

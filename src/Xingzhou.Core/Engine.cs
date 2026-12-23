@@ -93,6 +93,50 @@ public sealed class Engine(Components components)
         finally { await Finish(proc); }
     }
 
+    // The LAN challenge only exists on the paired private deployment. This
+    // path never starts a TUN, asks for elevation or changes the default NIC.
+    internal async Task<string[]> VerifyLan(Node node, Adapter nic, CancellationToken stop)
+    {
+        Validation.Check(node);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        timeout.CancelAfter(TimeSpan.FromSeconds(35));
+        using var child = Launch(node.Mode, "trial");
+        try
+        {
+            var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            var stdout = child.StandardOutput.ReadToEndAsync(timeout.Token);
+            await SendAsync(child, node, nic, timeout.Token);
+            child.StandardInput.Close();
+            await child.WaitForExitAsync(timeout.Token);
+            await errors;
+            var lines = (await stdout).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (child.ExitCode != 0) throw new InputError("局域网收发未通过，请检查服务、来源地址、密钥和 UDP 端口。");
+            CheckTrialReport(node.Mode, lines);
+            return lines;
+        }
+        catch (OperationCanceledException) { throw new InputError("通道测试超时或已取消，未切换网络。"); }
+        finally { await Finish(child); }
+    }
+
+    public static void CheckTrialReport(string mode, string[] lines)
+    {
+        const string invalid = "通道测试记录不完整，不能确认结果。";
+        if (mode is not ("wg" or "awg") || lines.Length != 5) throw new InputError(invalid);
+        bool dns = true, verified = false;
+        for (int i = 0; i < 2; i++)
+        {
+            string transport = i == 0 ? "tcp" : "udp";
+            if (!Regex.IsMatch(lines[i], $@"\ATRIAL {mode} {transport} 4/4 [0-9]{{1,6}}\.[0-9]{{2}} ms\z")) throw new InputError(invalid);
+            string prefix = $"PROBE {i + 1} ";
+            if (!lines[i + 2].StartsWith(prefix, StringComparison.Ordinal)) throw new InputError(invalid);
+            string result = lines[i + 2][prefix.Length..];
+            if (result is not ("VERIFIED" or "DNS_FAILED" or "TLS_FAILED")) throw new InputError(invalid);
+            dns &= result == "DNS_FAILED";
+            verified |= result == "VERIFIED";
+        }
+        if (lines[4] != "EGRESS " + (verified ? "VERIFIED" : dns ? "DNS_FAILED" : "TLS_FAILED")) throw new InputError(invalid);
+    }
+
     // Only this broker may start a real TUN. Everything before elevation is
     // independently checked a second time under the same Windows user.
     internal async Task Run(Node n, StreamWriter output, Stream commands, CancellationToken stop)
@@ -143,7 +187,8 @@ public sealed class Engine(Components components)
             while (!channel.IsCancellationRequested)
             {
                 string? line = await child.StandardOutput.ReadLineAsync(channel.Token);
-                if (line == null) {
+                if (line == null)
+                {
 #if XZ_LAB
                     if(child.HasExited) LabGuard.Stage="CHILD_"+child.ExitCode;
 #endif
@@ -175,21 +220,21 @@ public sealed class Session : IAsyncDisposable
 {
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
-    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
     // CurrentUserOnly on the client compares the token's default *owner*
     // (often Administrators after UAC). Bind the authenticated pipe to
     // the user SID of the exact desktop process, even across elevation.
     public static bool MatchesDesktop(NamedPipeClientStream pipe, Process parent)
     {
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out uint pid) || pid!=parent.Id || parent.HasExited ||
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) || pid != parent.Id || parent.HasExited ||
             !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
-            parent.SessionId!=Process.GetCurrentProcess().SessionId) return false;
-        using var me=WindowsIdentity.GetCurrent();
-        if (me.User is not {} sid || !sid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
+            parent.SessionId != Process.GetCurrentProcess().SessionId) return false;
+        using var me = WindowsIdentity.GetCurrent();
+        if (me.User is not { } sid || !sid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
         if (!OpenProcessToken(parent.SafeHandle, 0x0008 /* TOKEN_QUERY */, out var token)) return false;
-        using(token)
-        using(var peer=new WindowsIdentity(token.DangerousGetHandle()))
-            return peer.User is {} peerSid && sid.Equals(peerSid) && !parent.HasExited;
+        using (token)
+        using (var peer = new WindowsIdentity(token.DangerousGetHandle()))
+            return peer.User is { } peerSid && sid.Equals(peerSid) && !parent.HasExited;
     }
     static string Channel(Guid id) => "Xingzhou.Connect." + id.ToString("N");
     readonly Guid token = Guid.NewGuid();
@@ -280,7 +325,9 @@ public sealed class Session : IAsyncDisposable
         if (broker != null)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            try { await broker.WaitForExitAsync(timeout.Token);
+            try
+            {
+                await broker.WaitForExitAsync(timeout.Token);
 #if XZ_LAB
                 try{LabGuard.Stage+="_"+broker.ExitCode;}catch(System.ComponentModel.Win32Exception){LabGuard.Stage+="_UNKNOWN";}
 #endif
@@ -300,7 +347,7 @@ public sealed class Session : IAsyncDisposable
         using var pipe = new NamedPipeClientStream(".", Channel(token), PipeDirection.InOut, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Identification);
         await pipe.ConnectAsync(5000);
-        if (!MatchesDesktop(pipe,parent)) return 4;
+        if (!MatchesDesktop(pipe, parent)) return 4;
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
         using var stop = new CancellationTokenSource();
         try

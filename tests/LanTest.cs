@@ -22,6 +22,17 @@ internal static class LanTest
             var node = Import.Parse(new string(temp, 0, n), "LAN test");
             Array.Clear(temp);
             if (node.Mode != protocol || node.Host != endpoint || node.Port.ToString() != port) return 4;
+            return await FromNode(artifacts, node, ip);
+        }
+        catch (Exception e) { Console.Error.WriteLine("LAN profile failed (" + e.GetType().Name + ")."); return 9; }
+    }
+    internal static async Task<int> FromNode(string artifacts, Node node, string ip)
+    {
+        try
+        {
+            var protocol = node.Mode;
+            var endpoint = node.Host;
+            if (protocol is not ("wg" or "awg") || !DeployTarget.PrivateV4(ip) || !DeployTarget.PrivateV4(endpoint)) return 2;
             var adapters = from nic in NetworkInterface.GetAllNetworkInterfaces()
                            where nic.OperationalStatus == OperationalStatus.Up && nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet
                            let props = nic.GetIPProperties()

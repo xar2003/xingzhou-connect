@@ -29,12 +29,15 @@ try {
         $null=New-Item -ItemType Directory -Path $source -Force
         $restore+=@('--source',$source,'-p:NuGetAudit=false')
     }
-    foreach($proj in 'tests/Xingzhou.Tests.csproj','src/Xingzhou.Desktop/Xingzhou.Desktop.csproj'){
+    foreach($proj in 'tests/Xingzhou.Tests.csproj','src/Xingzhou.Desktop/Xingzhou.Desktop.csproj','validation/ServiceUi/ServiceUi.csproj'){
         Invoke-Required dotnet (@('restore',$proj)+$restore)
     }
     Invoke-Required dotnet @('build','tests/Xingzhou.Tests.csproj','--no-restore','-c','Release','--nologo','-v','quiet')
     Invoke-Required dotnet @('tests/bin/Release/net10.0-windows/Xingzhou.Tests.dll',(Join-Path $stage 'packages'))
     Invoke-Required dotnet @('publish','src/Xingzhou.Desktop/Xingzhou.Desktop.csproj','-c','Release','-r','win-x64','--self-contained','false','--no-restore','--nologo','-v','quiet','-o',$desktop)
+    # Smoke the WPF event wiring with no remote target or live network operation.
+    Invoke-Required dotnet @('build','validation/ServiceUi/ServiceUi.csproj','-m:1','--no-restore','-c','Release','--nologo','-v','quiet')
+    Invoke-Required dotnet @('validation/ServiceUi/bin/Release/net10.0-windows/win-x64/ServiceUi.dll','--controls')
     $exe=Join-Path $desktop 'Xingzhou.Connect.exe'
     Invoke-Required $exe @('--verify-packages')
     Invoke-Required $exe @('--render',$preview)

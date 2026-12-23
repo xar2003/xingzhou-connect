@@ -37,7 +37,7 @@ try {
             Invoke-GoChecked vet -mod=readonly -p 4 -tags "$tags,xz_$mode,xz_test" .
         }
         Invoke-GoChecked build -mod=readonly -p 4 -trimpath -buildvcs=false -tags "$tags,xz_$mode" -ldflags='-s -w -checklinkname=0 -buildid=' -o $exe .
-        if((& $exe version) -cne "XINGZHOU 0.1.0-preview.2 $mode"){throw 'Unexpected engine version'}
+        if((& $exe version) -cne "XINGZHOU 0.1.0-preview.3 $mode"){throw 'Unexpected engine version'}
         $archive=Join-Path $pkgs "xz-$mode.zip"
         $stream=[IO.File]::Open($archive,[IO.FileMode]::Create)
         try{

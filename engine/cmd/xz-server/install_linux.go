@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/xar2003/xingzhou-connect/engine/internal/gateway"
+	"io"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,27 +19,85 @@ import (
 	"time"
 )
 
+// No shell or inherited systemctl environment in the privileged helper.
 func ctl(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 42*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
-	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "SYSTEMD_PAGER="}
+	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "SYSTEMD_PAGER=", "SYSTEMD_COLORS=0"}
 	c.Dir = "/"
-	out, e := c.Output()
-	return strings.TrimSpace(string(out)), e
+	b, e := c.Output()
+	return strings.TrimSpace(string(b)), e
 }
-
-func busy(port uint16) bool {
-	for _, path := range []string{"/proc/net/udp", "/proc/net/udp6"} {
-		raw, e := os.ReadFile(path)
+func systemBase() error {
+	if os.Geteuid() != 0 {
+		return errors.New("SUDO_REQUIRED: use sudo on the target host")
+	}
+	if info, e := os.Stat("/run/systemd/system"); e != nil || !info.IsDir() {
+		return errors.New("SYSTEMD_REQUIRED")
+	}
+	out, e := ctl("--version")
+	f := strings.Fields(out)
+	if e != nil || len(f) < 2 {
+		return errors.New("SYSTEMD_REQUIRED")
+	}
+	v, _ := strconv.Atoi(f[1])
+	if v < 247 {
+		return errors.New("SYSTEMD_REQUIRED: version 247 or newer")
+	}
+	for _, p := range []string{"/run", "/etc", "/etc/systemd", "/etc/systemd/system", wantsDir, "/usr", "/usr/local", "/usr/local/lib"} {
+		if !ownedDir(p, 0) {
+			return errors.New("UNSAFE_DIRECTORY: system directories must be local and owned by root")
+		}
+	}
+	return nil
+}
+func getUnit() (map[string]string, error) {
+	const fields = "LoadState,ActiveState,SubState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,Names"
+	raw, e := ctl("show", "--property="+fields, serviceName)
+	if e != nil {
+		return nil, errors.New("SYSTEMD_QUERY")
+	}
+	m := map[string]string{}
+	for _, line := range strings.Split(raw, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			m[k] = v
+		}
+	}
+	if m["LoadState"] == "" || m["ActiveState"] == "" {
+		return nil, errors.New("SYSTEMD_QUERY")
+	}
+	return m, nil
+}
+func unitOwned(u map[string]string) bool {
+	return u["LoadState"] == "loaded" && u["FragmentPath"] == unitPath && u["DropInPaths"] == "" && u["NeedDaemonReload"] == "no" && u["Names"] == serviceName
+}
+func freeLayout() error {
+	for _, path := range []string{configDir, imagesDir, unitPath, bootLink, unitPath + ".d", "/run/systemd/system/" + serviceName + ".d", "/usr/lib/systemd/system/" + serviceName + ".d"} {
+		if !absent(path) {
+			return errors.New("CONFLICT: existing deployment, unit or override")
+		}
+	}
+	u, e := getUnit()
+	if e != nil {
+		return e
+	}
+	if u["LoadState"] != "not-found" || u["ActiveState"] != "inactive" {
+		return errors.New("CONFLICT: existing systemd unit")
+	}
+	return nil
+}
+func portBusy(port uint16) bool {
+	for _, p := range []string{"/proc/net/udp", "/proc/net/udp6"} {
+		raw, e := os.ReadFile(p)
 		if e != nil {
-			if path == "/proc/net/udp6" && errors.Is(e, fs.ErrNotExist) {
+			if p == "/proc/net/udp6" && errors.Is(e, fs.ErrNotExist) {
 				continue
 			}
 			return true
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			f := strings.Fields(line)
+		for _, l := range strings.Split(string(raw), "\n") {
+			f := strings.Fields(l)
 			if len(f) > 1 && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", port)) {
 				return true
 			}
@@ -43,92 +105,237 @@ func busy(port uint16) bool {
 	}
 	return false
 }
-func preflight(o gateway.Options) error {
-	if err := o.Check(); err != nil {
-		return err
-	}
-	if _, e := os.Stat("/run/systemd/system"); e != nil {
-		return errors.New("a systemd host is required")
-	}
-	data, e := ctl("--version")
-	fields := strings.Fields(data)
-	if e != nil || len(fields) < 2 {
-		return errors.New("cannot identify systemd")
-	}
-	version, _ := strconv.Atoi(fields[1])
-	if version < 247 {
-		return errors.New("systemd 247 or newer required")
-	}
-	if busy(o.Port) {
-		return errors.New("UDP port occupied or unavailable")
-	}
-	if e = production(o).vacant(); e != nil {
+func preflight(t target) error {
+	if e := freeLayout(); e != nil {
 		return e
 	}
-	for _, path := range []string{filepath.Dir(serviceConfig), filepath.Dir(serviceBin), "/etc/systemd/system/" + title + ".service.d"} {
-		if _, e = os.Lstat(path); !errors.Is(e, fs.ErrNotExist) {
-			return errors.New("dedicated directory exists; manual review required")
+	if t.Source.IsValid() {
+		matched := false
+		addrs, e := net.InterfaceAddrs()
+		if e != nil {
+			return e
+		}
+		for _, a := range addrs {
+			p, e := netip.ParsePrefix(a.String())
+			if e != nil {
+				continue
+			}
+			if p.Addr() == t.Source {
+				return errors.New("LAN_LOCAL_SOURCE")
+			}
+			if p.Addr() == t.Opt.Host && p.Contains(t.Source) && p.Bits() >= 8 && p.Bits() <= 30 {
+				matched = true
+			}
+		}
+		if !matched {
+			return errors.New("LAN_PATH: the private address and allowed client must be on the same local network")
 		}
 	}
-	for _, dir := range []string{"/etc", "/etc/systemd", "/etc/systemd/system", "/usr/local", "/usr/local/lib"} {
-		info, e := os.Lstat(dir)
-		if e != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
-			return errors.New("unsafe or missing system directory")
-		}
-	}
-	current, e := ctl("show", "--property=LoadState", "--value", title+".service")
-	if e != nil || current != "not-found" {
-		return errors.New("unit exists or cannot verify systemd status")
+	if portBusy(t.Opt.Port) {
+		return errors.New("PORT_BUSY: choose a free UDP port")
 	}
 	return nil
 }
-
-func install(o gateway.Options) (err error) {
-	if os.Geteuid() != 0 {
-		return errors.New("install requires sudo")
+func manageServer(args []string) error {
+	if len(args) == 0 {
+		return usage
+	}
+	action := args[0]
+	if action == "version" || action == "serve" {
+		return usage
+	}
+	var targetSpec target
+	var expect, receipt string
+	var err error
+	switch action {
+	case "status":
+		if len(args) != 1 {
+			return usage
+		}
+	case "plan", "install":
+		if targetSpec, err = parseTarget(args[1:]); err != nil {
+			return err
+		}
+	default:
+		if expect, receipt, err = parseChange(args); err != nil {
+			return err
+		}
+	}
+	if err = systemBase(); err != nil {
+		return err
 	}
 	syscall.Umask(0022)
-	p := production(o)
-	tx := new(staged)
-	preserve := false
-	defer func() {
-		if !preserve {
-			tx.rollback()
+	if action != "status" && action != "plan" {
+		unlock, e := lockManager()
+		if e != nil {
+			return e
 		}
-	}()
-	if err = makeFolder(filepath.Dir(p.config), 0700, tx); err != nil {
+		defer unlock()
+		// A disappearing SSH session must not skip commit or rollback.
+		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
+	}
+	if action == "install" || action == "plan" {
+		if err = preflight(targetSpec); err != nil {
+			return err
+		}
+		if action == "plan" {
+			r := report{State: "planned", Mode: targetSpec.Opt.Mode, Host: targetSpec.Opt.Host.String(), Port: targetSpec.Opt.Port, Version: release}
+			if targetSpec.Source.IsValid() {
+				r.Source = targetSpec.Source.String()
+			}
+			return printReport(r)
+		}
+		if err = install(targetSpec); err != nil {
+			return err
+		}
+		return showReport()
+	}
+	if action == "status" && absent(registryPath) {
+		if err = freeLayout(); err != nil {
+			return err
+		}
+		return printReport(report{State: "absent"})
+	}
+	m, c, err := readDeployment()
+	if err != nil {
 		return err
 	}
-	if err = makeFolder(filepath.Dir(p.bin), 0755, tx); err != nil {
+	if action == "status" {
+		return showReport()
+	}
+	if m.stamp() != expect {
+		return stale
+	}
+	if m.Pending != nil && action != "rollback" {
+		return recovery
+	}
+	switch action {
+	case "claim", "ack":
+		if m.ClientHash == "" {
+			return errors.New("NO_PENDING_CLIENT")
+		}
+		if action == "claim" {
+			st, e := os.Stdout.Stat()
+			if e != nil || st.Mode()&os.ModeCharDevice != 0 {
+				return errors.New("PIPE_REQUIRED: client material cannot be printed to the terminal")
+			}
+			data, e := trustedFile(pendingClient, 0600, 8192, m.ClientHash)
+			if e != nil {
+				return e
+			}
+			defer clear(data)
+			_, e = os.Stdout.Write(data)
+			return e
+		}
+		if receipt != m.ClientHash {
+			return errors.New("BAD_RECEIPT")
+		}
+		if err = finishClaim(m); err != nil {
+			return err
+		}
+	case "restart":
+		if !bootOwned() {
+			return unsafeState
+		}
+		if err = restartAndCheck(m.Current, c); err != nil {
+			return err
+		}
+	case "upgrade", "rollback":
+		if err = replaceImage(m, c, action == "rollback"); err != nil {
+			return err
+		}
+	case "uninstall":
+		if err = uninstall(m); err != nil {
+			return err
+		}
+		return printReport(report{State: "absent"})
+	default:
+		return usage
+	}
+	return showReport()
+}
+func install(t target) (err error) {
+	c, cli, err := t.generate()
+	if err != nil {
 		return err
 	}
-	self, err := os.Open("/proc/self/exe")
+	defer clear(cli)
+	conf, err := encode(c)
+	if err != nil {
+		return err
+	}
+	defer clear(conf)
+	info, self, err := installerImage()
 	if err != nil {
 		return err
 	}
 	defer self.Close()
-	if err = p.stage(o, self, tx); err != nil {
-		return errors.New("cannot write node files; stopped before activation")
+	m := registry{Schema: 1, ID: newID(), Current: info, UnitHash: digest([]byte(unit)), ConfigHash: digest(conf), ClientHash: digest(cli)}
+	raw, err := encode(m)
+	if err != nil {
+		return err
 	}
+	tx := new(staged)
+	committed := false
+	defer func() {
+		if !committed {
+			tx.rollback()
+			for _, p := range tx.files {
+				if !absent(p) {
+					err = recovery
+					return
+				}
+			}
+		}
+	}()
+	if err = makeFolder(configDir, 0700, tx); err != nil {
+		return err
+	}
+	if err = makeFolder(imagesDir, 0755, tx); err != nil {
+		return err
+	}
+	for _, v := range []struct {
+		dst    string
+		reader io.Reader
+		mode   os.FileMode
+	}{
+		{serviceConfig, bytes.NewReader(conf), 0600},
+		{pendingClient, bytes.NewReader(cli), 0600},
+		{registryPath, bytes.NewReader(raw), 0600},
+		{info.path(), self, 0755},
+		{unitPath, strings.NewReader(unit), 0644},
+	} {
+		if err = tx.put(v.dst, v.reader, v.mode); err != nil {
+			return errors.New("STAGING: could not write managed files")
+		}
+	}
+	if err = os.Symlink(info.filename(), serviceBin); err != nil {
+		return err
+	}
+	tx.files = append(tx.files, serviceBin)
+	for _, dir := range []string{configDir, imagesDir, filepath.Dir(unitPath)} {
+		if err = syncDir(dir); err != nil {
+			return err
+		}
+	}
+	// Validate the actual fragment and drop-ins before enabling or starting.
+	committed = true
 	if _, err = ctl("daemon-reload"); err == nil {
-		_, err = ctl("enable", "--now", title+".service")
-		if err == nil {
-			_, err = ctl("is-active", "--quiet", title+".service")
+		if _, _, err = readDeployment(); err == nil {
+			if err = os.Symlink(unitPath, bootLink); err == nil {
+				if err = syncDir(wantsDir); err == nil {
+					if _, err = ctl("daemon-reload"); err == nil {
+						err = restartAndCheck(info, c)
+					}
+				}
+			}
 		}
 	}
 	if err != nil {
-		_, _ = ctl("disable", "--now", title+".service")
-		state, e := ctl("show", "--property=ActiveState", "--value", title+".service")
-		if e != nil || state != "inactive" && state != "failed" {
-			preserve = true
-			return errors.New("activation failed; cleanup unconfirmed, preserved files for review")
+		if cleanupErr := uninstall(m); cleanupErr != nil {
+			return recovery
 		}
-		tx.rollback()
-		preserve = true
-		_, _ = ctl("daemon-reload")
-		return errors.New("service startup failed; inspected stopped state and attempted rollback")
+		return errors.New("INSTALL_ROLLED_BACK: activation failed; removed this attempt and verified absence")
 	}
-	preserve = true
-	fmt.Printf("Service ready. Client file: %s (mode 0600, root only). Transfer privately, then remove the export after checking your backup.\n", p.export)
 	return nil
 }

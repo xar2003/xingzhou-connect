@@ -1,6 +1,11 @@
 using System.Text;
 using Xingzhou;
 
+if (args.Length>0 && args[0]=="--service-lab")
+{
+    Environment.ExitCode=await ServiceLab.Run(args[1..]);
+    return;
+}
 if (args is ["--lan", var artifacts, var mode, var host, var port, var source])
 {
     Environment.ExitCode = await LanTest.Run(artifacts, mode, host, port, source);
@@ -22,6 +27,54 @@ void Refuse(Action action, string title)
     catch (Exception ex) when (ex is InputError or CryptographicException or InvalidDataException)
     { Check(true, title); return; }
     throw new Exception("Not rejected: " + title);
+}
+{
+    var target=new DeployTarget("192.0.2.45",22,"root","","","wg",51820);
+    Check(DeployTarget.PrivateV4("172.16.0.1")&&DeployTarget.PrivateV4("172.31.255.9")&&DeployTarget.PrivateV4("10.40.0.2")&&
+          DeployTarget.PrivateV4("192.168.55.30")&&!DeployTarget.PrivateV4("172.32.0.1")&&!DeployTarget.PrivateV4(target.Host),"LAN boundary");
+    foreach(var invalid in new[]{target with{User="u;false"},target with{Host="127.0.0.1"},target with{Port=53},target with{SshPort=70000},
+        target with{Mode="tcp"},target with{Identity=@"\\server\share\id"},target with{KnownHosts="../keys"}})
+        Refuse(invalid.Check,"invalid SSH deployment target");
+    var empty=new ServerState{State="absent"};
+    empty.Validate(target,"");
+    Refuse(()=>(empty with{Port=443}).Validate(target,""),"absent with live endpoint");
+    string a=new string('a',64),b=new string('b',64);
+    var fresh=new ServerState{State="planned",Host=target.Host,Mode=target.Mode,Port=target.Port,Version="0.1-preview"};
+    fresh.Validate(target,"");
+    Refuse(()=>(fresh with{Enabled=true}).Validate(target,""),"plan cannot be enabled");
+    var ready=fresh with{State="ready",ID=a[..32],Stamp=b[..32],Active=true,Enabled=true,PID=42,SHA256=a};
+    ready.Validate(target,"");
+    var state=new DeploymentPlan(target,"example","arm64",b,ready);
+    Check(!state.CanInstall&&state.CanUpgrade&&!state.CanRollback,"upgrade only");
+    Check(!(state with{Remote=ready with{CanClaim=true}}).CanUpgrade,"collect before replacing service");
+    var saved=ready with{Previous="0.1-old",PreviousHash=b};
+    saved.Validate(target,"");
+    Check((state with{Remote=saved}).CanRollback&&!(state with{Remote=saved}).CanUpgrade,"previous is rollback");
+    var recovery=ready with{State="recovery",Recoverable=true,Active=false,PID=0};
+    recovery.Validate(target,"");
+    Check((state with{Remote=recovery}).CanRollback&&!(state with{Remote=recovery}).CanUpgrade,"pending recovery path");
+    foreach(var invalid in new[]{ready with{State="stopped"},ready with{Enabled=false},ready with{PID=0},ready with{Mode="awg"},
+        ready with{Port=1234},ready with{Source="192.168.35.1"},ready with{ID="bad"},ready with{Stamp=null!},
+        ready with{Version="../wrong"},ready with{Previous="0.1",PreviousHash=a},ready with{PreviousHash=b},ready with{SHA256=b.ToUpperInvariant()}})
+        Refuse(()=>invalid.Validate(target,""),"inconsistent server confirmation");
+    Refuse(()=>Deployment.ReadImage(new MemoryStream(new byte[26]),"arm64"),"truncated helper");
+    foreach(var cpu in new[]{"arm64","amd64"}){
+        byte[] elf=new byte[1<<20];
+        new byte[]{127,69,76,70,2,1}.CopyTo(elf,0);
+        elf[18]=cpu=="arm64"?(byte)183:(byte)62;
+        Check(Deployment.ReadImage(new MemoryStream(elf),cpu).Length==elf.Length,"server architecture");
+        Refuse(()=>Deployment.ReadImage(new MemoryStream(elf),cpu=="arm64"?"amd64":"arm64"),"wrong architecture");
+    }
+}
+{
+    string[] trial={"TRIAL wg tcp 4/4 6.10 ms","TRIAL wg udp 4/4 9.15 ms","PROBE 1 VERIFIED","PROBE 2 TLS_FAILED","EGRESS VERIFIED"};
+    Engine.CheckTrialReport("wg",trial);
+    Refuse(()=>Engine.CheckTrialReport("awg",trial),"protocol mismatch");
+    Refuse(()=>Engine.CheckTrialReport("wg",trial[..4]),"partial run");
+    Refuse(()=>Engine.CheckTrialReport("wg",[trial[1],trial[0],..trial[2..]]),"mixed trial");
+    Refuse(()=>Engine.CheckTrialReport("wg",[..trial[..4],"EGRESS DNS_FAILED"]),"contradictory egress");
+    Refuse(()=>Engine.CheckTrialReport("wg",[trial[0].Replace("4/4","3/4"),..trial[1..]]),"incomplete exchange");
+    Engine.CheckTrialReport("wg",[..trial[..2],"PROBE 1 DNS_FAILED","PROBE 2 DNS_FAILED","EGRESS DNS_FAILED"]);
 }
 string Secret() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 string input = $"""

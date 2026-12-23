@@ -20,8 +20,10 @@
     <Content Include="../../browser/*" Link="browser/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" ExcludeFromSingleFile="true"/>
     <EmbeddedResource Include="../../artifacts/packages/xz-*.zip" LogicalName="engines.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../artifacts/packages/catalog.json" LogicalName="engines.catalog.json" />
+    <EmbeddedResource Include="../../artifacts/server/xz-server-linux-amd64" LogicalName="server.xz-server-linux-amd64" />
+    <EmbeddedResource Include="../../artifacts/server/xz-server-linux-arm64" LogicalName="server.xz-server-linux-arm64" />
   </ItemGroup>
-  <Target Name="RequireComponents" BeforeTargets="BeforeBuild" Condition="!Exists('../../artifacts/packages/catalog.json')">
-    <Error Text="Build the three engines first with scripts/Build-Engines.ps1." />
+  <Target Name="RequireComponents" BeforeTargets="BeforeBuild" Condition="!Exists('../../artifacts/packages/catalog.json') Or !Exists('../../artifacts/server/xz-server-linux-arm64') Or !Exists('../../artifacts/server/xz-server-linux-amd64')">
+    <Error Text="Build engines and Linux images first with scripts/Build-Engines.ps1 and scripts/Build-Server.ps1." />
   </Target>
 </Project>

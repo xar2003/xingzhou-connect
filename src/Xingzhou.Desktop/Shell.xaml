@@ -26,7 +26,7 @@
         <StackPanel DockPanel.Dock="Bottom" Margin="8,0">
           <Border Height="1" Background="#DFE8EA" Margin="0,0,0,16"/>
           <TextBlock x:Name="FootName" FontWeight="SemiBold" Text="本机配置" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-          <TextBlock x:Name="Version" Text="0.1.0  ·  预览版" Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="12"/>
+          <TextBlock x:Name="Version" Text="0.1.0  ·  预览 3" Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="12"/>
         </StackPanel>
         <StackPanel x:Name="Nav"/>
       </DockPanel>

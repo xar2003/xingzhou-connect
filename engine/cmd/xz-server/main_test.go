@@ -23,38 +23,22 @@ func TestPlanAndStage(t *testing.T) {
 	}
 	for _, mode := range []string{"wg", "awg"} {
 		o, e := parse([]string{"--host", "192.0.2.9", "--port", "44055", "--mode", mode})
-		if e != nil {
-			t.Fatal(e)
+		if e != nil || o.Mode != mode || o.Port != 44055 {
+			t.Fatal("parse")
 		}
 		dir := t.TempDir()
-		file := func(s string) string { return filepath.Join(dir, s) }
-		p := layout{file("service.json"), file("node"), file("service"), file("export.conf")}
+		path := filepath.Join(dir, "owned")
 		tx := new(staged)
-		if e = p.stage(o, strings.NewReader("test"), tx); e != nil {
-			t.Fatal(e)
-		}
-		vals, e := os.ReadFile(p.config)
-		if e != nil {
-			t.Fatal(e)
-		}
-		var cfg gateway.Config
-		if json.Unmarshal(vals, &cfg) != nil || cfg.Options != o {
-			t.Fatal("server config")
-		}
-		client, _ := os.ReadFile(p.export)
-		if !bytes.Contains(client, []byte("Endpoint = 192.0.2.9:44055")) {
-			t.Fatal("wrong endpoint")
-		}
-		if e = p.stage(o, strings.NewReader("overwrite"), new(staged)); e == nil {
+		if tx.put(path, strings.NewReader("test"), 0600) != nil || tx.put(path, strings.NewReader("overwrite"), 0600) == nil {
 			t.Fatal("overwriting existing setup")
 		}
-		old, _ := os.ReadFile(p.export)
-		if !bytes.Equal(client, old) {
-			t.Fatal("client changed")
+		old, _ := os.ReadFile(path)
+		if !bytes.Equal(old, []byte("test")) {
+			t.Fatal("changed file")
 		}
 		tx.rollback()
-		list, _ := os.ReadDir(dir)
-		if len(list) != 0 {
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
 			t.Fatal("rollback incomplete")
 		}
 	}

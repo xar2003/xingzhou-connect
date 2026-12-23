@@ -15,7 +15,7 @@ $patterns=[ordered]@{
 }
 $bad=[Collections.Generic.List[string]]::new()
 $expected='^(\.editorconfig|\.gitattributes|\.gitignore|Directory\.Build\.props|NuGet\.Config|README\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
-$expected=$expected.Replace('src/[A-Za-z0-9._/-]+','validation/(?:(?:Core|Windows)/[A-Za-z0-9._-]+\.(?:cs|csproj)|Invoke-LanTest\.ps1)|src/[A-Za-z0-9._/-]+')
+$expected=$expected.Replace('src/[A-Za-z0-9._/-]+','validation/(?:(?:Core|Windows|ServiceUi)/[A-Za-z0-9._-]+\.(?:cs|csproj)|Invoke-LanTest\.ps1)|src/[A-Za-z0-9._/-]+')
 Push-Location $root
 try{
     if(Test-Path -LiteralPath (Join-Path $root '.git')){
@@ -25,10 +25,13 @@ try{
         $files=@(Get-ChildItem -LiteralPath $root -Force -File -Recurse|ForEach-Object{[IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')})
     }
     foreach($required in @('engine/go.mod','engine/go.sum','engine/cmd/xz-server/main.go','engine/cmd/xz-server/install_linux.go',
-        'engine/cmd/xz-server/service.go','engine/cmd/xz-server/install_other.go','engine/cmd/xz-server/main_test.go',
+        'engine/cmd/xz-server/service.go','engine/cmd/xz-server/managed.go','engine/cmd/xz-server/managed_test.go',
+        'engine/cmd/xz-server/files_linux.go','engine/cmd/xz-server/lifecycle_linux.go','engine/cmd/xz-server/install_other.go','engine/cmd/xz-server/main_test.go',
         'engine/main.go','engine/entry.go','engine/internal/gateway/gateway.go','engine/internal/udpbind/bind.go','src/Xingzhou.Desktop/App.xaml',
         'engine/lab_isolated_windows.go','engine/lab_portable_windows.go','engine/lab_windows.go','validation/Windows/LabEntry.cs',
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
+        'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs',
+        'validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }

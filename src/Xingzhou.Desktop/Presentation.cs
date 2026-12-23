@@ -38,6 +38,31 @@ public partial class Shell
         Go(3); Draw("browser");
         Go(4); Draw("components");
         Go(5); Draw("server");
+#if !XZ_LAB
+        var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
+        var example = new ServerState { State = "planned", Version = "0.1.0-preview.3", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
+        Go(5); Draw("server-plan");
+        previewDeployment = previewDeployment with
+        {
+            Remote = example with
+            {
+                State = "ready",
+                ID = current.ToString("N"),
+                PID = 2431,
+                Active = true,
+                Enabled = true,
+                SHA256 = new string('a', 64),
+                Previous = "0.1.0-preview.3-rc1",
+                PreviousHash = new string('b', 64)
+            }
+        };
+        Go(5); Draw("server-active");
+        previewDeployment = previewDeployment with { Target = target with { Host = "192.168.42.20" }, Remote = previewDeployment.Remote with { Host = "192.168.42.20", Source = "192.168.42.21" } };
+        nodes[current] = nodes[current] with { Host = "192.168.42.20" };
+        Go(5); Draw("server-lan");
+        previewDeployment = null;
+#endif
     }
     static IEnumerable<DependencyObject> All(DependencyObject obj)
     {
