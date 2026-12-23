@@ -12,6 +12,34 @@ import (
 	"time"
 )
 
+func TestWebTrial(t *testing.T) {
+	const nonce = "ab23ab23ab23ab23ab23ab23ab23ab23"
+	for _, tc := range []struct {
+		host, token string
+		ok          bool
+	}{
+		{"allow.xz.test", nonce, true},
+		{"deny.xz.test", nonce, true}, // client must block this before the gateway
+		{"pick.xz.test", nonce, true},
+		{"external.example.com", nonce, false},
+		{"allow.xz.test", "untrusted", false},
+	} {
+		reader, writer := net.Pipe()
+		_ = reader.SetDeadline(time.Now().Add(2 * time.Second))
+		fwd := WithTrialCheck(func(context.Context, string, netip.AddrPort, net.Conn) { t.Error("trial target escaped") })
+		go func() { defer writer.Close(); fwd(context.Background(), "tcp4", trialWeb, writer) }()
+		_, err := io.WriteString(reader, "GET /"+tc.token+" HTTP/1.1\r\nHost: "+tc.host+"\r\nConnection: close\r\n\r\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil || tc.ok != strings.HasSuffix(string(b), nonce) || !tc.ok && len(b) > 0 {
+			t.Fatalf("bad trial response for %s", tc.host)
+		}
+	}
+}
+
 func TestAddresses(t *testing.T) {
 	for _, s := range []string{"0.0.0.0", "127.0.0.1", "::1", "100.64.1.2", "10.1.0.4", "172.16.0.1", "192.168.0.1", "169.254.169.254", "168.63.129.16", "198.18.1.1", "224.0.0.251", "255.255.255.255", "192.0.2.1", "::ffff:10.0.0.1"} {
 		if Public(netip.MustParseAddr(s)) {

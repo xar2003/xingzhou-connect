@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName Condition="'$(TestScope)'=='isolated'">Xingzhou.Isolated</AssemblyName>
+    <AssemblyName Condition="'$(TestScope)'=='portable'">Xingzhou.Takeover</AssemblyName>
+    <RootNamespace>Xingzhou.Desktop</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>../../assets/sail.ico</ApplicationIcon>
+    <StartupObject>Xingzhou.Desktop.LabEntry</StartupObject>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <AppHostDotNetSearch Condition="'$(TestScope)'=='portable'">AppRelative;Global</AppHostDotNetSearch>
+    <AppHostRelativeDotNet Condition="'$(TestScope)'=='portable'">runtime</AppHostRelativeDotNet>
+    <PublishTrimmed>false</PublishTrimmed>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <DefineConstants>$(DefineConstants);XZ_LAB</DefineConstants>
+    <DefineConstants Condition="'$(TestScope)'=='isolated'">$(DefineConstants);XZ_LAN_LAB</DefineConstants>
+    <Catalog>../../artifacts/takeover/$(TestScope)/packages</Catalog>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Xingzhou.LabCore.csproj" />
+    <Resource Include="../../assets/sail.ico" Link="sail.ico" />
+    <ApplicationDefinition Include="../../src/Xingzhou.Desktop/App.xaml" Link="App.xaml"/>
+    <Page Include="../../src/Xingzhou.Desktop/Shell.xaml" Link="Shell.xaml"/>
+    <Compile Include="../../src/Xingzhou.Desktop/*.cs" Exclude="../../src/Xingzhou.Desktop/App.xaml.cs" Link="Product/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Catalog)/xz-*.zip" LogicalName="engines.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Catalog)/catalog.json" LogicalName="engines.catalog.json" />
+  </ItemGroup>
+  <Target Name="CheckScope" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(TestScope)'!='portable' AND '$(TestScope)'!='isolated'" Text="Specify a test scope." />
+    <Error Condition="!Exists('$(Catalog)/catalog.json')" Text="Use Build-Takeover.ps1 first."/>
+  </Target>
+</Project>

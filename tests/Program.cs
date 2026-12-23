@@ -38,6 +38,20 @@ Endpoint = 192.0.2.12:51001
 PersistentKeepalive = 25
 """;
 Node wg = Import.Parse(input, "样例");
+{
+    string link = "Xingzhou.Tests.Broker." + Guid.NewGuid().ToString("N");
+    using var server = new NamedPipeServerStream(link,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
+        PipeOptions.FirstPipeInstance | PipeOptions.CurrentUserOnly | PipeOptions.Asynchronous);
+    using var client = new NamedPipeClientStream(".",link,PipeDirection.InOut,PipeOptions.Asynchronous,
+        System.Security.Principal.TokenImpersonationLevel.Identification);
+    using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    await Task.WhenAll(server.WaitForConnectionAsync(timer.Token),client.ConnectAsync(4000,timer.Token));
+    using var currentProcess = Process.GetCurrentProcess();
+    Check(Session.MatchesDesktop(client,currentProcess),"broker same user, owner, session, image and PID");
+    using var another = Process.GetProcesses().First(p=>p.Id!=currentProcess.Id);
+    Check(!Session.MatchesDesktop(client,another),"reject different desktop process");
+    Console.WriteLine("PASS desktop broker identity and mismatched pipe PID");
+}
 Node awg = Import.Parse(input.Replace("MTU = 1380", "MTU = 1380\nH1=301\nH2=302\nH3=303\nH4=304\nS1=8\nS2=8"), "测试备用");
 Check(wg is { Protocol: Protocol.WireGuard, Port: 51001, Address: "10.99.0.2", SecondaryDNS: "1.0.0.1" }, "wg import");
 Check(awg.Mode == "awg" && awg.Parameters.Count == 6, "awg import");

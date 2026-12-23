@@ -19,7 +19,12 @@ public sealed class Components
         getBundled = open;
         using var input = getBundled("catalog.json");
         catalog = JsonSerializer.Deserialize<EngineInfo[]>(input) ?? throw new InputError("缺少内核索引。");
-        if (!catalog.Select(e => e.Mode).Order().SequenceEqual(new[] { "awg", "tcp", "wg" }) ||
+#if XZ_LAB
+        string[] modes = ["awg", "wg"];
+#else
+        string[] modes = ["awg", "tcp", "wg"];
+#endif
+        if (!catalog.Select(e => e.Mode).Order().SequenceEqual(modes) ||
             catalog.Any(e => e.Size is < 1 or > 60000000 || e.Hash.Length != 64 || e.ZipHash.Length != 64))
             throw new InputError("内核索引无效。");
     }

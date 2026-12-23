@@ -63,7 +63,7 @@ func command(args []string) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "version":
-			fmt.Println("XINGZHOU server 0.1.0-preview.1")
+			fmt.Println("XINGZHOU server 0.1.0-preview.2")
 			return nil
 		case "serve":
 			return serve()

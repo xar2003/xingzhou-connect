@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Xingzhou</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <DefineConstants>$(DefineConstants);XZ_LAB</DefineConstants>
+    <DefineConstants Condition="'$(TestScope)'=='isolated'">$(DefineConstants);XZ_LAN_LAB</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Xingzhou.Core/*.cs" Link="Product/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

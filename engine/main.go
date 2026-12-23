@@ -67,6 +67,10 @@ func (p profile) config(tunEnabled bool) obj {
 }
 
 func create(ctx context.Context, p profile, tunEnabled bool) (*box.Box, error) {
+	return createConfigured(ctx, p, p.config(tunEnabled))
+}
+
+func createConfigured(ctx context.Context, p profile, config obj) (*box.Box, error) {
 	i, o, e := inbound.NewRegistry(), outbound.NewRegistry(), endpoint.NewRegistry()
 	tun.RegisterInbound(i)
 	direct.RegisterOutbound(o)
@@ -78,7 +82,7 @@ func create(ctx context.Context, p profile, tunEnabled bool) (*box.Box, error) {
 	transport.RegisterTLS(d)
 	local.RegisterTransport(d)
 	ctx = box.Context(ctx, i, o, e, d, service.NewRegistry(), certificate.NewRegistry())
-	raw, err := json.Marshal(p.config(tunEnabled))
+	raw, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +141,11 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 		_, err = fmt.Fprintln(w, probe(ctx, b, nil), flavor)
 		return err
 	}
+	return controlLoop(ctx, cancel, reader, w, b, func(ctx context.Context) string { return probe(ctx, b, nil) })
+}
+
+func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.Reader, w io.Writer, b *box.Box, check func(context.Context) string) error {
+	var err error
 	if _, err = fmt.Fprintln(w, "STARTED", flavor); err != nil {
 		return err
 	}
@@ -167,7 +176,7 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 		}
 	}()
 	for ctx.Err() == nil {
-		status := probe(ctx, b, nil)
+		status := check(ctx)
 		if ctx.Err() != nil {
 			break
 		}
@@ -182,7 +191,7 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 	return nil
 }
 
-func main() {
+func programMain() {
 	debug.SetTraceback("none")
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println("XINGZHOU", version, flavor)

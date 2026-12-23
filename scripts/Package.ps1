@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $stage=Join-Path $root artifacts
-$label='Xingzhou-Connect-0.1.0-preview.1'
+$label='Xingzhou-Connect-0.1.0-preview.2'
 $release=Join-Path $stage $label
 $i=1
 while((Test-Path -LiteralPath $release) -or (Test-Path -LiteralPath "$release.zip") -or (Test-Path -LiteralPath "$release.zip.sha256")){

@@ -44,7 +44,9 @@ public partial class Shell : Window
             current = nodes.Keys.FirstOrDefault();
             bridge = new BrowserBridge(Dispatcher, () => session != null && status is "已连接" or "DNS 待核实" or "TLS 待核实" ? Selected : null, AskSite,
                 () => { if (page == 3 && !busy) Go(3); });
+#if !XZ_LAB
             bridge.Start();
+#endif
             AllowDrop = true;
             PreviewDragOver += (_, e) =>
             {
@@ -274,7 +276,12 @@ public partial class Shell : Window
             await active.Connect(current, n, updates);
         }
         catch (OperationCanceledException) { message = "连接已取消。"; }
-        catch (Exception e) { message = Message(e); error = true; }
+        catch (Exception e) {
+#if XZ_LAB
+            LabGuard.ClientFailure=LabGuard.Stage+" "+LabGuard.Cause(e);
+#endif
+            message = Message(e); error = true;
+        }
         finally
         {
             try { await active.DisposeAsync(); } catch (Exception e) { message = Message(e); error = true; }

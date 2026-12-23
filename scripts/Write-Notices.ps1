@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Destination)
+param([Parameter(Mandatory)][string]$Destination,[switch]$Portable)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $stage=Join-Path $root artifacts
@@ -10,6 +10,7 @@ $goRoot=(& go env GOROOT)
 if($LASTEXITCODE){throw 'Go toolchain unavailable'}
 $modules=@{}
 $images=@('engines/xz-wg.exe','engines/xz-awg.exe','engines/xz-tcp.exe','server/xz-server-linux-arm64','server/xz-server-linux-amd64')
+if($Portable){$images=@('takeover/xz-portable-wg.exe','takeover/xz-portable-awg.exe')}
 foreach($image in $images){
     $meta=& go version -m (Join-Path $stage $image)
     if($LASTEXITCODE){throw "Missing build information for $image"}

@@ -7,11 +7,16 @@ public sealed class Engine(Components components)
 {
     public static string ActiveConflict()
     {
+#if XZ_LAN_LAB
+        // Only the separate LAN test assembly embeds isolated-only engines.
+        return LabGuard.Conflict();
+#else
         var conflict = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up &&
            (n.Name.Equals("XingzhouConnect", StringComparison.OrdinalIgnoreCase) ||
             Regex.IsMatch(n.Description, @"(?i)(sing-tun|wireguard|wintun|amneziawg)") ||
             n.Name.Equals("tun0", StringComparison.OrdinalIgnoreCase))).ToArray();
         return conflict.Length == 0 ? "" : "已有隧道在线。请先结束原连接，行舟不会替你断开。";
+#endif
     }
     static void RequireSafeNetwork()
     {
@@ -93,16 +98,32 @@ public sealed class Engine(Components components)
     internal async Task Run(Node n, StreamWriter output, Stream commands, CancellationToken stop)
     {
         Validation.Check(n);
+#if XZ_LAB
+        if (LabGuard.CheckTarget(n) != "") throw new InputError("测试网卡或环境已变化。");
+#endif
         RequireSafeNetwork();
+#if XZ_LAN_LAB
+        var adapter = LabGuard.OnLink(n);
+#else
         var adapter = Adapter.Pick(n.InterfaceId, Adapter.List());
+#endif
         stop.ThrowIfCancellationRequested();
+#if XZ_LAB
+        LabGuard.Stage="LAUNCH";
+#endif
         using var child = Launch(n.Mode, "run");
         using var channel = CancellationTokenSource.CreateLinkedTokenSource(stop);
         Task? receiver = null;
         try
         {
             var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+#if XZ_LAB
+            LabGuard.Stage="FRAME";
+#endif
             await SendAsync(child, n, adapter, stop);
+#if XZ_LAB
+            LabGuard.Stage="FIRST_REPLY";
+#endif
             receiver = Task.Run(async () =>
             {
                 try
@@ -122,7 +143,16 @@ public sealed class Engine(Components components)
             while (!channel.IsCancellationRequested)
             {
                 string? line = await child.StandardOutput.ReadLineAsync(channel.Token);
-                if (line == null) break;
+                if (line == null) {
+#if XZ_LAB
+                    if(child.HasExited) LabGuard.Stage="CHILD_"+child.ExitCode;
+#endif
+                    break;
+                }
+#if XZ_LAN_LAB
+                if (line.StartsWith("APPLIED ", StringComparison.Ordinal))
+                    await output.WriteLineAsync("DNS_WFP "+await DnsEvidence.Read());
+#endif
                 if (line == "STARTED " + n.Mode || line == "VERIFIED " + n.Mode || line == "DNS_FAILED " + n.Mode || line == "TLS_FAILED " + n.Mode ||
                     Regex.IsMatch(line, @"\AAPPLIED [a-f0-9]{32}\z"))
                     await output.WriteLineAsync(line.AsMemory(), stop);
@@ -145,6 +175,22 @@ public sealed class Session : IAsyncDisposable
 {
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+    // CurrentUserOnly on the client compares the token's default *owner*
+    // (often Administrators after UAC). Bind the authenticated pipe to
+    // the user SID of the exact desktop process, even across elevation.
+    public static bool MatchesDesktop(NamedPipeClientStream pipe, Process parent)
+    {
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out uint pid) || pid!=parent.Id || parent.HasExited ||
+            !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
+            parent.SessionId!=Process.GetCurrentProcess().SessionId) return false;
+        using var me=WindowsIdentity.GetCurrent();
+        if (me.User is not {} sid || !sid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
+        if (!OpenProcessToken(parent.SafeHandle, 0x0008 /* TOKEN_QUERY */, out var token)) return false;
+        using(token)
+        using(var peer=new WindowsIdentity(token.DangerousGetHandle()))
+            return peer.User is {} peerSid && sid.Equals(peerSid) && !parent.HasExited;
+    }
     static string Channel(Guid id) => "Xingzhou.Connect." + id.ToString("N");
     readonly Guid token = Guid.NewGuid();
     readonly CancellationTokenSource shutdown = new();
@@ -175,29 +221,47 @@ public sealed class Session : IAsyncDisposable
     {
         if (server != null) throw new InvalidOperationException();
         if (Admin) throw new InputError("请用普通用户打开行舟，连接时再按需要授权。");
-        server = new NamedPipeServerStream(Channel(token), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        server = new NamedPipeServerStream(Channel(token), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         string program = Environment.ProcessPath ?? throw new InvalidOperationException();
         var info = new ProcessStartInfo(program) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = AppContext.BaseDirectory };
         foreach (string a in new[] { "--broker", token.ToString("N"), Environment.ProcessId.ToString(CultureInfo.InvariantCulture), nodeId.ToString("N"), Digest(shown) })
             info.ArgumentList.Add(a);
+#if XZ_LAB
+        LabGuard.Stage="ELEVATE";
+#endif
         broker = Process.Start(info) ?? throw new InputError("未启动受权进程。");
+#if XZ_LAB
+        LabGuard.Stage="WAIT_PIPE";
+#endif
         using var start = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
         start.CancelAfter(TimeSpan.FromSeconds(20));
         var link = server.WaitForConnectionAsync(start.Token);
         if (await Task.WhenAny(link, broker.WaitForExitAsync(start.Token)) != link) throw new InputError("受权进程未能建立会话。");
         await link;
+#if XZ_LAB
+        LabGuard.Stage="PIPE_CLIENT";
+#endif
         if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var pid) || pid != broker.Id || broker.HasExited) throw new SecurityException();
+#if XZ_LAB
+        LabGuard.Stage="READ_PIPE";
+#endif
         using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
         bool started = false;
         while (!shutdown.IsCancellationRequested)
         {
             var line = await reader.ReadLineAsync(started ? shutdown.Token : start.Token);
             if (line == null) break;
+#if XZ_LAN_LAB
+            if(Regex.IsMatch(line,@"\ADNS_WFP [A-Z_0-9]{1,60}\z")){DnsEvidence.Status=line[8..];continue;}
+#endif
             if (line.StartsWith("APPLIED ", StringComparison.Ordinal))
             {
                 if (changes.TryGetValue(line[8..], out var ack)) ack.TrySetResult(true);
                 continue;
             }
+#if XZ_LAB
+            if(Regex.IsMatch(line,@"\ALAB_ERROR [A-Za-z0-9_ ]{1,96}\z")){LabGuard.Stage=line;throw new InputError("启动失败。");}
+#endif
             if (line == "CONFLICT") throw new InputError("检测到其他已连接的隧道，未切换。");
             if (line == "CHANGED") throw new InputError("节点已变更，请重载后再试。");
             if (line == "ERROR") throw new InputError("启动失败，请检查上网网卡、内核和系统权限。");
@@ -216,7 +280,11 @@ public sealed class Session : IAsyncDisposable
         if (broker != null)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            try { await broker.WaitForExitAsync(timeout.Token); }
+            try { await broker.WaitForExitAsync(timeout.Token);
+#if XZ_LAB
+                try{LabGuard.Stage+="_"+broker.ExitCode;}catch(System.ComponentModel.Win32Exception){LabGuard.Stage+="_UNKNOWN";}
+#endif
+            }
             catch (OperationCanceledException) { throw new InputError("退出状态待确认，请核对本次网卡。"); }
             finally { broker.Dispose(); }
         }
@@ -229,23 +297,31 @@ public sealed class Session : IAsyncDisposable
         if (!Admin || args.Length != 5 || args[0] != "--broker" || !Guid.TryParseExact(args[1], "N", out var token)
             || !int.TryParse(args[2], out int parentId) || parentId <= 0 || !Guid.TryParseExact(args[3], "N", out var nodeId)) return 4;
         using var parent = Process.GetProcessById(parentId);
-        using var pipe = new NamedPipeClientStream(".", Channel(token), PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+        using var pipe = new NamedPipeClientStream(".", Channel(token), PipeDirection.InOut, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Identification);
         await pipe.ConnectAsync(5000);
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid) || pid != parent.Id || parent.HasExited ||
-            !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
-            parent.SessionId != Process.GetCurrentProcess().SessionId) return 4;
+        if (!MatchesDesktop(pipe,parent)) return 4;
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
         using var stop = new CancellationTokenSource();
         try
         {
+#if XZ_LAB
+            LabGuard.Stage="DECRYPT";
+#endif
             Node node = storage.Load(nodeId);
             if (Digest(node) != args[4]) { await writer.WriteLineAsync("CHANGED"); return 4; }
             if (Engine.ActiveConflict() != "") { await writer.WriteLineAsync("CONFLICT"); return 4; }
+#if XZ_LAB
+            LabGuard.Stage="VALIDATE";
+#endif
             await engine.Run(node, writer, pipe, stop.Token);
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
+#if XZ_LAB
+        catch(Exception ex) { try { await writer.WriteLineAsync("LAB_ERROR "+LabGuard.Stage+" "+LabGuard.Cause(ex)); }catch{} return 4; }
+#else
         catch { try { await writer.WriteLineAsync("ERROR"); } catch { } return 4; }
+#endif
     }
 }
