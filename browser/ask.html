@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选择网站出口 · 行舟 Connect</title><link rel="stylesheet" href="ask.css">
+</head><body>
+<main>
+  <header>
+    <svg width="38" height="38" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="sea" x1="0" y1="0" x2=".8" y2="1">
+        <stop stop-color="#109c8d"/><stop offset="1" stop-color="#104254"/>
+      </linearGradient></defs>
+      <rect rx="16" width="64" height="64" fill="url(#sea)"/>
+      <path fill="#fff" d="M36 8 33 39Q22 35 11 40Z M10 45Q20 41 31 43Q41 45 55 39Q46 52 34 53Q19 54 10 45Z"/>
+      <path fill="#91e9d3" d="M40 15Q47 25 51 36Q45 35 37 39Z"/>
+    </svg>
+    <strong>行舟 Connect</strong><span>浏览器页面控制</span>
+  </header>
+  <h1 id="host">正在检查网站</h1>
+  <p id="message" role="status">请在行舟 Connect中为这个网站选择出口。</p>
+  <div><button id="again" hidden>重新询问</button><button id="cancel">返回</button></div>
+</main>
+<script src="ask.js"></script>
+</body></html>

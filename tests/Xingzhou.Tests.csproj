@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../src/Xingzhou.Core/Xingzhou.Core.csproj" />
+    <Compile Include="../src/Xingzhou.Desktop/BrowserBridge.cs" Link="BrowserBridge.cs" />
+    <Compile Include="../src/Xingzhou.Desktop/BrowserNative.cs" Link="BrowserNative.cs" />
+  </ItemGroup>
+</Project>

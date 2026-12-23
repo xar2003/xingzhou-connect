@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "行舟 Connect · 浏览器页面控制",
+  "description": "配合本机行舟客户端，根据浏览器与网站规则为新页面选择出口。",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzspAdAfduh9s1uBE/4I9zFs32qR8sim0foZYWXp8ffYaGdDsNhdfdaXMA7KbwmSCHN3ErP9tQQkFs8WKHfs0doxUwB4NC9OQXOGhixSN+bwhhmFz8a8n0jXWRe0Q8ai4EjSiTzk/h+jxMJQZdtKF/3U8ppf3IVyBW926fv4230FJyAiHEBoZocrcAEcTWlMDMdTUXeiSXMNSCKT+KtGchdCfZ22nWzTeCQQH2zCoQg75Y5v2hISiYJYpKsJ7LprLUXNuhveqBtXWV8MRkPx1qgNnzXzXfco1YnSG91LkQxWsB72oJ/sAosiWj5JXLg0Y94TZXistx7NQl6gcdluRiQIDAQAB",
+  "minimum_chrome_version": "121",
+  "permissions": [
+    "nativeMessaging",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "连接行舟 Connect"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "ask.html"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ]
+    }
+  ],
+  "icons": {
+    "16": "sail-16.png",
+    "32": "sail-32.png",
+    "48": "sail-48.png",
+    "128": "sail-128.png"
+  }
+}

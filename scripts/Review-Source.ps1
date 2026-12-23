@@ -1,0 +1,47 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([string]$Source=(Split-Path -Parent $PSScriptRoot))
+$ErrorActionPreference='Stop'
+$root=(Resolve-Path -LiteralPath $Source).ProviderPath
+$patterns=[ordered]@{
+    'User profile path'='(?i)(?:[a-z]:[\\/]+Users[\\/]+[a-z0-9_.-]+|/home/[a-z0-9_-]+/\.ssh)'
+    'Private key material'='(?im)^-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----\s*$'
+    'Tunnel identity'='(?im)^\s*(?:PrivateKey|PresharedKey|PublicKey)\s*=\s*[a-zA-Z0-9+/]{43}='
+    'SSH identity'='(?m)^\S*\s*ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/]{56,}'
+    'Personal token'='(?i)\b(?:gh[pousr]_[a-z0-9]{28,}|github_pat_[a-z0-9_]{28,}|sk-(?:proj-)?[a-z0-9_-]{30,}|AKIA[A-Z0-9]{16})\b'
+    'Auth in URL'='(?i)https?://[^/\s:@]+:[^/\s@]{3,}@'
+    'Bearer header'='(?i)Authorization\s*[:=]\s*Bearer\s+[a-zA-Z0-9._=-]{18,}'
+    'Plaintext secrets'='(?im)^\s*"?(?:password|access_token|client_secret|ServerSecret|SSHKey)"?\s*[:=]\s*"[^"]{8,}"'
+}
+$bad=[Collections.Generic.List[string]]::new()
+$expected='^(\.editorconfig|\.gitattributes|\.gitignore|Directory\.Build\.props|NuGet\.Config|README\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
+Push-Location $root
+try{
+    if(Test-Path -LiteralPath (Join-Path $root '.git')){
+        $files=@(git -c core.quotepath=false ls-files --cached --others --exclude-standard)
+        if($LASTEXITCODE){throw 'Cannot enumerate Git sources'}
+    }else{
+        $files=@(Get-ChildItem -LiteralPath $root -Force -File -Recurse|ForEach-Object{[IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')})
+    }
+    foreach($required in @('engine/go.mod','engine/go.sum','engine/cmd/xz-server/main.go','engine/cmd/xz-server/install_linux.go',
+        'engine/cmd/xz-server/service.go','engine/cmd/xz-server/install_other.go','engine/cmd/xz-server/main_test.go',
+        'engine/main.go','engine/internal/gateway/gateway.go','engine/internal/udpbind/bind.go','src/Xingzhou.Desktop/App.xaml',
+        'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
+        if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
+    }
+    foreach($rel in $files){
+        if($rel -cnotmatch $expected -or $rel -match '(^|/)(bin|obj|\.local|artifacts|profiles|private|secrets|\.git)/'){
+            $bad.Add("Review path $rel");continue
+        }
+        $path=Join-Path $root $rel
+        $item=Get-Item -LiteralPath $path -Force
+        if($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 2MB){$bad.Add("Unexpected item $rel");continue}
+        if($rel.EndsWith('.ico') -or $rel.EndsWith('.png')){continue}
+        $content=[IO.File]::ReadAllText($path,[Text.UTF8Encoding]::new($false,$true))
+        foreach($phrase in $patterns.Keys){
+            if($content -cmatch $patterns[$phrase]){$bad.Add("$phrase in $rel")}
+        }
+    }
+    if($bad.Count){$bad|Write-Output; throw "Review $($bad.Count) potential issues. No file contents shown."}
+    Write-Output "PASS $($files.Count) source paths and $($patterns.Count) sensitive text checks. Review image content separately."
+}finally{Pop-Location}

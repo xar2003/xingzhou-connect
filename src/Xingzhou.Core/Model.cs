@@ -1,0 +1,201 @@
+namespace Xingzhou;
+
+public sealed class InputError(string message) : Exception(message);
+public enum Protocol { WireGuard, AmneziaWG, Tcp }
+public sealed record Rule(string Match, string Via, bool Suffix = false);
+public sealed record Adapter(string Name, string Source, int Index, string Id)
+{
+    public override string ToString() => Name + "  ·  " + Source;
+
+    public static Adapter[] List()
+    {
+        var items = new List<Adapter>();
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up ||
+               nic.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211) ||
+               nic.Name == "XingzhouConnect") continue;
+            try
+            {
+                var p = nic.GetIPProperties();
+                if (!p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
+                int index = p.GetIPv4Properties().Index;
+                foreach (var a in p.UnicastAddresses)
+                {
+                    var ip = a.Address;
+                    if (ip.AddressFamily != AddressFamily.InterNetwork || !Validation.IsV4(ip.ToString())) continue;
+                    items.Add(new(nic.Name, ip.ToString(), index, nic.Id));
+                }
+            }
+            catch (NetworkInformationException) { }
+        }
+        return items.OrderBy(n => n.Index).ToArray();
+    }
+    // Keep a stable interface ID across DHCP changes. Pin a particular source
+    // address only when the selected adapter has multiple IPv4 addresses.
+    public string Selection(Adapter[] choices) => choices.Count(a => a.Id == Id) > 1 ? Id + "|" + Source : Id;
+    public static Adapter Pick(string id, Adapter[] choices)
+    {
+        var hits = string.IsNullOrEmpty(id) ? choices : choices.Where(a => a.Id == id || a.Id + "|" + a.Source == id).ToArray();
+        if (hits.Length != 1) throw new InputError(hits.Length == 0 ? "没有可用的上网网卡，请检查网关。" : "检测到多个上网地址，请明确选择主网卡。");
+        return hits[0];
+    }
+}
+
+// The only persisted profile is the DPAPI encrypted form. In particular, a
+// displayed name or an exception must never serialize any of the key fields.
+public sealed record Node
+{
+    public string Name { get; init; } = "我的节点";
+    public Protocol Protocol { get; init; }
+    public string Host { get; init; } = "";
+    public int Port { get; init; } = 51820;
+    public string Address { get; init; } = "";
+    public string DNS { get; init; } = "1.1.1.1";
+    public string SecondaryDNS { get; init; } = "";
+    public int MTU { get; init; } = 1380;
+    public int Keepalive { get; init; } = 25;
+    public string PrivateKey { get; init; } = "";
+    public string PublicKey { get; init; } = "";
+    public string PresharedKey { get; init; } = "";
+    public Dictionary<string, string> Parameters { get; init; } = new();
+    public string User { get; init; } = "";
+    public string HostKey { get; init; } = "";
+    public string SSHKey { get; init; } = "";
+    public string InterfaceId { get; init; } = "";
+    public string Default { get; init; } = "proxy";
+    public Rule[] Apps { get; init; } = [];
+    public Rule[] Sites { get; init; } = [];
+    public bool AskBrowser { get; init; } = true;
+    public bool TcpConfirmed { get; init; }
+    [JsonIgnore]
+    public string Mode => Protocol switch
+    {
+        Protocol.WireGuard => "wg",
+        Protocol.AmneziaWG => "awg",
+        Protocol.Tcp => "tcp",
+        _ => throw new InputError("未知协议。")
+    };
+    public override string ToString() => Name;
+    public byte[] Request(Adapter? nic = null)
+    {
+        Validation.Check(this);
+        return JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Mode,
+            Host,
+            Port,
+            Address,
+            DNS,
+            PrivateKey,
+            PublicKey,
+            PresharedKey,
+            MTU,
+            Keepalive,
+            Parameters,
+            User,
+            HostKey,
+            SSHKey,
+            Default,
+            Apps,
+            Sites,
+            Uplink = nic?.Name ?? "",
+            Source = nic?.Source ?? "",
+            Index = nic?.Index ?? 0
+        });
+    }
+}
+public static class Validation
+{
+    public static int Number(string raw, int min, int max, string field)
+    {
+        if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int x) || x < min || x > max)
+            throw new InputError($"{field}应为 {min} 到 {max} 之间的整数。");
+        return x;
+    }
+    public static bool IsV4(string value)
+    {
+        if (!IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || ip.ToString() != value) return false;
+        var octets = ip.GetAddressBytes();
+        return octets[0] is > 0 and < 224 and not 127 && !(octets[0] == 169 && octets[1] == 254);
+    }
+    public static string Domain(string raw)
+    {
+        var h = raw.Trim().TrimEnd('.');
+        if (h.Contains("://") && Uri.TryCreate(h, UriKind.Absolute, out var url) && url.Scheme is "http" or "https" && url.UserInfo == "")
+            h = url.IdnHost;
+        try { h = new IdnMapping { UseStd3AsciiRules = true }.GetAscii(h).ToLowerInvariant(); }
+        catch (ArgumentException) { throw new InputError("域名格式有误。"); }
+        if (h.Length > 253 || !h.Contains('.') || h.Split('.').Any(s => s.Length is 0 or > 63 || !Regex.IsMatch(s, @"^[a-z0-9-]+$") || s.StartsWith('-') || s.EndsWith('-')) ||
+           !char.IsAsciiLetter(h.Split('.')[^1][0])) throw new InputError("请输入域名，例如 example.org。");
+        return h;
+    }
+    public static string AppName(string name)
+    {
+        if (name != name.Trim() || name.Length is < 5 or > 164 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+           !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new InputError("填写程序名，例如 browser.exe。");
+        return name;
+    }
+    static void Key(string k, string label)
+    {
+        if (k.Length == 44) try
+            {
+                byte[] data = Convert.FromBase64String(k);
+                if (data.Length == 32 && data.Any(b => b != 0) && Convert.ToBase64String(data) == k) return;
+            }
+            catch (FormatException) { }
+        throw new InputError(label + "格式不正确，应为 32 字节的 Base64 密钥。");
+    }
+    public static void Rules(Node n)
+    {
+        if (n.Default is not ("proxy" or "direct") || n.Apps.Length > 256 || n.Sites.Length > 512)
+            throw new InputError("请检查默认出口和规则数量。");
+        foreach (bool app in new[] { true, false })
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in app ? n.Apps : n.Sites)
+            {
+                if (r.Via is not ("proxy" or "direct" or "deny") && !(app && r.Via == "web")) throw new InputError("无效的分流出口。");
+                if (app ? AppName(r.Match) != r.Match || r.Suffix : Domain(r.Match) != r.Match) throw new InputError("规则格式不正确。");
+                if (!seen.Add(r.Match)) throw new InputError("同一应用或域名请只保留一条规则。");
+            }
+        }
+    }
+    public static void Check(Node n)
+    {
+        if (string.IsNullOrWhiteSpace(n.Name) || n.Name.Length > 40 || n.Name.Any(char.IsControl)) throw new InputError("节点名称需在 1–40 个字符之间。");
+        if (!IsV4(n.Host)) throw new InputError("服务器请填写 IPv4 地址，暂不支持域名和 IPv6。");
+        if (n.Port is < 1 or > 65535) throw new InputError("端口应在 1 到 65535 之间。");
+        if (!Enum.IsDefined(n.Protocol)) throw new InputError("未知协议。");
+        Rules(n);
+        if (n.Protocol == Protocol.Tcp)
+        {
+            if (!n.TcpConfirmed) throw new InputError("请先确认纯 TCP 模式的限制。");
+            if (n.User == "root" || !Regex.IsMatch(n.User, @"\A[a-z_][a-z0-9_-]{0,31}\z")) throw new InputError("请使用非 root 的 SSH 用户。");
+            if (!Regex.IsMatch(n.HostKey, @"\Assh-ed25519 [a-zA-Z0-9+/]{68}\z")) throw new InputError("请提供服务器 Ed25519 主机公钥。");
+            if (n.SSHKey.Length is < 128 or > 32768 || !n.SSHKey.StartsWith("-----BEGIN OPENSSH PRIVATE KEY-----", StringComparison.Ordinal))
+                throw new InputError("请选择专用的 OpenSSH 私钥文件。");
+            if (n.Address != "" || n.PrivateKey != "" || n.PublicKey != "" || n.PresharedKey != "" || n.Parameters.Count != 0) throw new InputError("纯 TCP 不应包含 UDP 身份。");
+            return;
+        }
+        if (n.User != "" || n.SSHKey != "" || n.HostKey != "") throw new InputError("UDP 配置中不应出现 SSH 身份。");
+        if (!IsV4(n.Address) || !IsV4(n.DNS) || (n.SecondaryDNS != "" && !IsV4(n.SecondaryDNS))) throw new InputError("请检查隧道内 IPv4 地址和 DNS。");
+        if (n.MTU is < 1280 or > 1420 || n.Keepalive is < 0 or > 65535) throw new InputError("MTU 或保活间隔超出范围。");
+        Key(n.PrivateKey, "客户端私钥"); Key(n.PublicKey, "服务器公钥");
+        if (n.PresharedKey.Length > 0) Key(n.PresharedKey, "预共享密钥");
+        if ((n.Protocol == Protocol.WireGuard) != (n.Parameters.Count == 0)) throw new InputError("配置与所选协议不符，不能忽略 AmneziaWG 参数。");
+        foreach (var (k, v) in n.Parameters)
+        {
+            if (!Regex.IsMatch(k, @"\A(jc|jmin|jmax|s[1-4]|h[1-4])\z") || !Regex.IsMatch(v, @"\A[0-9]{1,10}(-[0-9]{1,10})?\z"))
+                throw new InputError("AmneziaWG 参数无效。");
+        }
+    }
+    public static string Decide(Node n, string process, string host)
+    {
+        var rule = n.Apps.FirstOrDefault(r => string.Equals(r.Match, process, StringComparison.OrdinalIgnoreCase));
+        if (rule == null) return n.Default;
+        if (rule.Via != "web") return rule.Via;
+        return n.Sites.Where(r => r.Match == host || r.Suffix && host.EndsWith("." + r.Match, StringComparison.Ordinal))
+            .MaxBy(r => r.Match.Length)?.Via ?? n.Default;
+    }
+}

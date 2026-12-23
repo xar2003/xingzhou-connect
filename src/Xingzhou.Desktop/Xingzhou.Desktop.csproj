@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Xingzhou.Connect</AssemblyName>
+    <RootNamespace>Xingzhou.Desktop</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>../../assets/sail.ico</ApplicationIcon>
+    <StartupObject>Xingzhou.Desktop.Entry</StartupObject>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Xingzhou.Core/Xingzhou.Core.csproj" />
+    <Resource Include="../../assets/sail.ico" Link="sail.ico" />
+    <Content Include="../../browser/*" Link="browser/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" ExcludeFromSingleFile="true"/>
+    <EmbeddedResource Include="../../artifacts/packages/xz-*.zip" LogicalName="engines.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../artifacts/packages/catalog.json" LogicalName="engines.catalog.json" />
+  </ItemGroup>
+  <Target Name="RequireComponents" BeforeTargets="BeforeBuild" Condition="!Exists('../../artifacts/packages/catalog.json')">
+    <Error Text="Build the three engines first with scripts/Build-Engines.ps1." />
+  </Target>
+</Project>
