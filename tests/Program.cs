@@ -11,8 +11,9 @@ if (args is ["--lan", var artifacts, var mode, var host, var port, var source])
     Environment.ExitCode = await LanTest.Run(artifacts, mode, host, port, source);
     return;
 }
-if (args.Length != 1) throw new ArgumentException("Pass the generated packages directory.");
-var package = Path.GetFullPath(args[0]);
+bool coreOnly = args is ["--core-only"];
+if (!coreOnly && args.Length != 1) throw new ArgumentException("Pass the generated packages directory.");
+var package = coreOnly ? "" : Path.GetFullPath(args[0]);
 string root = Path.Combine(Path.GetTempPath(), "xingzhou-tests-" + Guid.NewGuid().ToString("N"));
 var storage = new Storage(root);
 int assertions = 0;
@@ -166,6 +167,8 @@ Refuse(() => Adapter.Pick(multiple[2].Selection(multiple), ifaces), "missing pin
 Console.WriteLine($"PASS parser, routes, selection ({assertions})");
 await BrowserTests.Verify(split, Check);
 Console.WriteLine($"PASS two private browser channels, frame isolation, disconnect ({assertions})");
+await CoreV020Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.2.0 import, storage, failover, tray gate, zero-secret health journal ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.
@@ -182,40 +185,47 @@ try
     File.WriteAllBytes(file, blob);
     Refuse(() => storage.Load(id), "tamper");
     Console.WriteLine("PASS DPAPI, profile binding, tamper handling");
-    var parts = new Components(storage, n => File.OpenRead(Path.Combine(package, n)));
-    var engine = new Engine(parts);
-    Check(Directory.GetFiles(storage.Folder("engines")).Length == 0, "lazy setup");
-    string exe = parts.Prepare("wg");
-    Check(parts.Installed("wg") && !parts.Installed("awg") && !parts.Installed("tcp"), "only selected engine extracted");
-    await engine.Check(split);
-    Console.WriteLine("PASS automatic WG setup, offline engine check");
-    parts.Prepare("awg", Path.Combine(package, "xz-awg.zip"));
-    await engine.Check(awg);
-    string raw = Path.Combine(package, "..", "engines", "xz-tcp.exe");
-    Check(parts.IdentifyPackage(raw) == "tcp", "dropped exe");
-    Check(parts.IdentifyPackage(Path.Combine(package, "xz-awg.zip")) == "awg", "dropped zip");
-    parts.Prepare("tcp", raw);
-    Check(parts.Installed("tcp"), "local compatible image");
-    Refuse(() => parts.Prepare("tcp", exe), "wrong mode");
-    Refuse(() => parts.Prepare("wg", Path.Combine(package, "xz-awg.zip")), "wrong package");
-    string wrong = Path.Combine(root, "fake.zip");
-    File.WriteAllText(wrong, "not a package");
-    Refuse(() => parts.IdentifyPackage(wrong), "fake dropped zip");
-    Refuse(() => parts.Prepare("wg", wrong), "fake zip");
-    Check(Components.VendorHint("wireguard.exe") == Protocol.WireGuard, "vendor hint");
-    Check(Components.VendorHint("amneziawg.exe") == Protocol.AmneziaWG, "vendor hint");
-    Check(Components.VendorHint("wrong.exe") == null, "unknown vendor");
-    Check(parts.Installed("wg"), "failure did not overwrite good binary");
-    using (var s = File.OpenWrite(exe)) { s.WriteByte(0); }
-    Refuse(() => parts.OpenVerified("wg"), "mutated exe");
-    parts.Prepare("wg", Path.Combine(package, "xz-wg.zip"));
-    Check(parts.Installed("wg"), "repair via verified manual package");
-    Console.WriteLine($"PASS manual ZIP/EXE, vendor hints, integrity and repair ({assertions} assertions)");
+    if (!coreOnly)
+    {
+        var parts = new Components(storage, n => File.OpenRead(Path.Combine(package, n)));
+        var engine = new Engine(parts);
+        Check(Directory.GetFiles(storage.Folder("engines")).Length == 0, "lazy setup");
+        string exe = parts.Prepare("wg");
+        Check(parts.Installed("wg") && !parts.Installed("awg") && !parts.Installed("tcp"), "only selected engine extracted");
+        await engine.Check(split);
+        Console.WriteLine("PASS automatic WG setup, offline engine check");
+        parts.Prepare("awg", Path.Combine(package, "xz-awg.zip"));
+        await engine.Check(awg);
+        string raw = Path.Combine(package, "..", "engines", "xz-tcp.exe");
+        Check(parts.IdentifyPackage(raw) == "tcp", "dropped exe");
+        Check(parts.IdentifyPackage(Path.Combine(package, "xz-awg.zip")) == "awg", "dropped zip");
+        parts.Prepare("tcp", raw);
+        Check(parts.Installed("tcp"), "local compatible image");
+        Refuse(() => parts.Prepare("tcp", exe), "wrong mode");
+        Refuse(() => parts.Prepare("wg", Path.Combine(package, "xz-awg.zip")), "wrong package");
+        string wrong = Path.Combine(root, "fake.zip");
+        File.WriteAllText(wrong, "not a package");
+        Refuse(() => parts.IdentifyPackage(wrong), "fake dropped zip");
+        Refuse(() => parts.Prepare("wg", wrong), "fake zip");
+        Check(Components.VendorHint("wireguard.exe") == Protocol.WireGuard, "vendor hint");
+        Check(Components.VendorHint("amneziawg.exe") == Protocol.AmneziaWG, "vendor hint");
+        Check(Components.VendorHint("wrong.exe") == null, "unknown vendor");
+        Check(parts.Installed("wg"), "failure did not overwrite good binary");
+        using (var s = File.OpenWrite(exe)) { s.WriteByte(0); }
+        Refuse(() => parts.OpenVerified("wg"), "mutated exe");
+        parts.Prepare("wg", Path.Combine(package, "xz-wg.zip"));
+        Check(parts.Installed("wg"), "repair via verified manual package");
+        Console.WriteLine($"PASS manual ZIP/EXE, vendor hints, integrity and repair ({assertions} assertions)");
+    }
+    else
+    {
+        Console.WriteLine($"PASS core-only suite ({assertions} assertions)");
+    }
 }
 finally
 {
     // Remove only our synthetic files and the directories created by this run.
-    foreach (string leaf in new[] { "profiles", "inbox", "engines", "" })
+    foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "" })
     {
         string folder = Path.Combine(root, leaf);
         if (!Directory.Exists(folder)) continue;

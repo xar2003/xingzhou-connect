@@ -18,7 +18,7 @@ import (
 	"strings"
 )
 
-const version = "0.1.0-preview.3"
+const version = "0.2.0-preview.1"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -67,10 +67,22 @@ func key(v string) ([]byte, error) {
 }
 
 var username = regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$")
-var paramName = regexp.MustCompile("^(jc|jmin|jmax|s[1-4]|h[1-4])$")
+var paramName = regexp.MustCompile("^(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5])$")
 var numRange = regexp.MustCompile("^[0-9]{1,10}(-[0-9]{1,10})?$")
 var process = regexp.MustCompile("(?i)^[^:*?\"<>/|\\\\\\x00-\\x1f]{1,160}\\.exe$")
 var domain = regexp.MustCompile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}$")
+
+func validCPS(v string) bool {
+	if len(v) == 0 || len(v) > 1024 || strings.TrimSpace(v) == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 func (p profile) validate() error {
 	if p.Mode != flavor || p.Port < 1 || p.Port > 65535 || !validAddress(p.Host) {
@@ -139,7 +151,16 @@ func (p profile) validate() error {
 		return invalid
 	}
 	for name, v := range p.Parameters {
-		if !paramName.MatchString(name) || !numRange.MatchString(v) {
+		if !paramName.MatchString(name) {
+			return invalid
+		}
+		if name[0] == 'i' {
+			if !validCPS(v) {
+				return invalid
+			}
+			continue
+		}
+		if !numRange.MatchString(v) {
 			return invalid
 		}
 		parts := strings.Split(v, "-")
@@ -187,11 +208,19 @@ func decision(r obj, via string) obj {
 	}
 	return r
 }
+func (p profile) tunMTU() int {
+	if p.Mode != "tcp" && p.MTU > 0 && p.MTU < 1380 {
+		return p.MTU
+	}
+	return 1380
+}
+
 func (p profile) routes() []obj {
 	rules := []obj{
-		{"port": 53, "action": "hijack-dns"},
-		{"ip_cidr": localCIDRs, "action": "route", "outbound": "direct"},
 		{"ip_version": 6, "action": "reject"},
+		{"port": 53, "action": "hijack-dns"},
+		{"ip_cidr": nonUnicastV4CIDRs, "action": "reject"},
+		{"ip_cidr": privateV4CIDRs, "action": "route", "outbound": "lan-direct"},
 	}
 	web := []string{}
 	for _, a := range p.Apps {
@@ -199,6 +228,9 @@ func (p profile) routes() []obj {
 		if a.Via == "web" {
 			web = append(web, pattern)
 			continue
+		}
+		if p.Mode == "tcp" && a.Via == "proxy" {
+			rules = append(rules, decision(obj{"process_path_regex": []string{pattern}, "network": "udp"}, "deny"))
 		}
 		rules = append(rules, decision(obj{"process_path_regex": []string{pattern}}, a.Via))
 	}
@@ -210,6 +242,9 @@ func (p profile) routes() []obj {
 			k := "domain"
 			if s.Suffix {
 				k = "domain_suffix"
+			}
+			if p.Mode == "tcp" && s.Via == "proxy" {
+				rules = append(rules, decision(obj{"process_path_regex": web, k: []string{strings.ToLower(s.Match)}, "network": "udp"}, "deny"))
 			}
 			rules = append(rules, decision(obj{"process_path_regex": web, k: []string{strings.ToLower(s.Match)}}, s.Via))
 		}

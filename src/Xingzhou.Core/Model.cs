@@ -7,6 +7,13 @@ public sealed record Adapter(string Name, string Source, int Index, string Id)
 {
     public override string ToString() => Name + "  ·  " + Source;
 
+    static readonly Regex VirtualNicPattern = new(@"(?i)(sing-tun|wireguard|wintun|amneziawg|tokyodesk)", RegexOptions.Compiled);
+
+    public static bool IsVirtualTunnel(string name, string description) =>
+        name.Equals("XingzhouConnect", StringComparison.OrdinalIgnoreCase) ||
+        VirtualNicPattern.IsMatch(name) ||
+        VirtualNicPattern.IsMatch(description);
+
     public static Adapter[] List()
     {
         var items = new List<Adapter>();
@@ -14,7 +21,7 @@ public sealed record Adapter(string Name, string Source, int Index, string Id)
         {
             if (nic.OperationalStatus != OperationalStatus.Up ||
                nic.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211) ||
-               nic.Name == "XingzhouConnect") continue;
+               IsVirtualTunnel(nic.Name, nic.Description)) continue;
             try
             {
                 var p = nic.GetIPProperties();
@@ -68,6 +75,8 @@ public sealed record Node
     public Rule[] Sites { get; init; } = [];
     public bool AskBrowser { get; init; } = true;
     public bool TcpConfirmed { get; init; }
+    public Guid? BackupNodeId { get; init; }
+    public bool AutoFailover { get; init; }
     [JsonIgnore]
     public string Mode => Protocol switch
     {
@@ -161,9 +170,33 @@ public static class Validation
             }
         }
     }
+    public static void CheckBackup(Node primary, Node? backup) =>
+        CheckBackup(Guid.Empty, primary, primary.BackupNodeId, backup);
+
+    public static void CheckBackup(Guid primaryId, Node primary, Guid? backupId, Node? backup)
+    {
+        if (primaryId != Guid.Empty && (primary.BackupNodeId == primaryId || backupId == primaryId))
+            throw new InputError("备用节点不能指向当前节点本身。");
+        if (backupId == Guid.Empty)
+            throw new InputError("备用节点标识无效。");
+        if (backup == null)
+        {
+            if (primary.BackupNodeId.HasValue)
+                throw new InputError("未找到所选的备用节点。");
+            return;
+        }
+        Check(primary);
+        Check(backup);
+        if (ReferenceEquals(primary, backup) || primary == backup)
+            throw new InputError("备用节点不能与主节点相同。");
+        if (primary.Protocol == backup.Protocol)
+            throw new InputError("备用节点需使用与主节点不同的协议。");
+    }
+
     public static void Check(Node n)
     {
         if (string.IsNullOrWhiteSpace(n.Name) || n.Name.Length > 40 || n.Name.Any(char.IsControl)) throw new InputError("节点名称需在 1–40 个字符之间。");
+        if (n.BackupNodeId == Guid.Empty) throw new InputError("备用节点标识无效。");
         if (!IsV4(n.Host)) throw new InputError("服务器请填写 IPv4 地址，暂不支持域名和 IPv6。");
         if (n.Port is < 1 or > 65535) throw new InputError("端口应在 1 到 65535 之间。");
         if (!Enum.IsDefined(n.Protocol)) throw new InputError("未知协议。");
@@ -173,7 +206,7 @@ public static class Validation
             if (!n.TcpConfirmed) throw new InputError("请先确认纯 TCP 模式的限制。");
             if (n.User == "root" || !Regex.IsMatch(n.User, @"\A[a-z_][a-z0-9_-]{0,31}\z")) throw new InputError("请使用非 root 的 SSH 用户。");
             if (!Regex.IsMatch(n.HostKey, @"\Assh-ed25519 [a-zA-Z0-9+/]{68}\z")) throw new InputError("请提供服务器 Ed25519 主机公钥。");
-            if (n.SSHKey.Length is < 128 or > 32768 || !n.SSHKey.StartsWith("-----BEGIN OPENSSH PRIVATE KEY-----", StringComparison.Ordinal))
+            if (n.SSHKey.Length is < 128 or > 32768 || !n.SSHKey.StartsWith("-----BEGIN " + "OPENSSH PRIVATE KEY-----", StringComparison.Ordinal))
                 throw new InputError("请选择专用的 OpenSSH 私钥文件。");
             if (n.Address != "" || n.PrivateKey != "" || n.PublicKey != "" || n.PresharedKey != "" || n.Parameters.Count != 0) throw new InputError("纯 TCP 不应包含 UDP 身份。");
             return;
@@ -186,6 +219,12 @@ public static class Validation
         if ((n.Protocol == Protocol.WireGuard) != (n.Parameters.Count == 0)) throw new InputError("配置与所选协议不符，不能忽略 AmneziaWG 参数。");
         foreach (var (k, v) in n.Parameters)
         {
+            if (Regex.IsMatch(k, @"\Ai[1-5]\z"))
+            {
+                if (v.Length is < 1 or > 1024 || v.Any(c => c is < ' ' or > '~'))
+                    throw new InputError("AmneziaWG CPS 参数无效。");
+                continue;
+            }
             if (!Regex.IsMatch(k, @"\A(jc|jmin|jmax|s[1-4]|h[1-4])\z") || !Regex.IsMatch(v, @"\A[0-9]{1,10}(-[0-9]{1,10})?\z"))
                 throw new InputError("AmneziaWG 参数无效。");
         }

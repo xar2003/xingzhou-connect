@@ -32,9 +32,12 @@ public partial class Shell
         {
             var procs = Process.GetProcesses();
             var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var self = Process.GetCurrentProcess();
+            int currentSession = self.SessionId;
             foreach (var process in procs) using (process)
             {
-                try { if (process.SessionId == Process.GetCurrentProcess().SessionId) names.Add(process.ProcessName + ".exe"); } catch (InvalidOperationException) { }
+                try { if (process.SessionId == currentSession) names.Add(process.ProcessName + ".exe"); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
             }
             var filter = Input(); var installed = new ListBox { ItemsSource = names, Height = 312, FontSize = 14, Padding = new Thickness(7) };
             var dlg = new Window { Title = "运行中的应用", Owner = this, Width = 430, Height = 504, WindowStartupLocation = WindowStartupLocation.CenterOwner, Icon = Icon, FontFamily = FontFamily };

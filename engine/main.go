@@ -6,6 +6,7 @@ import (
 
 	"fmt"
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
@@ -18,8 +19,10 @@ import (
 	"github.com/sagernet/sing-box/protocol/direct"
 	"github.com/sagernet/sing-box/protocol/tun"
 	"github.com/sagernet/sing/common/json"
+	singservice "github.com/sagernet/sing/service"
 
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -28,11 +31,28 @@ import (
 	"time"
 )
 
-var localCIDRs = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32", "fe80::/10", "fc00::/7", "ff00::/8", "::1/128"}
+var (
+	privateV4CIDRs    = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"}
+	nonUnicastV4CIDRs = []string{"127.0.0.0/8", "224.0.0.0/4", "255.0.0.0/8", "172.31.254.0/30"}
+	tunExcludeCIDRs   = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.0.0.0/8", "fe80::/10", "fc00::/7", "ff00::/8", "::1/128"}
+)
+
+var (
+	healthSteadyInterval = 30 * time.Second
+	healthRetryInterval  = 5 * time.Second
+)
+
+type engineBox struct {
+	*box.Box
+	dnsRouter  adapter.DNSRouter
+	privateDNS adapter.DNSTransport
+	serverHost netip.Addr
+}
 
 func (p profile) config(tunEnabled bool) obj {
 	directOut := obj{"type": "direct", "tag": "direct", "bind_interface": p.Uplink}
-	resolver := obj{"type": "udp", "tag": "private-dns", "server": p.DNS, "detour": "proxy"}
+	lanDirectOut := obj{"type": "direct", "tag": "lan-direct"}
+	resolver := obj{"type": "tcp", "tag": "private-dns", "server": p.DNS, "server_port": 53, "detour": "proxy"}
 	if p.Mode == "tcp" {
 		resolver = obj{"type": "tls", "tag": "private-dns", "server": "1.1.1.1", "server_port": 853, "detour": "proxy", "tls": obj{"enabled": true, "server_name": "one.one.one.one"}}
 	}
@@ -40,17 +60,20 @@ func (p profile) config(tunEnabled bool) obj {
 		"log": obj{"disabled": true},
 		"dns": obj{
 			"servers": []obj{resolver, {"type": "local", "tag": "lan-dns"}},
-			"rules":   []obj{{"domain_suffix": []string{"localhost", "home.arpa", "local", "lan", "in-addr.arpa", "ip6.arpa"}, "action": "route", "server": "lan-dns"}},
-			"final":   "private-dns", "strategy": "ipv4_only", "reverse_mapping": true,
+			"rules": []obj{
+				{"domain_suffix": []string{"localhost", "home.arpa", "local", "lan", "in-addr.arpa", "ip6.arpa"}, "action": "route", "server": "lan-dns"},
+				{"domain_regex": []string{`^[^.]+\.?$`}, "action": "route", "server": "lan-dns"},
+			},
+			"final": "private-dns", "strategy": "ipv4_only", "reverse_mapping": true,
 		},
-		"outbounds": []obj{directOut},
+		"outbounds": []obj{directOut, lanDirectOut},
 		"route": obj{"rules": p.routes(), "final": p.Default, "auto_detect_interface": false,
 			"default_interface": p.Uplink, "find_process": len(p.Apps) > 0, "default_domain_resolver": "private-dns"},
 	}
 	if tunEnabled {
 		config["inbounds"] = []obj{{"type": "tun", "tag": "desktop", "interface_name": "XingzhouConnect",
-			"address": []string{"172.31.254.1/30", "fd78:7a63:6578::1/126"}, "mtu": 1380, "auto_route": true, "strict_route": true,
-			"route_exclude_address": localCIDRs, "dns_mode": "hijack", "stack": "mixed"}}
+			"address": []string{"172.31.254.1/30", "fd78:7a63:6578::1/64"}, "mtu": p.tunMTU(), "auto_route": true, "strict_route": true,
+			"route_exclude_address": tunExcludeCIDRs, "dns_mode": "hijack", "udp_timeout": "60s", "stack": "mixed"}}
 	}
 	p.outlet(config)
 	// Pin all physical sockets to the address confirmed in the adapter picker.
@@ -66,11 +89,11 @@ func (p profile) config(tunEnabled bool) obj {
 	return config
 }
 
-func create(ctx context.Context, p profile, tunEnabled bool) (*box.Box, error) {
+func create(ctx context.Context, p profile, tunEnabled bool) (*engineBox, error) {
 	return createConfigured(ctx, p, p.config(tunEnabled))
 }
 
-func createConfigured(ctx context.Context, p profile, config obj) (*box.Box, error) {
+func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, error) {
 	i, o, e := inbound.NewRegistry(), outbound.NewRegistry(), endpoint.NewRegistry()
 	tun.RegisterInbound(i)
 	direct.RegisterOutbound(o)
@@ -91,7 +114,17 @@ func createConfigured(ctx context.Context, p profile, config obj) (*box.Box, err
 	if err != nil {
 		return nil, err
 	}
-	return box.New(box.Options{Context: ctx, Options: opt})
+	b, err := box.New(box.Options{Context: ctx, Options: opt})
+	if err != nil {
+		return nil, err
+	}
+	dnsRouter := singservice.FromContext[adapter.DNSRouter](ctx)
+	var privateDNS adapter.DNSTransport
+	if transports := singservice.FromContext[adapter.DNSTransportManager](ctx); transports != nil {
+		privateDNS, _ = transports.Transport("private-dns")
+	}
+	serverHost, _ := netip.ParseAddr(p.Host)
+	return &engineBox{Box: b, dnsRouter: dnsRouter, privateDNS: privateDNS, serverHost: serverHost}, nil
 }
 
 func manage(mode string, r io.Reader, w io.Writer) error {
@@ -134,28 +167,31 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 		if err = trialExchange(ctx, b, w); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(w, "EGRESS", probe(ctx, b, w))
+		res := probe(ctx, b, w)
+		_, err = fmt.Fprintln(w, "EGRESS", trialState(res.state))
 		return err
 	}
 	if mode == "probe" {
-		_, err = fmt.Fprintln(w, probe(ctx, b, nil), flavor)
+		res := probe(ctx, b, nil)
+		_, err = fmt.Fprintln(w, res.state, flavor, res.ms)
 		return err
 	}
-	return controlLoop(ctx, cancel, reader, w, b, func(ctx context.Context) string { return probe(ctx, b, nil) })
+	return controlLoop(ctx, cancel, reader, w, b.Box, func(ctx context.Context) probeResult { return probe(ctx, b, nil) })
 }
 
-func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.Reader, w io.Writer, b *box.Box, check func(context.Context) string) error {
+func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.Reader, w io.Writer, b *box.Box, check func(context.Context) probeResult) error {
 	var err error
 	if _, err = fmt.Fprintln(w, "STARTED", flavor); err != nil {
 		return err
 	}
 	var send sync.Mutex
-	report := func(flag, s string) error {
+	report := func(args ...any) error {
 		send.Lock()
 		defer send.Unlock()
-		_, e := fmt.Fprintln(w, flag, s)
+		_, e := fmt.Fprintln(w, args...)
 		return e
 	}
+	trigger := make(chan struct{}, 1)
 	go func() {
 		defer cancel()
 		path, found := b.Outbound().Outbound("choices")
@@ -169,23 +205,39 @@ func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.R
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 512), 512)
 		for scanner.Scan() {
-			ack, e := state.add(scanner.Text())
+			text := scanner.Text()
+			if text == "PROBE" {
+				select {
+				case trigger <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			ack, e := state.add(text)
 			if e != nil || report("APPLIED", ack) != nil {
 				return
 			}
 		}
 	}()
 	for ctx.Err() == nil {
-		status := check(ctx)
+		res := check(ctx)
 		if ctx.Err() != nil {
 			break
 		}
-		if err = report(status, flavor); err != nil {
+		if err = report("HEALTH", flavor, res.state, res.ms); err != nil {
 			return err
 		}
+		wait := healthSteadyInterval
+		if res.state != "VERIFIED" {
+			wait = healthRetryInterval
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-		case <-time.After(2 * time.Minute):
+			timer.Stop()
+		case <-trigger:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 	return nil

@@ -10,7 +10,7 @@ import (
 	"net/netip"
 	"time"
 
-	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -21,7 +21,7 @@ func (p profile) lanOnly() bool {
 	b, _ := netip.ParseAddr(p.Host)
 	return p.Mode != "tcp" && a.IsPrivate() && b.IsPrivate() && a != b
 }
-func trialExchange(ctx context.Context, core *box.Box, log io.Writer) error {
+func trialExchange(ctx context.Context, core interface{ Outbound() adapter.OutboundManager }, log io.Writer) error {
 	path, ok := core.Outbound().Outbound("proxy")
 	if !ok {
 		return invalid

@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"github.com/miekg/dns"
 	"github.com/xar2003/xingzhou-connect/engine/internal/gateway"
 	"github.com/xar2003/xingzhou-connect/engine/internal/udpbind"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -20,18 +22,37 @@ const labAddress = "172.31.254.1"
 // This gateway never dials the network. Only a reserved DNS name and the
 // trial challenge ports exist inside this authenticated, loopback-only peer.
 func offlineDNS(ctx context.Context, network string, dst netip.AddrPort, c net.Conn) {
-	if network != "udp4" || dst != netip.MustParseAddrPort("1.1.1.1:53") {
+	if (network != "udp4" && network != "tcp4") || dst != netip.MustParseAddrPort("1.1.1.1:53") {
 		return
 	}
-	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
-	var buf [1400]byte
-	for i := 0; i < 48 && ctx.Err() == nil; i++ {
-		n, err := c.Read(buf[:])
-		if err != nil {
-			return
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	var buf [4096]byte
+	for i := 0; i < 256 && ctx.Err() == nil; i++ {
+		_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+		var raw []byte
+		if network == "tcp4" {
+			var hdr [2]byte
+			if _, err := io.ReadFull(c, hdr[:]); err != nil {
+				return
+			}
+			n := int(binary.BigEndian.Uint16(hdr[:]))
+			if n < 10 || n > len(buf) {
+				return
+			}
+			if _, err := io.ReadFull(c, buf[:n]); err != nil {
+				return
+			}
+			raw = buf[:n]
+		} else {
+			n, err := c.Read(buf[:])
+			if err != nil {
+				return
+			}
+			raw = buf[:n]
 		}
 		var q, r dns.Msg
-		if q.Unpack(buf[:n]) != nil || q.Response || len(q.Question) != 1 {
+		if q.Unpack(raw) != nil || q.Response || len(q.Question) != 1 {
 			return
 		}
 		r.SetReply(&q)
@@ -43,10 +64,17 @@ func offlineDNS(ctx context.Context, network string, dst netip.AddrPort, c net.C
 			r.Rcode = dns.RcodeServerFailure
 		}
 		data, err := r.Pack()
-		if err != nil {
+		if err != nil || len(data) > 65535 {
 			return
 		}
-		if _, err = c.Write(data); err != nil {
+		if network == "tcp4" {
+			frame := make([]byte, 2+len(data))
+			binary.BigEndian.PutUint16(frame[:2], uint16(len(data)))
+			copy(frame[2:], data)
+			if _, err = c.Write(frame); err != nil {
+				return
+			}
+		} else if _, err = c.Write(data); err != nil {
 			return
 		}
 	}

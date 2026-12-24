@@ -46,7 +46,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0077
-LimitNOFILE=4096
+LimitNOFILE=16384
 LimitCORE=0
 
 [Install]

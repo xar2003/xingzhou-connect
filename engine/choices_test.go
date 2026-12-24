@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/outbound"
 	M "github.com/sagernet/sing/common/metadata"
 	"testing"
 )
@@ -26,5 +27,28 @@ func TestLiveChoices(t *testing.T) {
 		if _, e := state.add(cmd + bad); e == nil {
 			t.Fatal("overlap accepted")
 		}
+	}
+}
+
+func TestRegisterChoicesNormalizesSavedCase(t *testing.T) {
+	reg := outbound.NewRegistry()
+	p := profile{
+		Default: "proxy",
+		Sites:   []routeRule{{"Example.COM", "deny", true}, {"Exact.Example.ORG", "direct", false}},
+	}
+	registerChoices(reg, p)
+	out, err := reg.CreateOutbound(context.Background(), nil, nil, "choices", "xz-choices", &struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := out.(*choices)
+	id := "0123456789abcdef0123456789abcdef"
+	for _, dup := range []string{"example.com", "sub.example.com", "exact.example.org"} {
+		if _, err := state.add("SITE " + id + " proxy " + dup); err == nil {
+			t.Fatalf("case-mismatched overlap accepted for %s", dup)
+		}
+	}
+	if p.Sites[0].Match != "Example.COM" {
+		t.Fatal("registerChoices mutated input slice")
 	}
 }

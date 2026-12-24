@@ -125,23 +125,42 @@ internal sealed partial class BrowserBridge
 // not occupy the listener. Only the on-screen choice dialog is serialized.
 internal sealed class BrowserLink : IDisposable
 {
-    sealed class Connection(NamedPipeServerStream stream, BrowserPeer browser)
+    sealed class Connection(NamedPipeServerStream stream, BrowserPeer browser) : IDisposable
     {
         public readonly NamedPipeServerStream Pipe = stream;
         public readonly BrowserPeer Peer = browser;
         readonly SemaphoreSlim send = new(1, 1);
+        int disposed;
+        public bool IsAlive => Volatile.Read(ref disposed) == 0 && Pipe.IsConnected;
         public async Task Write(object state, CancellationToken token)
         {
-            await send.WaitAsync(token);
+            if (Volatile.Read(ref disposed) != 0) return;
+            bool entered = false;
             try
             {
-                if (!Pipe.IsConnected) return;
+                await send.WaitAsync(token);
+                entered = true;
+                if (Volatile.Read(ref disposed) != 0 || !Pipe.IsConnected) return;
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
                 stop.CancelAfter(4000);
                 await Framing.Send(Pipe, state, stop.Token);
             }
+            catch (ObjectDisposedException) { }
             catch (Exception e) { Debug.WriteLine(e.GetType().Name); Pipe.Dispose(); }
-            finally { send.Release(); }
+            finally
+            {
+                if (entered)
+                {
+                    try { send.Release(); }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+        }
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            Pipe.Dispose();
+            send.Dispose();
         }
     }
 
@@ -153,7 +172,7 @@ internal sealed class BrowserLink : IDisposable
     readonly Action refresh;
     readonly string name;
     readonly Func<uint, BrowserPeer?> identify;
-    public BrowserPeer[] Peers => clients.Keys.Where(c => c.Pipe.IsConnected).Select(c => c.Peer).ToArray();
+    public BrowserPeer[] Peers => clients.Keys.Where(c => c.IsAlive).Select(c => c.Peer).ToArray();
     public BrowserLink(Func<Node?> applied, Func<BrowserPeer, string, Task<bool>> onAsk, Action refresh)
         : this(applied, onAsk, refresh, BrowserBridge.Pipe, BrowserPeer.FromHost) { }
     internal BrowserLink(Func<Node?> applied, Func<BrowserPeer, string, Task<bool>> onAsk, Action refresh,
@@ -200,8 +219,16 @@ internal sealed class BrowserLink : IDisposable
         catch { /* Invalid/closed clients affect only this connection. */ }
         finally
         {
-            pipe.Dispose();
-            if (c != null && clients.TryRemove(c, out _) && !shutdown.IsCancellationRequested) refresh();
+            if (c != null)
+            {
+                bool removed = clients.TryRemove(c, out _);
+                c.Dispose();
+                if (removed && !shutdown.IsCancellationRequested) refresh();
+            }
+            else
+            {
+                pipe.Dispose();
+            }
         }
     }
     public async Task Run()

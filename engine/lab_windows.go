@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
 	M "github.com/sagernet/sing/common/metadata"
@@ -85,39 +84,39 @@ func runLab(real bool, r io.Reader, w io.Writer) error {
 	if e = core.Start(); e != nil {
 		return e
 	}
-	test := func(ctx context.Context) string {
+	test := func(ctx context.Context) probeResult {
 		if plan.offlinePeer {
+			started := time.Now()
 			if trialExchange(ctx, core, io.Discard) != nil || offlineFixtures(ctx, core) != nil {
-				return "TLS_FAILED"
+				return probeResult{state: "TLS_FAILED", ms: elapsedMS(started)}
 			}
-			return "VERIFIED"
+			return probeResult{state: "VERIFIED", ms: elapsedMS(started)}
 		}
 		return probe(ctx, core, nil)
 	}
 	if !real {
-		if test(ctx) != "VERIFIED" {
+		if test(ctx).state != "VERIFIED" {
 			return invalid
 		}
 		fmt.Fprintln(w, "DRY", labName, flavor)
 		return nil
 	}
-	return controlLoop(ctx, cancel, br, w, core, test)
+	return controlLoop(ctx, cancel, br, w, core.Box, test)
 }
 
 // Exercise the offline resolver and HTTP service through the encrypted
 // peer before any TUN-level assertion. Only used by the portable build.
-func offlineFixtures(ctx context.Context, core *box.Box) error {
+func offlineFixtures(ctx context.Context, core *engineBox) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	choice, ok := core.Outbound().Outbound("choices")
-	if !ok {
+	if core.dnsRouter == nil || core.privateDNS == nil {
 		return invalid
 	}
-	c, ok := choice.(*choices)
-	if !ok || c.resolver == nil {
-		return invalid
-	}
-	addresses, err := c.resolver.Lookup(ctx, "probe.xz.test", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only, DisableCache: true})
+	addresses, err := core.dnsRouter.Lookup(ctx, "probe.xz.test", adapter.DNSQueryOptions{
+		Transport:    core.privateDNS,
+		Strategy:     C.DomainStrategyIPv4Only,
+		DisableCache: true,
+	})
 	if err != nil || len(addresses) != 1 || addresses[0].String() != "192.0.2.254" {
 		return invalid
 	}

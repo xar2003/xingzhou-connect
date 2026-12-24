@@ -27,6 +27,16 @@ public partial class Shell
         AddActions(Buttons, Btn("管理分流规则", () => Go(2)));
         Say("只发送域名和请求编号到本机，不传输网址路径和页面内容。");
     }
+    Window? pendingAsk;
+    void ClosePendingAsk()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(ClosePendingAsk); return; }
+        if (pendingAsk is { } dialog)
+        {
+            pendingAsk = null;
+            try { dialog.Close(); } catch { }
+        }
+    }
     async Task<bool> AskSite(BrowserPeer peer, string host)
     {
         var node = Selected; var active = session; var id = current;
@@ -51,7 +61,11 @@ public partial class Shell
         var panel = Stack(Label(peer.Image + "  ·  选择出口", 13, Muted), Gap(0, 9), Label(host, 20, Ink, true), Gap(0, 10),
             Label("选择直连或节点会保存此域名。仅本次使用默认出口。", 13, Muted), Gap(0, 22), actions);
         panel.Margin = new Thickness(24); dialog.Content = panel;
-        if (dialog.ShowDialog() != true || session != active || Selected != node) return false;
+        pendingAsk = dialog;
+        bool? accepted;
+        try { accepted = dialog.ShowDialog(); }
+        finally { if (ReferenceEquals(pendingAsk, dialog)) pendingAsk = null; }
+        if (accepted != true || session != active || Selected != node) return false;
         if (via == "once") return true;
         var next = node with { Sites = [.. node.Sites, new Rule(host, via)] };
         try

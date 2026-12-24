@@ -4,7 +4,9 @@ const ask = chrome.runtime.getURL("ask.html");
 const waiting = new Map();
 const temporary = new Map();
 const loading = new Set();
+const retryDelays = [2000, 4000, 8000, 16000, 30000];
 let pipe, state = {active:false, sites:[]}, queue = Promise.resolve(), next = 10000;
+let wasConnected = false, retryAttempt = 0, retryTimer = null, retryGen = 0;
 const hostPattern = h => "^https?://"+h.replaceAll(".","\\.")+"(:[0-9]+)?/";
 const base = {resourceTypes:["main_frame"], requestMethods:["get"]};
 
@@ -67,23 +69,76 @@ function offline(){
   waiting.clear();
   return run(()=>set({active:false,sites:[]}));
 }
-function connect(){
+function cancelRetry(){
+  if(retryTimer!==null){
+    if(typeof clearTimeout==="function")clearTimeout(retryTimer);
+    retryTimer=null;
+  }
+  retryGen++;
+}
+function stopReconnect(){
+  wasConnected=false;
+  retryAttempt=0;
+  cancelRetry();
+}
+function isUnregisteredError(msg){
+  return typeof msg==="string" && /not found|forbidden|not registered/i.test(msg);
+}
+function scheduleReconnect(){
+  if(!wasConnected || pipe || retryTimer!==null)return;
+  if(retryAttempt>=retryDelays.length){
+    wasConnected=false;
+    return;
+  }
+  const delay=retryDelays[retryAttempt++];
+  const gen=++retryGen;
+  retryTimer=setTimeout(()=>{
+    if(gen!==retryGen)return;
+    retryTimer=null;
+    connect();
+  },delay);
+}
+function connect(manual=false){
+  if(manual){
+    cancelRetry();
+    retryAttempt=0;
+  }
   if(pipe)return;
   let port;
-  try{port=chrome.runtime.connectNative("io.xingzhou.connect");}catch{void offline();return;}
+  try{port=chrome.runtime.connectNative("io.xingzhou.connect");}
+  catch{void offline();scheduleReconnect();return;}
   pipe=port;
   port.onDisconnect.addListener(()=>{
-    void chrome.runtime.lastError;
-    if(port===pipe){pipe=null;void offline();}
+    const err=chrome.runtime.lastError?.message;
+    if(port!==pipe)return;
+    pipe=null;
+    void offline();
+    if(isUnregisteredError(err)){stopReconnect();return;}
+    scheduleReconnect();
   });
   port.onMessage.addListener(m=>{
     if(port!==pipe)return;
+    if(m.op==="disconnect"){
+      stopReconnect();
+      pipe=null;
+      try{port.disconnect();}catch{}
+      void offline();
+      return;
+    }
     if(m.op==="state") {
+      if(m.version===2){
+        wasConnected=true;
+        retryAttempt=0;
+        cancelRetry();
+      }
       void run(()=>port===pipe?set(m):undefined).catch(()=>{
-        if(port===pipe){pipe=null;port.disconnect();void offline();}
+        if(port===pipe){stopReconnect();pipe=null;port.disconnect();void offline();}
       });
     }
     if(m.op==="decision"){
+      wasConnected=true;
+      retryAttempt=0;
+      cancelRetry();
       const w=waiting.get(m.qid);
       if(!w || w.host!==m.host)return;
       waiting.delete(m.qid);
@@ -127,8 +182,8 @@ chrome.tabs.onRemoved.addListener(id=>{
   void run(()=>clearTab(id));
   for(const [key,w] of waiting)if(w.tabId===id)waiting.delete(key);
 });
-chrome.action.onClicked.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
-chrome.runtime.onStartup.addListener(connect);
+chrome.action.onClicked.addListener(()=>connect(true));
+chrome.runtime.onInstalled.addListener(()=>connect(true));
+chrome.runtime.onStartup.addListener(()=>connect(true));
 void offline();
 connect();

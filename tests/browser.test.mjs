@@ -116,3 +116,122 @@ test('disconnect drops all pending and temporary state',async()=>{
   assert(pending.every(p=>p.replies[0].reason==='offline'));
   assert.equal(h.rules.size,0);
 });
+async function reconnectHarness(){
+  const ports=[], rules=new Map(), timers=new Map();
+  let timerId=0, cleared=0, lastError=undefined, connectThrows=false;
+  const makePort=()=>{
+    let disconnected=false;
+    const p={
+      onMessage:event(), onDisconnect:event(), messages:[],
+      postMessage(m){p.messages.push(m);},
+      disconnect(){disconnected=true;},
+      get disconnected(){return disconnected;}
+    };
+    ports.push(p);
+    return p;
+  };
+  const tabs={onRemoved:event(),onUpdated:event()};
+  const runtime={
+    id, onInstalled:event(), onStartup:event(), onMessage:event(),
+    get lastError(){return lastError;},
+    getURL:path=>'chrome-extension://'+id+'/'+path,
+    connectNative(name){
+      assert.equal(name,'io.xingzhou.connect');
+      if(connectThrows) throw new Error('connect failed');
+      return makePort();
+    }
+  };
+  const chrome={
+    runtime, tabs,
+    action:{onClicked:event(),async setBadgeText(){},async setBadgeBackgroundColor(){},async setTitle(){}},
+    declarativeNetRequest:{
+      async getSessionRules(){return [...rules.values()];},
+      async updateSessionRules({removeRuleIds=[],addRules=[]}){
+        removeRuleIds.forEach(n=>rules.delete(n));
+        addRules.forEach(r=>{assert(!rules.has(r.id));rules.set(r.id,r);});
+      }
+    }
+  };
+  const scheduled=[];
+  const setTimeout=(fn,ms)=>{
+    const key=++timerId;
+    const entry={id:key,fn,ms,cleared:false};
+    timers.set(key,entry);
+    scheduled.push(entry);
+    return key;
+  };
+  const clearTimeout=key=>{
+    const entry=timers.get(key);
+    if(entry){entry.cleared=true;timers.delete(key);cleared++;}
+  };
+  runInNewContext(code,{chrome,crypto:webcrypto,URL,setTimeout,clearTimeout});
+  await tick();
+  const fireNext=async()=>{
+    const entry=[...timers.values()][0];
+    assert(entry,'expected pending timer');
+    timers.delete(entry.id);
+    entry.fn();
+    await tick();
+    return entry.ms;
+  };
+  return {
+    ports,rules,timers,scheduled,chrome,
+    get cleared(){return cleared;},
+    setLastError(err){lastError=err;},
+    setConnectThrows(flag){connectThrows=flag;},
+    fireNext
+  };
+}
+test('bounded exponential backoff auto-reconnect, reset and cleanup on disconnect',async()=>{
+  // 1. Never connected before -> no auto-reconnect loop on startup failure.
+  const fresh=await reconnectHarness();
+  assert.equal(fresh.ports.length,1);
+  fresh.ports[0].onDisconnect.fire();await tick();
+  assert.equal(fresh.timers.size,0);
+
+  // 2. Previously connected -> bounded backoff [2s,4s,8s,16s,30s], stops after 5 retries.
+  const h=await reconnectHarness();
+  h.ports[0].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  assert.equal(h.rules.size,1);
+  h.ports[0].onDisconnect.fire();await tick();
+  assert.equal(h.rules.size,0);
+  const delays=[];
+  for(let i=0;i<5;i++){
+    delays.push(await h.fireNext());
+    h.ports.at(-1).onDisconnect.fire();await tick();
+  }
+  assert.deepEqual(delays,[2000,4000,8000,16000,30000]);
+  assert.equal(h.ports.length,6);
+  assert.equal(h.timers.size,0);
+
+  // 3. Successful message resets backoff; manual click cancels pending timer.
+  const r=await reconnectHarness();
+  r.ports[0].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  r.ports[0].onDisconnect.fire();await tick();
+  assert.equal(await r.fireNext(),2000);
+  r.ports[1].onDisconnect.fire();await tick();
+  assert.equal(await r.fireNext(),4000);
+  r.ports[2].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  r.ports[2].onDisconnect.fire();await tick();
+  assert.equal([...r.timers.values()][0].ms,2000);
+  r.chrome.action.onClicked.fire({});await tick();
+  assert.equal(r.cleared,1);
+  assert.equal(r.timers.size,0);
+  assert.equal(r.ports.length,4);
+
+  // 4. Explicit unregister (host not found) cancels further retries immediately.
+  const u=await reconnectHarness();
+  u.ports[0].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  u.setLastError({message:'Specified native messaging host not found.'});
+  u.ports[0].onDisconnect.fire();await tick();
+  assert.equal(u.timers.size,0);
+
+  // 5. Explicit clean stop message drops rules and never schedules reconnect.
+  const c=await reconnectHarness();
+  c.ports[0].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  assert.equal(c.rules.size,1);
+  c.ports[0].onMessage.fire({op:'disconnect'});await tick();
+  assert.equal(c.rules.size,0);
+  assert.equal(c.ports[0].disconnected,true);
+  assert.equal(c.timers.size,0);
+});

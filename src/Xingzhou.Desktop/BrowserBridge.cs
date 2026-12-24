@@ -33,10 +33,15 @@ internal sealed partial class BrowserBridge : IDisposable
     static readonly string[] Keys = [@"Software\Google\Chrome\NativeMessagingHosts\" + Host, @"Software\Microsoft\Edge\NativeMessagingHosts\" + Host, @"Software\Chromium\NativeMessagingHosts\" + Host];
     static bool LocalName(string name) => new[] { "local", "localhost", "home.arpa", "lan" }.Any(x => name == x || name.EndsWith("." + x, StringComparison.Ordinal));
     static byte[] Data() => JsonSerializer.SerializeToUtf8Bytes(new { name = Host, description = "Xingzhou Connect", path = Environment.ProcessPath!, type = "stdio", allowed_origins = new[] { Origin } });
+    internal static bool HasConflict(object? existingValue, string expectedManifest) =>
+        existingValue is string existing && existing.Length > 0 &&
+        !string.Equals(existing, expectedManifest, StringComparison.OrdinalIgnoreCase);
+    internal static bool ShouldDeleteSubKey(int valueCount, int subKeyCount) =>
+        valueCount == 0 && subKeyCount == 0;
     static bool Matches(string key)
     {
         using var k = Registry.CurrentUser.OpenSubKey(key);
-        return k?.GetValue("") as string == Manifest;
+        return k?.GetValue("") is string existing && string.Equals(existing, Manifest, StringComparison.OrdinalIgnoreCase);
     }
     public static bool Registered()
     {
@@ -58,7 +63,7 @@ internal sealed partial class BrowserBridge : IDisposable
         foreach (string key in Keys)
         {
             using var k = Registry.CurrentUser.OpenSubKey(key);
-            if (k != null && !Matches(key)) throw new InputError("已有同名接口，未改动。");
+            if (HasConflict(k?.GetValue(""), Manifest)) throw new InputError("已有同名接口，未改动。");
         }
         Storage.Atomic(Manifest, Data());
         var added = new List<string>();
@@ -68,7 +73,7 @@ internal sealed partial class BrowserBridge : IDisposable
             {
                 if (Matches(key)) continue;
                 using var k = Registry.CurrentUser.CreateSubKey(key);
-                if (k.GetValue("") != null) throw new InputError("登记内容已变化。");
+                if (HasConflict(k.GetValue(""), Manifest)) throw new InputError("登记内容已变化。");
                 k.SetValue("", Manifest, RegistryValueKind.String);
                 added.Add(key);
             }
@@ -78,8 +83,15 @@ internal sealed partial class BrowserBridge : IDisposable
     }
     static void Unlink(string key)
     {
-        using var k = Registry.CurrentUser.OpenSubKey(key, true);
-        if (k?.GetValue("") as string == Manifest) k!.DeleteValue("", false);
+        bool empty = false;
+        using (var k = Registry.CurrentUser.OpenSubKey(key, true))
+        {
+            if (k == null) return;
+            if (k.GetValue("") is string existing && string.Equals(existing, Manifest, StringComparison.OrdinalIgnoreCase))
+                k.DeleteValue("", false);
+            empty = ShouldDeleteSubKey(k.ValueCount, k.SubKeyCount);
+        }
+        if (empty) Registry.CurrentUser.DeleteSubKey(key, false);
     }
     public void Unregister() { foreach (var key in Keys) Unlink(key); link.Disconnect(); }
     readonly BrowserLink link;

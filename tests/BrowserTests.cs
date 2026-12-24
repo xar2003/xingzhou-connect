@@ -66,5 +66,15 @@ static class BrowserTests
         check(!(await Receive(chrome, "decision")).GetProperty("allow").GetBoolean(), "healthy pipe remains open");
         listener.Dispose();
         await server.WaitAsync(ct);
+
+        const string manifest = @"C:\ProgramData\XingzhouTest\browser-host.json";
+        check(!BrowserBridge.HasConflict(null, manifest), "empty leftover key allows re-register");
+        check(!BrowserBridge.HasConflict("", manifest), "blank default value allows re-register");
+        check(!BrowserBridge.HasConflict(manifest, manifest), "matching manifest allowed");
+        check(!BrowserBridge.HasConflict(manifest.ToUpperInvariant(), manifest), "case-insensitive manifest allowed");
+        check(BrowserBridge.HasConflict(@"C:\ProgramData\OtherVendor\host.json", manifest), "foreign manifest blocks overwrite");
+        check(BrowserBridge.ShouldDeleteSubKey(0, 0), "unlink deletes empty subkey");
+        check(!BrowserBridge.ShouldDeleteSubKey(1, 0), "unlink keeps non-empty value subkey");
+        check(!BrowserBridge.ShouldDeleteSubKey(0, 1), "unlink keeps subkey with child keys");
     }
 }

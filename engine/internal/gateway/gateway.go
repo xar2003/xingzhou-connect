@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,24 +41,53 @@ type Link struct {
 
 var _ tun.Device = (*Link)(nil)
 
-const MTU = 1380
+const (
+	MTU              = 1380
+	maxSlots         = 2048
+	tcpIdleTimeout   = 10 * time.Minute
+	udpIdleTimeout   = 60 * time.Second
+	dnsUDPTimeout    = 20 * time.Second
+	deadlineThrottle = time.Second
+)
+
+var relayBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 65536)
+		return &b
+	},
+}
 
 func New(client netip.Addr, forward Forward) (*Link, error) {
 	if !client.Is4() || forward == nil {
 		return nil, errors.New("gateway configuration")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	link := &Link{ctx: ctx, cancel: cancel, events: make(chan tun.Event), endpoint: channel.New(512, MTU, ""),
-		client: client, slots: make(chan struct{}, 512), forward: forward}
-	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol}})
+	link := &Link{
+		ctx:      ctx,
+		cancel:   cancel,
+		events:   make(chan tun.Event),
+		endpoint: channel.New(1024, MTU, ""),
+		client:   client,
+		slots:    make(chan struct{}, maxSlots),
+		forward:  forward,
+	}
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+	})
 	link.stack = s
-	if s.CreateNIC(1, link.endpoint) != nil || s.SetPromiscuousMode(1, true) != nil || s.SetSpoofing(1, true) != nil {
+	sack := tcpip.TCPSACKEnabled(true)
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	if s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack) != nil ||
+		s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate) != nil ||
+		s.CreateNIC(1, link.endpoint) != nil ||
+		s.SetPromiscuousMode(1, true) != nil ||
+		s.SetSpoofing(1, true) != nil {
 		link.Close()
 		return nil, errors.New("network stack unavailable")
 	}
 	s.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
-	fwdTCP := tcp.NewForwarder(s, 0, 128, link.acceptTCP)
+	fwdTCP := tcp.NewForwarder(s, 0, 256, link.acceptTCP)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, fwdTCP.HandlePacket)
 	fwdUDP := udp.NewForwarder(s, link.acceptUDP)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, fwdUDP.HandlePacket)
@@ -171,34 +201,70 @@ func PublicForward(own []netip.Addr) Forward {
 			return
 		}
 		defer out.Close()
-		Relay(ctx, in, out, network == "udp4")
+		datagram := network == "udp4"
+		timeout := tcpIdleTimeout
+		if datagram {
+			timeout = udpIdleTimeout
+			if to.Port() == 53 {
+				timeout = dnsUDPTimeout
+			}
+		}
+		RelayWithTimeout(ctx, in, out, datagram, timeout)
 	}
 }
 
-// Refresh both peers' idle deadlines on activity. Never merge datagrams.
+// Refresh per-direction read deadlines without concurrent SetDeadline races.
+// Never merge datagrams.
 func Relay(ctx context.Context, left, right net.Conn, datagram bool) {
-	timeout := 30 * time.Minute
+	timeout := tcpIdleTimeout
 	if datagram {
-		timeout = 90 * time.Second
+		timeout = udpIdleTimeout
+	}
+	RelayWithTimeout(ctx, left, right, datagram, timeout)
+}
+
+func RelayWithTimeout(ctx context.Context, left, right net.Conn, datagram bool, timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = tcpIdleTimeout
+		if datagram {
+			timeout = udpIdleTimeout
+		}
 	}
 	stop := context.AfterFunc(ctx, func() { left.Close(); right.Close() })
 	defer stop()
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
 	pump := func(a, b net.Conn) {
 		defer func() { done <- struct{}{} }()
-		buf := make([]byte, 65536)
+		bp := relayBufPool.Get().(*[]byte)
+		defer relayBufPool.Put(bp)
+		buf := *bp
+		var lastSet time.Time
 		for {
-			now := time.Now().Add(timeout)
-			a.SetDeadline(now)
-			b.SetDeadline(now)
+			now := time.Now()
+			if lastSet.IsZero() || now.Sub(lastSet) >= deadlineThrottle {
+				_ = a.SetReadDeadline(now.Add(timeout))
+				lastSet = now
+			}
 			size, e := a.Read(buf)
 			if size > 0 || (datagram && e == nil) {
+				lastActivity.Store(time.Now().UnixNano())
 				n, err := b.Write(buf[:size])
 				if err != nil || n != size {
 					break
 				}
 			}
 			if e != nil {
+				var ne net.Error
+				if errors.As(e, &ne) && ne.Timeout() && ctx.Err() == nil {
+					if elapsed := time.Since(time.Unix(0, lastActivity.Load())); elapsed < timeout {
+						remaining := timeout - elapsed
+						_ = a.SetReadDeadline(time.Now().Add(remaining))
+						lastSet = time.Now()
+						continue
+					}
+				}
 				break
 			}
 		}

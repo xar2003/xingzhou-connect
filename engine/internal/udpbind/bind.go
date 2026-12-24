@@ -31,7 +31,7 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
 	if !b.Local.Addr().Is4() || b.Local.Addr().IsUnspecified() || !b.Peer.Addr().Is4() || b.Peer.Addr().IsUnspecified() ||
-		(port != 0 && port != b.Local.Port()) || (b.Local.Addr().IsLoopback() != b.Peer.Addr().IsLoopback()) {
+		(b.Local.Port() != 0 && port != 0 && port != b.Local.Port()) || (b.Local.Addr().IsLoopback() != b.Peer.Addr().IsLoopback()) {
 		return nil, 0, errors.New("address policy")
 	}
 	lc := net.ListenConfig{}

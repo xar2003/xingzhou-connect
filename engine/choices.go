@@ -20,23 +20,26 @@ type choices struct {
 	outbound.Adapter
 	mu       sync.RWMutex
 	manager  adapter.OutboundManager
-	resolver adapter.DNSRouter
 	fallback string
 	saved    []routeRule
 	added    map[string]string
 }
 
 func registerChoices(o *outbound.Registry, p profile) {
+	saved := make([]routeRule, len(p.Sites))
+	for i, r := range p.Sites {
+		r.Match = strings.ToLower(r.Match)
+		saved[i] = r
+	}
 	state := &choices{
 		Adapter:  outbound.NewAdapter("xz-choices", "choices", []string{N.NetworkTCP, N.NetworkUDP}, []string{"proxy", "direct"}),
-		fallback: p.Default, saved: p.Sites, added: map[string]string{},
+		fallback: p.Default, saved: saved, added: map[string]string{},
 	}
 	outbound.Register[struct{}](o, "xz-choices", func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
 		if tag != "choices" {
 			return nil, invalid
 		}
 		state.manager = service.FromContext[adapter.OutboundManager](ctx)
-		state.resolver = service.FromContext[adapter.DNSRouter](ctx)
 		return state, nil
 	})
 }

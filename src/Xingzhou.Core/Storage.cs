@@ -6,9 +6,11 @@ public sealed class Storage
     public string Root { get; }
     public string Folder(string name)
     {
-        if (name is not ("engines" or "profiles" or "inbox")) throw new InputError("未知数据目录。");
+        if (name is not ("engines" or "profiles" or "inbox" or "logs")) throw new InputError("未知数据目录。");
         return PrivateDirectory(Path.Combine(PrivateDirectory(Root), name));
     }
+    public string LogsFolder => Folder("logs");
+    public string ProfilesFolder => Folder("profiles");
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XingzhouConnect");
     public Storage(string? root = null) => Root = Path.GetFullPath(root ?? DefaultRoot);
 
@@ -72,6 +74,7 @@ public sealed class Storage
     public void Save(Guid id, Node node)
     {
         Validation.Check(node);
+        if (node.BackupNodeId == id) throw new InputError("备用节点不能指向当前节点本身。");
         var data = JsonSerializer.SerializeToUtf8Bytes(node);
         try
         {
@@ -90,9 +93,23 @@ public sealed class Storage
         {
             var n = JsonSerializer.Deserialize<Node>(raw) ?? throw new InputError("节点为空。");
             Validation.Check(n);
+            if (n.BackupNodeId == id) throw new InputError("备用节点不能指向当前节点本身。");
             return n;
         }
         finally { CryptographicOperations.ZeroMemory(raw); }
+    }
+    public bool Delete(Guid id)
+    {
+        if (id == Guid.Empty) return false;
+        string dir = ProfilesFolder;
+        string path = Path.GetFullPath(Path.Combine(dir, id.ToString("N") + ".vault"));
+        string prefix = dir.EndsWith(Path.DirectorySeparatorChar) ? dir : dir + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            throw new InputError("节点路径无效。");
+        if (!Path.Exists(path)) return false;
+        Protect(path);
+        File.Delete(path);
+        return true;
     }
     public IEnumerable<Guid> NodeIds() => Directory.EnumerateFiles(Folder("profiles"), "*.vault")
         .OrderByDescending(File.GetLastWriteTimeUtc).Select(p => Guid.TryParseExact(Path.GetFileNameWithoutExtension(p), "N", out var id) ? id : Guid.Empty)

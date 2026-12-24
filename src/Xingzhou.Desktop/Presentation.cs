@@ -40,7 +40,7 @@ public partial class Shell
         Go(5); Draw("server");
 #if !XZ_LAB
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.1.0-preview.3", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.2.0-preview.1", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -53,7 +53,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.1.0-preview.3-rc1",
+                Previous = "0.2.0-preview.1-rc1",
                 PreviousHash = new string('b', 64)
             }
         };

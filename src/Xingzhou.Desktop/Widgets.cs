@@ -3,7 +3,13 @@ namespace Xingzhou.Desktop;
 internal static class Widgets
 {
     public const string Ink = "#152E38", Green = "#066D60", Muted = "#567079", Light = "#DCE6E8", Warning = "#A15308";
-    public static Brush BrushOf(string color) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Brush> BrushCache = new(StringComparer.OrdinalIgnoreCase);
+    public static Brush BrushOf(string color) => BrushCache.GetOrAdd(color, static key =>
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(key));
+        brush.Freeze();
+        return brush;
+    });
     public static TextBlock Label(string text, double size = 14, string color = Ink, bool bold = false) => new()
     {
         Text = text,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,9 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	"io"
 	"net"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,12 +27,74 @@ func TestRouteOrder(t *testing.T) {
 	p := profile{Mode: flavor, Default: "proxy", Apps: []routeRule{{"direct.exe", "direct", false}, {"blocked.exe", "deny", false}, {"browser.exe", "web", false}},
 		Sites: []routeRule{{"example.com", "direct", true}, {"private.example.com", "proxy", false}}}
 	r := p.routes()
-	if r[0]["action"] != "hijack-dns" || r[3]["outbound"] != "direct" || r[4]["action"] != "reject" || r[5]["action"] != "sniff" ||
-		r[6]["outbound"] != "proxy" || r[7]["outbound"] != "direct" {
-		t.Fatal("rule order")
+	if r[0]["ip_version"] != 6 || r[0]["action"] != "reject" {
+		t.Fatalf("rule[0] must reject IPv6 first: %#v", r[0])
 	}
-	if flavor == "tcp" && r[len(r)-1]["action"] != "reject" {
-		t.Fatal("udp fail closed")
+	if r[1]["port"] != 53 || r[1]["action"] != "hijack-dns" {
+		t.Fatalf("rule[1] must hijack DNS: %#v", r[1])
+	}
+	if r[2]["action"] != "reject" || !slices.Equal(r[2]["ip_cidr"].([]string), nonUnicastV4CIDRs) {
+		t.Fatalf("rule[2] must reject non-unicast IPv4: %#v", r[2])
+	}
+	if r[3]["action"] != "route" || r[3]["outbound"] != "lan-direct" || !slices.Equal(r[3]["ip_cidr"].([]string), privateV4CIDRs) {
+		t.Fatalf("rule[3] must route private IPv4 via lan-direct: %#v", r[3])
+	}
+	if r[4]["outbound"] != "direct" || r[5]["action"] != "reject" || r[6]["action"] != "sniff" {
+		t.Fatalf("unexpected app rule order: %#v", r[4:7])
+	}
+	if flavor == "tcp" {
+		// private.example.com (proxy) rejects UDP before routing TCP to proxy
+		if r[7]["action"] != "reject" || r[7]["network"] != "udp" || r[8]["outbound"] != "proxy" || r[9]["outbound"] != "direct" {
+			t.Fatalf("tcp site rule order: %#v", r[7:])
+		}
+		if r[len(r)-1]["action"] != "reject" || r[len(r)-1]["network"] != "udp" {
+			t.Fatal("udp fail closed")
+		}
+	} else {
+		if r[7]["outbound"] != "proxy" || r[8]["outbound"] != "direct" {
+			t.Fatalf("site rule order: %#v", r[7:])
+		}
+	}
+}
+
+func TestTCPModeDirectDefaultRejectsProxyUDPOnly(t *testing.T) {
+	if flavor != "tcp" {
+		return
+	}
+	p := profile{
+		Mode:    "tcp",
+		Default: "direct",
+		Apps: []routeRule{
+			{"proxied.exe", "proxy", false},
+			{"direct.exe", "direct", false},
+			{"browser.exe", "web", false},
+		},
+		Sites: []routeRule{
+			{"tunnel.example.org", "proxy", false},
+			{"local.example.org", "direct", true},
+		},
+	}
+	r := p.routes()
+	// proxied.exe must have a UDP reject rule immediately before its proxy route rule.
+	if r[4]["action"] != "reject" || r[4]["network"] != "udp" || r[5]["outbound"] != "proxy" {
+		t.Fatalf("expected UDP reject before proxy app rule: %#v %#v", r[4], r[5])
+	}
+	// direct.exe must NOT have a UDP reject rule.
+	if r[6]["outbound"] != "direct" || r[6]["network"] != nil {
+		t.Fatalf("direct app must keep UDP: %#v", r[6])
+	}
+	// tunnel.example.org (proxy site) must reject UDP before routing TCP to proxy.
+	if r[7]["action"] != "sniff" || r[8]["action"] != "reject" || r[8]["network"] != "udp" || r[9]["outbound"] != "proxy" {
+		t.Fatalf("proxy site must reject UDP: %#v", r[7:10])
+	}
+	// local.example.org (direct site) must keep UDP.
+	if r[10]["outbound"] != "direct" || r[10]["network"] != nil {
+		t.Fatalf("direct site must keep UDP: %#v", r[10])
+	}
+	// Default=direct must NOT append a blanket UDP reject rule at the end.
+	last := r[len(r)-1]
+	if last["action"] == "reject" && last["network"] == "udp" {
+		t.Fatalf("blanket UDP reject must not exist when default=direct: %#v", last)
 	}
 }
 
@@ -41,10 +107,17 @@ func TestBadFrames(t *testing.T) {
 }
 
 func TestAdapterSelection(t *testing.T) {
-	p := profile{Mode: flavor, Default: "proxy", Source: "192.0.2.27", Uplink: "fixture"}
+	p := profile{Mode: flavor, Default: "proxy", Source: "192.0.2.27", Uplink: "fixture", DNS: "1.1.1.1", MTU: 1320}
 	active := p.config(true)
 	bound := 0
+	foundLanDirect := false
 	for _, target := range active["outbounds"].([]obj) {
+		if target["tag"] == "lan-direct" {
+			foundLanDirect = true
+			if target["type"] != "direct" || target["bind_interface"] != nil || target["inet4_bind_address"] != nil {
+				t.Fatalf("lan-direct must be unpinned direct outbound: %#v", target)
+			}
+		}
 		if target["bind_interface"] != nil {
 			bound++
 			if target["bind_interface"] != p.Uplink || target["inet4_bind_address"] != p.Source {
@@ -52,8 +125,170 @@ func TestAdapterSelection(t *testing.T) {
 			}
 		}
 	}
+	if !foundLanDirect {
+		t.Fatal("missing lan-direct outbound")
+	}
 	if bound == 0 || (flavor != "awg" && bound < 2) {
 		t.Fatal("missing uplink binding")
+	}
+
+	// Verify TUN /64 ULA, route_exclude_address, MTU sync, and UDP timeout.
+	inb := active["inbounds"].([]obj)[0]
+	addrs := inb["address"].([]string)
+	if !slices.Equal(addrs, []string{"172.31.254.1/30", "fd78:7a63:6578::1/64"}) {
+		t.Fatalf("unexpected tun address: %#v", addrs)
+	}
+	if !slices.Equal(inb["route_exclude_address"].([]string), tunExcludeCIDRs) {
+		t.Fatalf("unexpected tun exclude CIDRs")
+	}
+	wantMTU := 1320
+	if flavor == "tcp" {
+		wantMTU = 1380
+	}
+	if inb["mtu"] != wantMTU {
+		t.Fatalf("tun mtu=%v want=%d", inb["mtu"], wantMTU)
+	}
+	if inb["udp_timeout"] != "60s" {
+		t.Fatalf("unexpected tun udp_timeout=%v", inb["udp_timeout"])
+	}
+
+	// Verify MTU cap at 1380 when profile MTU is 1420.
+	pBig := p
+	pBig.MTU = 1420
+	if pBig.config(true)["inbounds"].([]obj)[0]["mtu"] != 1380 {
+		t.Fatal("tun mtu exceeded 1380")
+	}
+
+	// Verify DNS transport & single-label intranet rule.
+	dnsCfg := active["dns"].(obj)
+	privDNS := dnsCfg["servers"].([]obj)[0]
+	if flavor == "tcp" {
+		if privDNS["type"] != "tls" || privDNS["server_port"] != 853 {
+			t.Fatalf("unexpected tcp private-dns: %#v", privDNS)
+		}
+	} else {
+		if privDNS["type"] != "tcp" || privDNS["server_port"] != 53 || privDNS["detour"] != "proxy" {
+			t.Fatalf("unexpected udp-mode private-dns: %#v", privDNS)
+		}
+	}
+	dnsRules := dnsCfg["rules"].([]obj)
+	if len(dnsRules) < 2 || dnsRules[1]["server"] != "lan-dns" || !slices.Equal(dnsRules[1]["domain_regex"].([]string), []string{`^[^.]+\.?$`}) {
+		t.Fatalf("missing single-label intranet DNS rule: %#v", dnsRules)
+	}
+
+	// Verify SSH hardening in tcp mode.
+	if flavor == "tcp" {
+		var sshOut obj
+		for _, target := range active["outbounds"].([]obj) {
+			if target["tag"] == "proxy" {
+				sshOut = target
+			}
+		}
+		if sshOut == nil || sshOut["client_version"] != nil || sshOut["tcp_keep_alive"] != "30s" || sshOut["tcp_keep_alive_interval"] != "15s" {
+			t.Fatalf("unexpected ssh outbound options: %#v", sshOut)
+		}
+	}
+}
+
+func TestControlLoopCadenceAndProbeCommand(t *testing.T) {
+	oldSteady, oldRetry := healthSteadyInterval, healthRetryInterval
+	healthSteadyInterval = 250 * time.Millisecond
+	healthRetryInterval = 40 * time.Millisecond
+	defer func() {
+		healthSteadyInterval = oldSteady
+		healthRetryInterval = oldRetry
+	}()
+
+	p := profile{Mode: flavor, Default: "proxy", DNS: "1.1.1.1"}
+	cfg := obj{
+		"log":       obj{"disabled": true},
+		"dns":       obj{"servers": []obj{{"type": "local", "tag": "lan-dns"}}, "final": "lan-dns"},
+		"outbounds": []obj{{"type": "direct", "tag": "direct"}, {"type": "direct", "tag": "proxy"}, {"type": "xz-choices", "tag": "choices"}},
+		"route":     obj{"final": "direct"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, err := createConfigured(ctx, p, cfg)
+	labOK(t, err)
+	defer core.Close()
+	labOK(t, core.Start())
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var calls atomic.Int32
+	check := func(_ context.Context) probeResult {
+		n := calls.Add(1)
+		if n == 1 {
+			return probeResult{state: "TCP_FAILED", ms: 120}
+		}
+		return probeResult{state: "VERIFIED", ms: 45}
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- controlLoop(ctx, cancel, bufio.NewReader(inR), outW, core.Box, check)
+		_ = outW.Close()
+	}()
+
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+
+	nextLine := func(timeout time.Duration) string {
+		t.Helper()
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatal("stdout closed unexpectedly")
+			}
+			return line
+		case <-time.After(timeout):
+			t.Fatal("timed out waiting for controlLoop output")
+			return ""
+		}
+	}
+
+	if got := nextLine(2 * time.Second); got != "STARTED "+flavor {
+		t.Fatalf("got %q want STARTED", got)
+	}
+	t1 := time.Now()
+	if got := nextLine(2 * time.Second); got != fmt.Sprintf("HEALTH %s TCP_FAILED 120", flavor) {
+		t.Fatalf("got %q want first HEALTH TCP_FAILED", got)
+	}
+	// Fast retry after failure should fire well before steady interval (250ms).
+	if got := nextLine(2 * time.Second); got != fmt.Sprintf("HEALTH %s VERIFIED 45", flavor) {
+		t.Fatalf("got %q want fast-recheck HEALTH VERIFIED", got)
+	}
+	if elapsed := time.Since(t1); elapsed >= 220*time.Millisecond {
+		t.Fatalf("fast recheck too slow: %v", elapsed)
+	}
+
+	// Send immediate on-demand PROBE while waiting in steady interval (250ms).
+	tProbe := time.Now()
+	_, err = io.WriteString(inW, "PROBE\n")
+	labOK(t, err)
+	if got := nextLine(2 * time.Second); got != fmt.Sprintf("HEALTH %s VERIFIED 45", flavor) {
+		t.Fatalf("got %q want on-demand HEALTH VERIFIED", got)
+	}
+	if elapsed := time.Since(tProbe); elapsed >= 180*time.Millisecond {
+		t.Fatalf("on-demand PROBE was not immediate: %v", elapsed)
+	}
+
+	// Verify SITE commands still work alongside PROBE.
+	id := "0123456789abcdef0123456789abcdef"
+	_, err = io.WriteString(inW, "SITE "+id+" direct example.org\n")
+	labOK(t, err)
+	if got := nextLine(2 * time.Second); got != "APPLIED "+id {
+		t.Fatalf("got %q want APPLIED", got)
+	}
+
+	_ = inW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("controlLoop error: %v", err)
 	}
 }
 
@@ -83,6 +318,35 @@ func verifyOffline(t *testing.T, p profile) {
 		f(&q)
 		if q.validate() == nil {
 			t.Fatal("invalid profile accepted")
+		}
+	}
+	if flavor == "awg" {
+		// Valid AWG 1.5/2.0 CPS i1-i5 parameters must validate and pass manage("check").
+		good := p
+		good.Parameters = map[string]string{}
+		for k, v := range p.Parameters {
+			good.Parameters[k] = v
+		}
+		good.Parameters["i1"] = "<b 0xc700000001><r 8><t>"
+		good.Parameters["i5"] = "<rc 16><rd 8>"
+		rawGood, err := json.Marshal(good)
+		labOK(t, err)
+		var out bytes.Buffer
+		labOK(t, manage("check", bytes.NewReader(append(rawGood, '\n')), &out))
+		if out.String() != "CHECKED awg\n" {
+			t.Fatalf("unexpected awg cps check output: %q", out.String())
+		}
+		for _, badVal := range []string{"", "   ", "<r 8>\nprivate_key=abc", "<r 8>\x00", "<r 8>\r", "non-ascii-\u00e9", strings.Repeat("a", 1025)} {
+			q := p
+			q.Parameters = map[string]string{"i1": badVal}
+			if q.validate() == nil {
+				t.Fatalf("invalid CPS i1 accepted: %q", badVal)
+			}
+		}
+		q := p
+		q.Parameters = map[string]string{"i6": "<r 8>"}
+		if q.validate() == nil {
+			t.Fatal("i6 parameter accepted")
 		}
 	}
 }
