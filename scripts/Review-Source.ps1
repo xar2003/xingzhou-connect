@@ -35,7 +35,7 @@ try{
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
         'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
-        'validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs',
+        'src/Xingzhou.Core/RulePresets.cs','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }

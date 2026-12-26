@@ -1,5 +1,3 @@
-using System.Reflection;
-
 namespace Xingzhou;
 
 public sealed record SessionSnapshot(
@@ -213,7 +211,7 @@ public sealed class HealthJournal
     static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal)
     {
         "session", "connect", "probe", "health", "failover", "manual_switch",
-        "rollback", "exit", "alert", "site", "telemetry", "unknown"
+        "rollback", "exit", "alert", "site", "telemetry", "policy", "unknown"
     };
 
     static readonly HashSet<string> AllowedLanes = new(StringComparer.Ordinal)
@@ -251,6 +249,7 @@ public sealed class HealthJournal
         "site_applied", "site_rejected_conflict", "site_rejected_full", "site_rejected_no_engine",
         "site_rejected_timeout", "site_rejected_no_web_policy", "site_replay_partial",
         "dns_private_gateway_warn", "dns_tcp53_no_response", "telemetry_unavailable",
+        "policy_reloaded", "policy_reload_failed",
         "note_redacted"
     };
 
@@ -387,11 +386,7 @@ public sealed class HealthJournal
             byLane[e.Lane] = byLane.GetValueOrDefault(e.Lane) + 1;
         }
 
-        string version = typeof(HealthJournal).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? XingzhouContract.ClientVersion;
-        int plus = version.IndexOf('+');
-        if (plus > 0) version = version[..plus];
-        version = SanitizeToken(version);
+        string version = SanitizeToken(XingzhouContract.ClientVersion);
 
         var sb = new StringBuilder();
         sb.AppendLine("Xingzhou Connect Diagnostic Summary");

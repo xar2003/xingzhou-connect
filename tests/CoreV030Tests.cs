@@ -422,7 +422,7 @@ static class CoreV030Tests
             var snap = new SessionSnapshot("VERIFIED", "已连接", "primary", "tls", 38, true, true, false, null, telem.View);
 
             string report = DiagnosticReport.BuildRedactedReport(primaryNode, backupNode, snap, telem.View, diagJournal);
-            check(report.Contains("0.3.0") && report.Contains("Matched") && report.Contains("bbr") &&
+            check(report.Contains(XingzhouContract.ClientVersion) && report.Contains("Matched") && report.Contains("bbr") &&
                   report.Contains("应用规则总数：2") && report.Contains("网站规则总数：2"),
                   "v030 DiagnosticReport includes version, compat, BBR telemetry, and rule counts");
             DiagnosticReport.AssertRedacted(report, primaryNode, backupNode,

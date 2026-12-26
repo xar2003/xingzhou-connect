@@ -81,8 +81,9 @@ func (m *connTrackerManager) RoutedConnection(_ context.Context, conn net.Conn, 
 		return conn
 	}
 	entry := m.newEntry()
+	// conn is the outbound connection to remote: Read = download, Write = upload.
 	return &trackedStreamConn{
-		ExtendedConn: bufio.NewInt64CounterConn(conn, []*atomic.Int64{entry.upload}, []*atomic.Int64{entry.download}),
+		ExtendedConn: bufio.NewInt64CounterConn(conn, []*atomic.Int64{entry.download}, []*atomic.Int64{entry.upload}),
 		manager:      m,
 		entry:        entry,
 	}
@@ -93,8 +94,9 @@ func (m *connTrackerManager) RoutedPacketConnection(_ context.Context, conn N.Pa
 		return conn
 	}
 	entry := m.newEntry()
+	// conn is the outbound packet connection to remote: Read = download, Write = upload.
 	return &trackedPacketConn{
-		PacketConn: bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{entry.upload}, nil, []*atomic.Int64{entry.download}, nil),
+		PacketConn: bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{entry.download}, nil, []*atomic.Int64{entry.upload}, nil),
 		manager:    m,
 		entry:      entry,
 	}

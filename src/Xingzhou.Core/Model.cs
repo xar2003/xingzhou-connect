@@ -1,8 +1,12 @@
+using System.Buffers.Binary;
+
 namespace Xingzhou;
 
 public sealed class InputError(string message) : Exception(message);
 public enum Protocol { WireGuard, AmneziaWG, Tcp, AnyTls }
 public sealed record Rule(string Match, string Via, bool Suffix = false);
+public sealed record RoutePreview(string Via, string TargetLabel, string Reason);
+public sealed record LanSegment(string AdapterName, string IpAddress, int PrefixLength, string SubnetCidr);
 public sealed record Adapter(string Name, string Source, int Index, string Id)
 {
     public override string ToString() => Name + "  ·  " + Source;
@@ -37,6 +41,76 @@ public sealed record Adapter(string Name, string Source, int Index, string Id)
             catch (NetworkInformationException) { }
         }
         return items.OrderBy(n => n.Index).ToArray();
+    }
+
+    internal static bool IsLanOrLinkLocalV4(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+               (b[0] == 192 && b[1] == 168) ||
+               (b[0] == 169 && b[1] == 254);
+    }
+
+    internal static string FormatSubnetCidr(IPAddress ip, int prefixLength)
+    {
+        int prefix = Math.Clamp(prefixLength, 1, 32);
+        uint addr = BinaryPrimitives.ReadUInt32BigEndian(ip.GetAddressBytes());
+        uint mask = ~0u << (32 - prefix);
+        uint net = addr & mask;
+        Span<byte> bytes = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, net);
+        return $"{new IPAddress(bytes)}/{prefix}";
+    }
+
+    public static LanSegment[] ListLanSegments(string? excludeAdapterId = null)
+    {
+        var results = new List<LanSegment>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? excludeRaw = string.IsNullOrWhiteSpace(excludeAdapterId) ? null : excludeAdapterId.Trim();
+        bool excludeHasPinnedIp = excludeRaw != null && excludeRaw.Contains('|');
+
+        NetworkInterface[] nics;
+        try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
+        catch (NetworkInformationException) { return []; }
+
+        foreach (var nic in nics)
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up ||
+                nic.NetworkInterfaceType is not (NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211) ||
+                IsVirtualTunnel(nic.Name, nic.Description))
+                continue;
+
+            if (excludeRaw != null && !excludeHasPinnedIp &&
+                string.Equals(nic.Id, excludeRaw, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            try
+            {
+                var p = nic.GetIPProperties();
+                foreach (var a in p.UnicastAddresses)
+                {
+                    var ip = a.Address;
+                    if (!IsLanOrLinkLocalV4(ip)) continue;
+                    string ipStr = ip.ToString();
+                    if (excludeRaw != null && excludeHasPinnedIp &&
+                        string.Equals(nic.Id + "|" + ipStr, excludeRaw, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    int prefix = a.PrefixLength is >= 1 and <= 32 ? a.PrefixLength : 24;
+                    string cidr = FormatSubnetCidr(ip, prefix);
+                    if (seen.Add(nic.Name + "|" + ipStr + "|" + cidr))
+                        results.Add(new LanSegment(nic.Name, ipStr, prefix, cidr));
+                }
+            }
+            catch (NetworkInformationException) { }
+            catch (PlatformNotSupportedException) { }
+        }
+
+        return results
+            .OrderBy(s => s.AdapterName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.IpAddress, StringComparer.Ordinal)
+            .ToArray();
     }
     // Keep a stable interface ID across DHCP changes. Pin a particular source
     // address only when the selected adapter has multiple IPv4 addresses.
@@ -323,5 +397,93 @@ public static class Validation
         if (rule.Via != "web") return rule.Via;
         return n.Sites.Where(r => r.Match == host || r.Suffix && host.EndsWith("." + r.Match, StringComparison.Ordinal))
             .MaxBy(r => r.Match.Length)?.Via ?? n.Default;
+    }
+
+    static bool IsLanOrLoopbackV4(string host)
+    {
+        if (!IPAddress.TryParse(host, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || ip.ToString() != host)
+            return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+               (b[0] == 192 && b[1] == 168) ||
+               (b[0] == 169 && b[1] == 254) ||
+               b[0] == 127;
+    }
+
+    static string PreviewViaLabel(string via) => via switch
+    {
+        "proxy" => "走代理",
+        "direct" => "本地直连",
+        "deny" => "已拦截",
+        "web" => "按网站分流",
+        _ => via
+    };
+
+    static string ExtractPreviewAppName(string? appInput)
+    {
+        if (string.IsNullOrWhiteSpace(appInput)) return "";
+        string cleaned = appInput.Trim().Trim('"').Replace('/', '\\').TrimEnd('\\');
+        return cleaned.Length == 0 ? "" : Path.GetFileName(cleaned);
+    }
+
+    static Rule? MatchMostSpecificSite(Node n, string domain) =>
+        n.Sites
+            .Where(r => string.Equals(r.Match, domain, StringComparison.OrdinalIgnoreCase) ||
+                        (r.Suffix && domain.EndsWith("." + r.Match, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(r => r.Match.Length)
+            .ThenBy(r => r.Suffix ? 1 : 0)
+            .FirstOrDefault();
+
+    public static RoutePreview PreviewDecision(Node n, string appInput, string hostInput)
+    {
+        ArgumentNullException.ThrowIfNull(n);
+
+        string trimmedHost = (hostInput ?? "").Trim();
+        if (trimmedHost.Length > 0)
+        {
+            string lanCandidate = trimmedHost;
+            if (lanCandidate.Contains("://", StringComparison.Ordinal) &&
+                Uri.TryCreate(lanCandidate, UriKind.Absolute, out var uri) &&
+                uri.Scheme is "http" or "https" &&
+                uri.UserInfo == "")
+            {
+                lanCandidate = uri.Host;
+            }
+            if (IsLanOrLoopbackV4(lanCandidate))
+                return new RoutePreview("direct", "局域网直连", "命中私有/局域网网段，经 lan-direct 原生直通（不走代理，也不强绑主上网口）。");
+        }
+
+        string appName = ExtractPreviewAppName(appInput);
+        if (appName.Length > 0)
+        {
+            var appRule = n.Apps.FirstOrDefault(r => string.Equals(r.Match, appName, StringComparison.OrdinalIgnoreCase));
+            if (appRule == null)
+                return new RoutePreview(n.Default, PreviewViaLabel(n.Default), "未命中应用规则，使用默认出口");
+            if (appRule.Via != "web")
+                return new RoutePreview(appRule.Via, PreviewViaLabel(appRule.Via), $"命中应用规则：{appRule.Match} → {PreviewViaLabel(appRule.Via)}");
+
+            if (trimmedHost.Length == 0)
+                return new RoutePreview(n.Default, PreviewViaLabel(n.Default), "未命中具体网站规则，使用默认出口");
+
+            string domain = Domain(trimmedHost);
+            var site = MatchMostSpecificSite(n, domain);
+            if (site != null)
+                return new RoutePreview(site.Via, PreviewViaLabel(site.Via), $"应用按网站分流，命中网站规则：{site.Match}{(site.Suffix ? "（含子域名）" : "")}");
+
+            return new RoutePreview(n.Default, PreviewViaLabel(n.Default), "未命中具体网站规则，使用默认出口");
+        }
+
+        if (trimmedHost.Length > 0)
+        {
+            string domain = Domain(trimmedHost);
+            var site = MatchMostSpecificSite(n, domain);
+            if (site != null)
+                return new RoutePreview(site.Via, PreviewViaLabel(site.Via), $"应用按网站分流，命中网站规则：{site.Match}{(site.Suffix ? "（含子域名）" : "")}");
+
+            return new RoutePreview(n.Default, PreviewViaLabel(n.Default), "未命中具体网站规则，使用默认出口");
+        }
+
+        return new RoutePreview(n.Default, PreviewViaLabel(n.Default), "未命中应用规则，使用默认出口");
     }
 }

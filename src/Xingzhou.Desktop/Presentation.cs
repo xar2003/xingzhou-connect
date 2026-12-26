@@ -55,12 +55,38 @@ public partial class Shell
             TlsMinServerRev = "1.8.0-M1",
             BackupNodeId = backupId,
             AutoFailover = true,
-            Apps = [new("browser.exe", "web"), new("sample.exe", "direct")],
-            Sites = [new("example.org", "proxy", true)]
+            Apps =
+            [
+                new("WeChat.exe", "direct"),
+                new("DingTalk.exe", "direct"),
+                new("msedge.exe", "web"),
+                new("chrome.exe", "web"),
+                new("devcli.exe", "proxy"),
+                new("telemetry.exe", "deny")
+            ],
+            Sites =
+            [
+                new("chatgpt.com", "proxy", true),
+                new("openai.com", "proxy", true),
+                new("docs.example.org", "direct", false),
+                new("ads.example.net", "deny", true)
+            ]
         };
         Go(0); Draw("ready");
 
-        // Offline render of active AnyTLS (TD-TLS-1) + live BBR layered telemetry strip + Matched badge.
+        // Seed realistic 60-sample throughput sparkline ramp (80 -> 380 -> 510 Mbps down / 40 -> 180 Mbps up).
+        throughput.Reset();
+        for (int i = 0; i < ThroughputSeries.Capacity; i++)
+        {
+            double t = i / (double)(ThroughputSeries.Capacity - 1);
+            double wave = Math.Sin(i * 0.42) * 24.0 + Math.Cos(i * 0.21) * 14.0;
+            double down = Math.Max(45.0, 80.0 + 430.0 * Math.Pow(t, 0.85) + wave);
+            double up = Math.Max(18.0, 40.0 + 140.0 * Math.Pow(t, 0.9) + Math.Sin(i * 0.37) * 11.0);
+            if (i == ThroughputSeries.Capacity - 1) { down = 510.4; up = 180.2; }
+            throughput.PushSample(down, up);
+        }
+
+        // Offline render of active AnyTLS (TD-TLS-1) + live sparkline + BBR layered telemetry strip + LAN passthrough strip.
         var sampleTelemSnap = new TelemetrySnapshot(
             Schema: TelemetryClient.SchemaVersion,
             TsMs: 1766700000000,
@@ -107,6 +133,15 @@ public partial class Shell
         status = "已连接";
         Go(0); Draw("tls-active");
 
+        // Render Rules page while connected (hot-apply button visible + 3 tabs + colored inline dropdowns).
+        ruleTab = 0;
+        Go(2); Draw("rules");
+        ruleTab = 2;
+        Go(2); Draw("rules-running");
+        ruleTab = 1;
+        Go(2); Draw("rules-sites");
+        ruleTab = 0;
+
         // Offline render of the Mullvad-style local-preview redacted diagnostic report panel.
         string redactedReport = BuildVerifiedDiagnosticReport();
         TitleBlock.Text = "脱敏诊断报告（本地预览）";
@@ -121,9 +156,9 @@ public partial class Shell
         previewConnected = false;
         previewSnapshot = null;
         previewTelemetry = null;
+        throughput.Reset();
         status = "未连接";
 
-        Go(2); Draw("rules");
         Go(3); Draw("browser");
         Go(4); Draw("components");
         Go(5); Draw("server-tls");
@@ -134,7 +169,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.3.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.4.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with

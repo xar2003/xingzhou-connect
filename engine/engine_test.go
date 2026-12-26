@@ -9,6 +9,8 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/buf"
+	singbufio "github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
@@ -422,7 +424,8 @@ func TestTelemetryTrackerAggregateAndPipeValidation(t *testing.T) {
 	}
 	var snap TelemetrySnapshot
 	labOK(t, json.Unmarshal(line1, &snap))
-	if snap.Schema != telemetrySchema || snap.Mode != flavor || snap.ActiveConns != 1 || snap.ClosedConns != 0 || snap.TotalUpBytes != 120 || snap.TotalDownBytes != 240 {
+	// wrapped.Read reads 120 bytes from remote (download); wrapped.Write writes 240 bytes to remote (upload).
+	if snap.Schema != telemetrySchema || snap.Mode != flavor || snap.ActiveConns != 1 || snap.ClosedConns != 0 || snap.TotalUpBytes != 240 || snap.TotalDownBytes != 120 {
 		t.Fatalf("unexpected active snapshot: %+v", snap)
 	}
 
@@ -439,7 +442,7 @@ func TestTelemetryTrackerAggregateAndPipeValidation(t *testing.T) {
 	labOK(t, err)
 	var snap2 TelemetrySnapshot
 	labOK(t, json.Unmarshal(line2, &snap2))
-	if snap2.ActiveConns != 0 || snap2.ClosedConns != 1 || snap2.TotalUpBytes != 120 || snap2.TotalDownBytes != 240 {
+	if snap2.ActiveConns != 0 || snap2.ClosedConns != 1 || snap2.TotalUpBytes != 240 || snap2.TotalDownBytes != 120 {
 		t.Fatalf("unexpected closed snapshot: %+v", snap2)
 	}
 
@@ -453,6 +456,110 @@ func TestTelemetryTrackerAggregateAndPipeValidation(t *testing.T) {
 		if validTelemetryPipeName(bad) {
 			t.Fatalf("invalid pipe name accepted: %q", bad)
 		}
+	}
+}
+
+func TestTrackerCounterDirectionReadIsDownloadWriteIsUpload(t *testing.T) {
+	tr := newConnTrackerManager()
+	outbound, remote := net.Pipe()
+	wrapped := tr.RoutedConnection(context.Background(), outbound, adapter.InboundContext{
+		Inbound: "desktop",
+		Network: "tcp",
+	}, nil, nil)
+
+	// Step 1: Write 100 bytes to tracked outbound -> upload must be 100, download must be 0.
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := io.ReadFull(remote, make([]byte, 100))
+		readDone <- err
+	}()
+	n, err := wrapped.Write(make([]byte, 100))
+	labOK(t, err)
+	if n != 100 {
+		t.Fatalf("short write: %d", n)
+	}
+	labOK(t, <-readDone)
+
+	snap1 := tr.snapshot()
+	if snap1.ActiveConns != 1 || snap1.ClosedConns != 0 || snap1.TotalUpBytes != 100 || snap1.TotalDownBytes != 0 {
+		t.Fatalf("after 100B outbound write: got %+v, want Active=1 Closed=0 Up=100 Down=0", snap1)
+	}
+
+	// Step 2: Read 250 bytes from tracked outbound -> download must be 250, upload stays 100.
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := remote.Write(make([]byte, 250))
+		writeDone <- err
+	}()
+	_, err = io.ReadFull(wrapped, make([]byte, 250))
+	labOK(t, err)
+	labOK(t, <-writeDone)
+
+	snap2 := tr.snapshot()
+	if snap2.ActiveConns != 1 || snap2.ClosedConns != 0 || snap2.TotalUpBytes != 100 || snap2.TotalDownBytes != 250 {
+		t.Fatalf("after 250B outbound read: got %+v, want Active=1 Closed=0 Up=100 Down=250", snap2)
+	}
+
+	// Step 3: Close and verify counters persist cleanly in closed totals.
+	labOK(t, wrapped.Close())
+	_ = remote.Close()
+
+	snap3 := tr.snapshot()
+	if snap3.ActiveConns != 0 || snap3.ClosedConns != 1 || snap3.TotalUpBytes != 100 || snap3.TotalDownBytes != 250 {
+		t.Fatalf("after close: got %+v, want Active=0 Closed=1 Up=100 Down=250", snap3)
+	}
+
+	// Also verify RoutedPacketConnection direction (WritePacket = upload, ReadPacket = download).
+	trPkt := newConnTrackerManager()
+	pcOut, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	labOK(t, err)
+	defer pcOut.Close()
+	pcRem, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	labOK(t, err)
+	defer pcRem.Close()
+
+	wrappedPkt := trPkt.RoutedPacketConnection(context.Background(), singbufio.NewPacketConn(pcOut), adapter.InboundContext{
+		Inbound: "desktop",
+		Network: "udp",
+	}, nil, nil)
+	remAddr := M.SocksaddrFromNet(pcRem.LocalAddr())
+	outAddr := pcOut.LocalAddr()
+
+	upBuf := buf.NewSize(80)
+	_, err = upBuf.Write(make([]byte, 80))
+	labOK(t, err)
+	labOK(t, wrappedPkt.WritePacket(upBuf, remAddr))
+	bufRem := make([]byte, 128)
+	_ = pcRem.SetReadDeadline(time.Now().Add(2 * time.Second))
+	gotUp, _, err := pcRem.ReadFrom(bufRem)
+	labOK(t, err)
+	if gotUp != 80 {
+		t.Fatalf("udp up len=%d want 80", gotUp)
+	}
+	ps1 := trPkt.snapshot()
+	if ps1.TotalUpBytes != 80 || ps1.TotalDownBytes != 0 {
+		t.Fatalf("packet write direction wrong: %+v", ps1)
+	}
+
+	_, err = pcRem.WriteTo(make([]byte, 190), outAddr)
+	labOK(t, err)
+	_ = pcOut.SetReadDeadline(time.Now().Add(2 * time.Second))
+	downBuf := buf.NewSize(256)
+	_, err = wrappedPkt.ReadPacket(downBuf)
+	labOK(t, err)
+	gotDown := downBuf.Len()
+	downBuf.Release()
+	if gotDown != 190 {
+		t.Fatalf("udp down len=%d want 190", gotDown)
+	}
+	ps2 := trPkt.snapshot()
+	if ps2.TotalUpBytes != 80 || ps2.TotalDownBytes != 190 {
+		t.Fatalf("packet read direction wrong: %+v", ps2)
+	}
+	labOK(t, wrappedPkt.Close())
+	ps3 := trPkt.snapshot()
+	if ps3.ActiveConns != 0 || ps3.ClosedConns != 1 || ps3.TotalUpBytes != 80 || ps3.TotalDownBytes != 190 {
+		t.Fatalf("packet close counters wrong: %+v", ps3)
 	}
 }
 

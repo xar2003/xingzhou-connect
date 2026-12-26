@@ -150,6 +150,64 @@ public sealed class FailoverSupervisor : IDisposable
         finally { gate.Release(); }
     }
 
+    public async Task<FailoverDecision> ReloadPolicyAsync(
+        Func<string, CancellationToken, Task<bool>> applyOnLane,
+        Func<string, CancellationToken, Task<bool>> rollbackOnLane,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(applyOnLane);
+        ArgumentNullException.ThrowIfNull(rollbackOnLane);
+
+        await gate.WaitAsync(ct);
+        try
+        {
+            string lane = ActiveLane;
+            bool applied = false;
+            try
+            {
+                applied = await applyOnLane(lane, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { applied = false; }
+
+            if (applied)
+            {
+                long now = nowMs();
+                LastState = "VERIFIED";
+                LastLatencyMs = -1;
+                NeedsFastRecheck = false;
+                lastHealthAtMs = now;
+                unexpectedExitHandled = false;
+                Emit("policy", lane, "VERIFIED", -1, "policy_reloaded");
+                return new FailoverDecision("RELOADED", lane, "VERIFIED", -1, hasBackup, false, "policy_reloaded");
+            }
+
+            // R1: Hot policy reload failed -> MUST roll back to prior policy and verify live receipt!
+            bool rolledBack = false;
+            try
+            {
+                rolledBack = await rollbackOnLane(lane, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { rolledBack = false; }
+
+            if (rolledBack)
+            {
+                long now = nowMs();
+                LastState = "VERIFIED";
+                LastLatencyMs = -1;
+                NeedsFastRecheck = false;
+                lastHealthAtMs = now;
+                Emit("rollback", lane, "ROLLED_BACK", -1, "policy_reload_failed");
+                return new FailoverDecision("ROLLED_BACK", lane, "VERIFIED", -1, hasBackup, false, "policy_reload_failed");
+            }
+
+            Emit("policy", lane, "FAULT", -1, "policy_reload_failed");
+            return FailRollback(lane);
+        }
+        finally { gate.Release(); }
+    }
+
     public Task<FailoverDecision> OnUnexpectedExit(CancellationToken ct = default) =>
         OnUnexpectedExit(ct, ct);
 

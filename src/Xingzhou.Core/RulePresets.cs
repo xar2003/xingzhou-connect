@@ -1,0 +1,91 @@
+namespace Xingzhou;
+
+public static class RulePresets
+{
+    static readonly Rule[] StarterAppsData =
+    [
+        new("Weixin.exe", "direct"),
+        new("WeixinExt.exe", "direct"),
+        new("WeChat.exe", "direct"),
+        new("WeChatAppEx.exe", "direct"),
+        new("QQ.exe", "direct"),
+        new("WeMeetApp.exe", "direct"),
+        new("wemeet.exe", "direct"),
+        new("DingTalk.exe", "direct"),
+        new("QQLive.exe", "direct"),
+        new("msedge.exe", "web"),
+        new("chrome.exe", "web"),
+        new("firefox.exe", "web"),
+        new("brave.exe", "web")
+    ];
+
+    static readonly Rule[] StarterSitesData =
+    [
+        new("chatgpt.com", "proxy", true),
+        new("openai.com", "proxy", true),
+        new("oaistatic.com", "proxy", true),
+        new("oaiusercontent.com", "proxy", true)
+    ];
+
+    public static Rule[] StarterApps => [.. StarterAppsData];
+    public static Rule[] StarterSites => [.. StarterSitesData];
+
+    public static (Node Updated, int AddedApps, int AddedSites) ApplyStarter(Node node, bool overwriteExisting = false)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        var apps = new List<Rule>(node.Apps);
+        var appIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < apps.Count; i++)
+            appIndex.TryAdd(apps[i].Match, i);
+
+        int addedApps = 0;
+        foreach (var rule in StarterAppsData)
+        {
+            if (appIndex.TryGetValue(rule.Match, out int existingIdx))
+            {
+                if (overwriteExisting && apps[existingIdx] != rule)
+                {
+                    apps[existingIdx] = rule;
+                    addedApps++;
+                }
+                continue;
+            }
+            if (apps.Count >= 256) break;
+            appIndex[rule.Match] = apps.Count;
+            apps.Add(rule);
+            addedApps++;
+        }
+
+        var sites = new List<Rule>(node.Sites);
+        var siteIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sites.Count; i++)
+            siteIndex.TryAdd(sites[i].Match, i);
+
+        int addedSites = 0;
+        foreach (var rule in StarterSitesData)
+        {
+            if (siteIndex.TryGetValue(rule.Match, out int existingIdx))
+            {
+                if (overwriteExisting && sites[existingIdx] != rule)
+                {
+                    sites[existingIdx] = rule;
+                    addedSites++;
+                }
+                continue;
+            }
+            if (sites.Count >= 512) break;
+            siteIndex[rule.Match] = sites.Count;
+            sites.Add(rule);
+            addedSites++;
+        }
+
+        var updated = node with
+        {
+            Apps = [.. apps],
+            Sites = [.. sites]
+        };
+        Validation.Rules(updated);
+        return (updated, addedApps, addedSites);
+    }
+}

@@ -9,6 +9,7 @@ public partial class Shell : Window
     readonly Components parts;
     readonly Engine engine;
     readonly HealthJournal journal;
+    readonly ThroughputSeries throughput = new();
     readonly bool preview;
     readonly Dictionary<Guid, Node> nodes = new();
     readonly List<Button> nav = new();
@@ -29,7 +30,7 @@ public partial class Shell : Window
     string status = "未连接";
     bool sessionConnected, busy, closing, exit, sessionEnding, windowClosed, liveActionBusy;
     TrayAlertState trayAlertState = TrayAlertState.Initial;
-    int page, pageToken;
+    int page, pageToken, ruleTab;
     int damaged;
     Border? homeStatusBadge, homeLaneBadge, homeLatencyBadge, homeFaultBanner;
     TextBlock? homeStatusText, homeLaneText, homeLatencyText, homeDetailText, homeFaultTitle, homeFaultDetail;
@@ -38,6 +39,10 @@ public partial class Shell : Window
     TextBlock? homeCompatText, homeTelemStateText, homeTelemUnavailableText, homeClientPoolText, homeCloudBbrText, homeTelemMetaText;
     StackPanel? homeTelemMetricsPanel;
     FrameworkElement? homeCloudRow;
+    ThroughputSparkline? homeSparkline;
+    TextBlock? homeDownRateText, homeUpRateText, homePeakRateText, homeRateHintText;
+    TextBlock? homeNicLineText, homeLanLineText, homeDnsLineText;
+    Action? ruleFocusSearch, ruleFocusAdd, ruleUndoAction, ruleRefreshRunning, ruleSyncLiveState;
     static readonly string[] Titles = ["连接", "节点设置", "分流规则", "浏览器", "协议组件", "服务器部署"];
     static readonly string[] Icons = ["\uE774", "\uE839", "\uE8AB", "\uE774", "\uE74C", "\uE968"];
     public Shell(Storage storage, Components parts, bool preview = false)
@@ -92,6 +97,7 @@ public partial class Shell : Window
                 await During(() => ImportLocal(files[0]));
             };
             if (Application.Current is { } app) app.SessionEnding += OnSessionEnding;
+            PreviewKeyDown += OnShellPreviewKeyDown;
             Loaded += (_, _) => CreateTray();
             Closing += OnClosing;
             Closed += (_, _) =>
@@ -229,11 +235,45 @@ public partial class Shell : Window
         homeCompatText = homeTelemStateText = homeTelemUnavailableText = homeClientPoolText = homeCloudBbrText = homeTelemMetaText = null;
         homeTelemMetricsPanel = null;
         homeCloudRow = null;
+        homeSparkline = null;
+        homeDownRateText = homeUpRateText = homePeakRateText = homeRateHintText = null;
+        homeNicLineText = homeLanLineText = homeDnsLineText = null;
+    }
+    void ClearRuleRefs()
+    {
+        ruleFocusSearch = ruleFocusAdd = ruleUndoAction = ruleRefreshRunning = ruleSyncLiveState = null;
+    }
+    void OnShellPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (busy || page != 2) return;
+        if (e.Key == Key.F5)
+        {
+            ruleRefreshRunning?.Invoke();
+            e.Handled = true;
+            return;
+        }
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key == Key.F)
+        {
+            ruleFocusSearch?.Invoke();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.N)
+        {
+            ruleFocusAdd?.Invoke();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Z && Keyboard.FocusedElement is not TextBoxBase and not PasswordBox)
+        {
+            ruleUndoAction?.Invoke();
+            e.Handled = true;
+        }
     }
     void Go(int target)
     {
         pageToken++;
         ClearHomeRefs();
+        ClearRuleRefs();
         if (target != 1 && current == Guid.Empty) current = nodes.Keys.FirstOrDefault();
         page = target;
         for (int i = 0; i < nav.Count; i++)
@@ -265,15 +305,27 @@ public partial class Shell : Window
     bool CanEdit()
     {
         if (session == null) return true;
-        Say("请先结束本次连接，再编辑节点或应用规则。", true); return false;
+        Say("请先结束本次连接，再编辑或导入节点配置（分流规则可在连接中直接热更新）。", true); return false;
     }
     bool CanDrop() => !busy && session == null && page is 0 or 1 or 4;
     void OpenConfig(string path)
     {
         var (parsed, notice) = Import.ParseWithNotice(Import.ReadText(path), Path.GetFileNameWithoutExtension(path));
+        Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
+        string policyNote;
+        if (policyDonor != null)
+        {
+            parsed = parsed.WithPolicyFrom(policyDonor);
+            policyNote = "已沿用当前节点的分流规则，";
+        }
+        else
+        {
+            (parsed, _, _) = RulePresets.ApplyStarter(parsed);
+            policyNote = "已附带常用直连与浏览器分流预设（可在「分流规则」调整），";
+        }
         current = Guid.Empty;
         Go(1); Editor(parsed, notice);
-        string msg = "已识别 " + TitleOf(parsed.Protocol) + "，保存前不会连接。";
+        string msg = "已识别 " + TitleOf(parsed.Protocol) + "，" + policyNote + "保存前不会连接。";
         if (!string.IsNullOrWhiteSpace(notice))
             Say(msg + " " + notice, true);
         else
@@ -298,12 +350,17 @@ public partial class Shell : Window
         if (!CanEdit()) return;
         Say("正在解析并校验 tls-nodes.json…");
         var imported = Import.TlsNodesFile(path);
+        Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
         var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
         var prepared = new (Guid Id, Node Node)[imported.Nodes.Length];
         for (int i = 0; i < imported.Nodes.Length; i++)
         {
             var raw = imported.Nodes[i];
             var unique = raw with { Name = UniqueNodeName(raw.Name, usedNames) };
+            if (policyDonor != null)
+                unique = unique.WithPolicyFrom(policyDonor);
+            else
+                (unique, _, _) = RulePresets.ApplyStarter(unique);
             Validation.Check(unique);
             prepared[i] = (Guid.NewGuid(), unique);
         }
@@ -321,9 +378,12 @@ public partial class Shell : Window
         current = active.Id;
         lastDropSnapshot = null;
         Go(0);
+        string policyNote = policyDonor != null
+            ? "（已沿用当前节点的分流规则）"
+            : "（已附带常用直连与浏览器分流预设，可在「分流规则」调整）";
         Say(prepared.Length == 1
-            ? $"已导入并加密保存 AnyTLS 节点「{active.Node.Name}」，尚未连接。"
-            : $"已导入并加密保存 {prepared.Length} 个 AnyTLS 节点，当前选中「{active.Node.Name}」，尚未连接。");
+            ? $"已导入并加密保存 AnyTLS 节点「{active.Node.Name}」{policyNote}，尚未连接。"
+            : $"已导入并加密保存 {prepared.Length} 个 AnyTLS 节点，当前选中「{active.Node.Name}」{policyNote}，尚未连接。");
     }
     async Task ImportLocal(string path, string? expectedMode = null)
     {
@@ -402,8 +462,8 @@ public partial class Shell : Window
         var node = Selected;
         bool isLive = session != null || (preview && previewConnected);
         AddActions(Tools, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
-        var hero = new Grid { ClipToBounds = true, MinHeight = 152 };
-        var art = new Viewbox { Width = 316, Height = 178, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Stretch = Stretch.Uniform };
+        var hero = new Grid { ClipToBounds = true, MinHeight = 120 };
+        var art = new Viewbox { Width = 284, Height = 148, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Stretch = Stretch.Uniform };
         var scene = new Canvas { Width = 316, Height = 178 };
         void PathShape(string data, string color, double opacity = 1)
         {
@@ -434,10 +494,10 @@ public partial class Shell : Window
                 ? $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
                 : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
         homeDetailText = Label(protoDesc, 14, Muted);
-        var heading = Stack(pills, Gap(0, 11), headline, Gap(0, 3), homeDetailText);
-        heading.Margin = new Thickness(26, 18, 230, 18); heading.VerticalAlignment = VerticalAlignment.Center;
+        var heading = Stack(pills, Gap(0, 8), headline, Gap(0, 2), homeDetailText);
+        heading.Margin = new Thickness(24, 12, 230, 12); heading.VerticalAlignment = VerticalAlignment.Center;
         hero.Children.Add(heading);
-        var panel = PanelCard(hero, 0, "#E6F5F1", 16); panel.BorderBrush = BrushOf("#CEE9DF");
+        var panel = PanelCard(hero, 0, "#E6F5F1", 16); panel.BorderBrush = BrushOf("#CEE9DF"); panel.Margin = new Thickness(0, 0, 0, 10);
         Body.Children.Add(panel);
 
         // R1: Explicit FAULT / unexpected drop banner (visible during FAULT or right after an unexpected drop).
@@ -469,7 +529,7 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.3.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.4.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
@@ -480,6 +540,33 @@ public partial class Shell : Window
         }
         else
         {
+            // Live 60-sample Throughput Sparkline Card (实时速率)
+            homeDownRateText = Label("↓ 0.00 Mbps", 20, "#0B7A6D", true);
+            homeDownRateText.FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
+            Typography.SetNumeralAlignment(homeDownRateText, FontNumeralAlignment.Tabular);
+            homeUpRateText = Label("↑ 0.00 Mbps", 14.5, "#3B6EB5", true);
+            homeUpRateText.FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
+            Typography.SetNumeralAlignment(homeUpRateText, FontNumeralAlignment.Tabular);
+            homePeakRateText = Label("近 60 次采样  ·  Mbps", 12, Muted);
+            homeRateHintText = Label("连接后实时显示隧道吞吐曲线", 12, Muted);
+            homeSparkline = new ThroughputSparkline(throughput) { Height = 56 };
+
+            var rateNumbers = Stack(homeDownRateText, Gap(0, 1), homeUpRateText, Gap(0, 2), homeRateHintText);
+            rateNumbers.VerticalAlignment = VerticalAlignment.Center;
+            var rateGrid = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+            rateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(225) });
+            rateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+            rateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(rateNumbers, 0);
+            Grid.SetColumn(homeSparkline, 2);
+            rateGrid.Children.Add(rateNumbers);
+            rateGrid.Children.Add(homeSparkline);
+
+            var rateCard = PanelCard(Stack(Apart(Label("实时速率", 15, Ink, true), homePeakRateText), rateGrid), 13, "#FFFFFF", 14);
+            rateCard.Padding = new Thickness(16, 11, 16, 11);
+            rateCard.Margin = new Thickness(0, 0, 0, 10);
+            Body.Children.Add(rateCard);
+
             if (isLive)
             {
                 (homeCompatBadge, homeCompatText) = Pill("服务端核对：未核实", Muted, "#EFF4F6");
@@ -489,17 +576,41 @@ public partial class Shell : Window
                 homeClientPoolText = Label("", 13, Ink, true);
                 homeCloudBbrText = Label("", 13, Ink, true);
                 homeTelemMetaText = Label("", 12, Muted);
-                var clientRow = Stack(Label("端侧池", 12, Muted, true), Gap(0, 2), homeClientPoolText);
-                var cloudRow = Stack(Label("云侧 BBR", 12, Muted, true), Gap(0, 2), homeCloudBbrText);
+                var clientRow = Stack(Label("端侧池", 12, Muted, true), Gap(0, 1), homeClientPoolText);
+                var cloudRow = Stack(Label("云侧 BBR", 12, Muted, true), Gap(0, 1), homeCloudBbrText);
                 homeCloudRow = cloudRow;
-                homeTelemMetricsPanel = Stack(Pair(clientRow, cloudRow, 1, 20), Gap(0, 8), homeTelemMetaText);
+                homeTelemMetricsPanel = Stack(Pair(clientRow, cloudRow, 1, 20), Gap(0, 4), homeTelemMetaText);
                 homeTelemMetricsPanel.Visibility = Visibility.Collapsed;
                 var telemHeader = Apart(Row(Label("端云分层遥测", 15, Ink, true), homeCompatBadge), homeTelemStateText);
-                var telemFoot = Label("出口探活仅校验代理通道可达性；遥测完全解耦，不可用时不中断转发或容灾。", 12, Muted);
-                homeTelemCard = PanelCard(Stack(telemHeader, Gap(0, 10), homeTelemUnavailableText, homeTelemMetricsPanel, Gap(0, 6), telemFoot), 18, "#FAFDFC");
+                var telemFoot = Label("出口探活仅校验代理通道可达性；遥测完全解耦，不可用时不中断转发或容灾。", 11.5, Muted);
+                homeTelemCard = PanelCard(Stack(telemHeader, Gap(0, 6), homeTelemUnavailableText, homeTelemMetricsPanel, Gap(0, 3), telemFoot), 13, "#FAFDFC");
+                homeTelemCard.Padding = new Thickness(16, 11, 16, 10);
                 homeTelemCard.BorderBrush = BrushOf("#D4E8E3");
+                homeTelemCard.Margin = new Thickness(0, 0, 0, 10);
                 Body.Children.Add(homeTelemCard);
             }
+
+            // Compact Network & Passthrough Status Strip (网卡与局域网直通)
+            homeNicLineText = Label("", 12.5, Ink);
+            homeDnsLineText = Label("", 12.5, Muted);
+            homeLanLineText = Label("", 12.5, Muted);
+            var nicRefresh = SmallBtn("刷新网卡", () => RefreshHomeNetworkStrip(node));
+            nicRefresh.MinHeight = 25;
+            nicRefresh.Padding = new Thickness(9, 2, 9, 2);
+            nicRefresh.FontSize = 11.5;
+            var nicHeader = Apart(Row(Label("网卡与局域网直通", 14, Ink, true), Gap(8), Badge("原生直通", Green, "#E4F4EE")), nicRefresh);
+            var nicBody = Stack(
+                nicHeader,
+                Gap(0, 5),
+                Apart(homeNicLineText, homeDnsLineText),
+                Gap(0, 2),
+                homeLanLineText);
+            var nicCard = PanelCard(nicBody, 12, "#F9FCFC", 14);
+            nicCard.Padding = new Thickness(16, 10, 16, 10);
+            nicCard.BorderBrush = BrushOf("#DCEAEA");
+            nicCard.Margin = new Thickness(0, 0, 0, 10);
+            Body.Children.Add(nicCard);
+            RefreshHomeNetworkStrip(node);
 
             var ids = nodes.Keys.ToArray();
             var list = Dropdown(ids.Select(i => nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)), Array.IndexOf(ids, current)); list.IsEnabled = !isLive;
@@ -549,8 +660,57 @@ public partial class Shell : Window
         }
         UpdateHomeLive();
         string text = damaged > 0 ? $"{damaged} 个节点无法解密，原文件已保留。" : isLive ?
-            status + "   ·   关闭窗口后继续在托盘运行。" : node != null ? "尚未接管本机网络。" : "可直接拖入 tls-nodes.json、.conf 或同版组件。保存时自动准备内核。";
+            status + "   ·   关闭窗口后继续在托盘运行；可在「分流规则」热更新规则。" : node != null ? "尚未接管本机网络。" : "可直接拖入 tls-nodes.json、.conf 或同版组件。保存时自动准备内核。";
         Say(text, damaged > 0);
+    }
+    void RefreshHomeNetworkStrip(Node node)
+    {
+        if (homeNicLineText == null || homeLanLineText == null || homeDnsLineText == null) return;
+        string dnsDesc = node.Protocol is Protocol.AnyTls or Protocol.Tcp
+            ? "隧道内 TLS 853 (1.1.1.1)"
+            : string.IsNullOrWhiteSpace(node.DNS) ? "隧道内 TCP 53" : $"隧道内 TCP 53 ({node.DNS})";
+        homeDnsLineText.Text = "隧道 DNS：" + dnsDesc;
+
+        if (preview)
+        {
+            homeNicLineText.Text = "主上网口：以太网 (192.0.2.10)";
+            homeLanLineText.Text = "局域网 / 调试口直通：以太网 3 (192.168.50.0/24) · 原生直通  ·  私有网段 (10/8, 172.16/12, 192.168/16) 原生直通";
+            return;
+        }
+        try
+        {
+            var uplinks = Adapter.List();
+            Adapter? selectedNic = null;
+            if (!string.IsNullOrEmpty(node.InterfaceId))
+                selectedNic = uplinks.FirstOrDefault(a => a.Id == node.InterfaceId || a.Id + "|" + a.Source == node.InterfaceId);
+            else if (uplinks.Length == 1)
+                selectedNic = uplinks[0];
+
+            homeNicLineText.Text = selectedNic != null
+                ? $"主上网口：{selectedNic.Name} ({selectedNic.Source})"
+                : uplinks.Length > 1
+                    ? $"主上网口：检测到 {uplinks.Length} 个上网网卡（请在节点设置中明确指定）"
+                    : "主上网口：未检测到可用 IPv4 默认网关网卡";
+
+            var lanSegs = Adapter.ListLanSegments(selectedNic?.Id);
+            if (lanSegs.Length > 0)
+            {
+                var shown = lanSegs.Take(2).Select(s => $"{s.AdapterName} ({s.SubnetCidr}) · 原生直通");
+                string extra = lanSegs.Length > 2 ? $"  等 {lanSegs.Length} 个网段" : "";
+                homeLanLineText.Text = "局域网 / 调试口直通：" + string.Join("  ·  ", shown) + extra;
+                homeLanLineText.ToolTip = string.Join(Environment.NewLine, lanSegs.Select(s => $"{s.AdapterName}  {s.IpAddress}  ({s.SubnetCidr})"));
+            }
+            else
+            {
+                homeLanLineText.Text = "局域网 / 调试口直通：私有网段 (10/8, 172.16/12, 192.168/16) 原生直通";
+                homeLanLineText.ToolTip = null;
+            }
+        }
+        catch
+        {
+            homeNicLineText.Text = "主上网口：正在读取网卡信息";
+            homeLanLineText.Text = "局域网 / 调试口直通：私有网段 (10/8, 172.16/12, 192.168/16) 原生直通";
+        }
     }
     void UpdateHomeLive()
     {
@@ -628,6 +788,30 @@ public partial class Shell : Window
             homeSwitchBtn.Visibility = canSwitch ? Visibility.Visible : Visibility.Collapsed;
             homeSwitchBtn.IsEnabled = canSwitch && !liveActionBusy && !closing;
             homeSwitchBtn.Content = IsBackupLane(snap?.Lane) ? "切回主通道" : "切换备用";
+        }
+
+        // In-place live throughput sparkline update (zero flicker).
+        if (homeDownRateText != null && homeUpRateText != null && homePeakRateText != null && homeRateHintText != null)
+        {
+            if (active && !faultDrop)
+            {
+                homeDownRateText.Text = $"↓ {FormatMbps(throughput.CurrentDownMbps)} Mbps";
+                homeUpRateText.Text = $"↑ {FormatMbps(throughput.CurrentUpMbps)} Mbps";
+                homePeakRateText.Text = throughput.Count > 0
+                    ? $"近 60 次采样峰值   ↓ {FormatMbps(throughput.PeakDownMbps)}   ·   ↑ {FormatMbps(throughput.PeakUpMbps)} Mbps"
+                    : "近 60 次采样窗口  ·  等待流量计数";
+                homeRateHintText.Text = throughput.Count > 0
+                    ? $"隧道实时吞吐（{throughput.Count}/{ThroughputSeries.Capacity} 采样）"
+                    : "已连接，等待下一帧流量采样…";
+            }
+            else
+            {
+                homeDownRateText.Text = "↓ 0.00 Mbps";
+                homeUpRateText.Text = "↑ 0.00 Mbps";
+                homePeakRateText.Text = "近 60 次采样  ·  Mbps";
+                homeRateHintText.Text = "连接后实时显示隧道吞吐曲线";
+            }
+            homeSparkline?.Refresh();
         }
 
         // In-place layered telemetry strip update (zero visual tree rebuild / zero flicker).
@@ -753,12 +937,15 @@ public partial class Shell : Window
         }
         UpdateTray();
         if (page == 0) UpdateHomeLive();
+        if (page == 2) ruleSyncLiveState?.Invoke();
         _ = bridge?.Sync();
     }
     void ApplyTelemetry(Session active, TelemetryView view)
     {
         if (windowClosed || session != active) return;
         currentTelemetry = view;
+        if (view is { Available: true, Snapshot: { } tsnap })
+            throughput.RecordSnapshot(tsnap);
         if (page == 0) UpdateHomeLive();
     }
     async Task RunManualProbe()
@@ -913,6 +1100,7 @@ public partial class Shell : Window
         currentSnapshot = null;
         lastDropSnapshot = null;
         currentTelemetry = null;
+        throughput.Reset();
         status = "等待授权";
         trayAlertState = TrayAlertState.Initial;
         liveActionBusy = false;
@@ -969,6 +1157,7 @@ public partial class Shell : Window
             sessionConnected = false;
             currentSnapshot = null;
             currentTelemetry = null;
+            throughput.Reset();
             status = "未连接";
             trayAlertState = TrayAlertState.Initial;
             liveActionBusy = false;

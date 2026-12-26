@@ -39,8 +39,72 @@ public sealed class Engine(Components components)
         "VERIFIED", "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED"
     };
 
+    public const int MaxPolicyReloadBytes = 256 * 1024;
+    const int MaxPolicyReloadLineChars = 360 * 1024;
+
     static readonly Regex AppliedLineRx = new(@"\AAPPLIED ([0-9a-f]{32})\z", RegexOptions.Compiled);
     static readonly Regex RejectedLineRx = new(@"\AREJECTED ([0-9a-f]{32}) ([a-z_]{1,24})\z", RegexOptions.Compiled);
+    static readonly Regex ReloadLineRx = new(@"\ARELOAD ([0-9a-f]{32}) ([A-Za-z0-9+/=]{4,})\z", RegexOptions.Compiled);
+
+    static readonly JsonSerializerOptions PolicyReloadJsonOpts = new()
+    {
+        MaxDepth = 8,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive = false
+    };
+
+    internal sealed record PolicyReloadPayload(
+        string Default,
+        Rule[] Apps,
+        Rule[] Sites,
+        bool AskBrowser);
+
+    internal static string EncodePolicyReloadCommand(string ticket, Node policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        if (!Regex.IsMatch(ticket, @"\A[0-9a-f]{32}\z"))
+            throw new InputError("无效的策略重载票据。");
+        Validation.Rules(policy);
+        var payload = new PolicyReloadPayload(policy.Default, [.. policy.Apps], [.. policy.Sites], policy.AskBrowser);
+        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(payload, PolicyReloadJsonOpts);
+        if (utf8.Length > MaxPolicyReloadBytes)
+            throw new InputError("规则策略过大，超过 256 KiB 限制。");
+        return $"RELOAD {ticket} {Convert.ToBase64String(utf8)}";
+    }
+
+    internal static bool TryDecodePolicyReload(string line, out string ticket, out Node? policyPatch)
+    {
+        ticket = "";
+        policyPatch = null;
+        if (string.IsNullOrEmpty(line) || line.Length > MaxPolicyReloadLineChars)
+            return false;
+        var m = ReloadLineRx.Match(line);
+        if (!m.Success) return false;
+        ticket = m.Groups[1].Value;
+        try
+        {
+            byte[] raw = Convert.FromBase64String(m.Groups[2].Value);
+            if (raw.Length == 0 || raw.Length > MaxPolicyReloadBytes)
+                return false;
+            var payload = JsonSerializer.Deserialize<PolicyReloadPayload>(raw, PolicyReloadJsonOpts);
+            if (payload == null || payload.Apps == null || payload.Sites == null)
+                return false;
+            var candidate = new Node
+            {
+                Default = payload.Default ?? "",
+                Apps = payload.Apps,
+                Sites = payload.Sites,
+                AskBrowser = payload.AskBrowser
+            };
+            Validation.Rules(candidate);
+            policyPatch = candidate;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     TelemetryView latestTelemetry = new(false, "TelemetryUnavailable: 等待会话启动", null, "", ServerCompatState.Unverified);
 
@@ -431,8 +495,12 @@ public sealed class Engine(Components components)
         if (backup != null) Validation.CheckBackup(primary, backup);
 
         // R10: Lock a single effective routing policy (Default, Apps, Sites, AskBrowser)
-        // from primary and project it onto backup for preflight, switch, failback, and rollback.
+        // from primary and project it onto backup for preflight, switch, failback, rollback,
+        // and zero-UAC hot policy reload.
+        Node primaryTransport = primary;
+        Node? backupTransport = backup;
         Node sessionPolicy = primary;
+        Node effectivePrimary = primary;
         Node? effectiveBackup = backup?.WithPolicyFrom(sessionPolicy);
         if (effectiveBackup != null) Validation.Check(effectiveBackup);
 
@@ -494,7 +562,8 @@ public sealed class Engine(Components components)
         Node activeNode = primary;
         bool hasBackup = effectiveBackup != null;
 
-        Node NodeFor(string lane) => lane == "backup" && effectiveBackup != null ? effectiveBackup : primary;
+        Node CurrentPolicy() => Volatile.Read(ref sessionPolicy);
+        Node NodeFor(string lane) => lane == "backup" && Volatile.Read(ref effectiveBackup) is { } b ? b : Volatile.Read(ref effectivePrimary);
         Adapter AdapterFor(string lane) => lane == "backup" && backupAdapter != null ? backupAdapter : primaryAdapter;
 
         async Task EmitPipeAsync(string line, CancellationToken ct = default)
@@ -636,9 +705,11 @@ public sealed class Engine(Components components)
             string lane,
             bool waitForReceipt,
             bool emitSwitching,
-            CancellationToken ct)
+            CancellationToken ct,
+            Node? nodeOverride = null,
+            bool pruneSupersededSites = false)
         {
-            var node = NodeFor(lane);
+            var node = nodeOverride ?? NodeFor(lane);
             var adapter = AdapterFor(lane);
             if (emitSwitching)
             {
@@ -710,13 +781,22 @@ public sealed class Engine(Components components)
                 }
 
                 // R8: Replay only previously confirmed runtime SITE rules and track actual confirmations.
+                // During hot policy reload, runtime overrides superseded by the new saved policy are pruned cleanly.
                 List<(string Host, string Via)> replay;
-                lock (siteLock)
+                bool hasWebApp = node.Apps.Any(a => a.Via == "web");
+                if (pruneSupersededSites && !hasWebApp)
                 {
-                    replay = confirmedOrder
-                        .Where(h => confirmedSites.ContainsKey(h))
-                        .Select(h => (h, confirmedSites[h]))
-                        .ToList();
+                    replay = [];
+                }
+                else
+                {
+                    lock (siteLock)
+                    {
+                        replay = confirmedOrder
+                            .Where(h => confirmedSites.ContainsKey(h))
+                            .Select(h => (h, confirmedSites[h]))
+                            .ToList();
+                    }
                 }
 
                 var replayedConfirmed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -729,7 +809,7 @@ public sealed class Engine(Components components)
                     string? staticVia = StaticSiteVia(node, host);
                     if (staticVia != null)
                     {
-                        if (!string.Equals(staticVia, via, StringComparison.Ordinal))
+                        if (!pruneSupersededSites && !string.Equals(staticVia, via, StringComparison.Ordinal))
                         {
                             replayRejected++;
                             try { journal.Record("site", lane, node.Mode, "REJECTED", -1, "site_rejected_conflict"); } catch { }
@@ -1062,6 +1142,91 @@ public sealed class Engine(Components components)
                     }
                     continue;
                 }
+                if (cmd.StartsWith("RELOAD ", StringComparison.Ordinal))
+                {
+                    string[] reloadParts = cmd.Split(' ', 3);
+                    string rawTicket = reloadParts.Length >= 2 && Regex.IsMatch(reloadParts[1], @"\A[0-9a-f]{32}\z")
+                        ? reloadParts[1]
+                        : "";
+                    if (!TryDecodePolicyReload(cmd, out var parsedTicket, out var patch) || patch == null)
+                    {
+                        try { journal.Record("policy", activeLane, activeNode.Mode, "REJECTED", -1, "policy_reload_failed"); } catch { }
+                        if (rawTicket != "")
+                            await EmitPipeAsync($"RELOAD_FAILED {rawTicket} invalid_policy");
+                        continue;
+                    }
+
+                    Node nextPolicy = primaryTransport.WithPolicyFrom(patch);
+                    Node nextPrimary = primaryTransport.WithPolicyFrom(nextPolicy);
+                    Node? nextBackup = backupTransport?.WithPolicyFrom(nextPolicy);
+                    try
+                    {
+                        Validation.Check(nextPrimary);
+                        if (nextBackup != null) Validation.Check(nextBackup);
+                    }
+                    catch (InputError)
+                    {
+                        try { journal.Record("policy", activeLane, activeNode.Mode, "REJECTED", -1, "policy_reload_failed"); } catch { }
+                        await EmitPipeAsync($"RELOAD_FAILED {parsedTicket} invalid_policy");
+                        continue;
+                    }
+
+                    int reloadLatencyMs = -1;
+                    int rollbackLatencyMs = -1;
+
+                    var decision = await supervisor.ReloadPolicyAsync(
+                        applyOnLane: async (lane, ct) =>
+                        {
+                            Node targetNode = lane == "backup" && nextBackup != null ? nextBackup : nextPrimary;
+                            var (ok, health, _) = await StartLaneAsync(
+                                lane,
+                                waitForReceipt: true,
+                                emitSwitching: false,
+                                ct,
+                                nodeOverride: targetNode,
+                                pruneSupersededSites: true);
+                            if (!ok) return false;
+                            Volatile.Write(ref sessionPolicy, nextPolicy);
+                            Volatile.Write(ref effectivePrimary, nextPrimary);
+                            Volatile.Write(ref effectiveBackup, nextBackup);
+                            reloadLatencyMs = health?.LatencyMs ?? -1;
+                            return true;
+                        },
+                        rollbackOnLane: async (lane, ct) =>
+                        {
+                            var (ok, health, _) = await StartLaneAsync(
+                                lane,
+                                waitForReceipt: true,
+                                emitSwitching: false,
+                                ct);
+                            if (!ok) return false;
+                            rollbackLatencyMs = health?.LatencyMs ?? -1;
+                            return true;
+                        },
+                        ct: sessionCts.Token);
+
+                    if (decision.UnexpectedDrop)
+                    {
+                        await StopActiveChildAsync();
+                        await FailPendingSitesForGenAsync(0, "no_engine");
+                        await EmitPipeBestEffortAsync($"RELOAD_FAILED {parsedTicket} double_fault");
+                        await EmitSnapshotAsync("FAULT", decision.ActiveLane, NodeFor(decision.ActiveLane).Mode, -1, unexpected: true);
+                        await sessionCts.CancelAsync();
+                        break;
+                    }
+
+                    if (decision.Action == "RELOADED")
+                    {
+                        await EmitPipeAsync($"RELOADED {parsedTicket}");
+                        await EmitSnapshotAsync("VERIFIED", decision.ActiveLane, NodeFor(decision.ActiveLane).Mode, reloadLatencyMs, false);
+                    }
+                    else
+                    {
+                        await EmitPipeAsync($"RELOAD_FAILED {parsedTicket} start_failed");
+                        await EmitSnapshotAsync("VERIFIED", decision.ActiveLane, NodeFor(decision.ActiveLane).Mode, rollbackLatencyMs, false);
+                    }
+                    continue;
+                }
                 string[] parts = cmd.Split(' ');
                 if (parts.Length == 4 && parts[0] == "SITE" &&
                     Regex.IsMatch(parts[1], @"\A[0-9a-f]{32}\z") &&
@@ -1090,7 +1255,8 @@ public sealed class Engine(Components components)
                         continue;
                     }
 
-                    string? staticVia = StaticSiteVia(sessionPolicy, host);
+                    Node curPolicy = CurrentPolicy();
+                    string? staticVia = StaticSiteVia(curPolicy, host);
                     if (staticVia != null)
                     {
                         if (string.Equals(staticVia, via, StringComparison.Ordinal))
@@ -1122,7 +1288,7 @@ public sealed class Engine(Components components)
                         {
                             int pendingForGen = pendingSites.Values.Count(p => p.Gen == liveGen);
                             int confirmedCount = confirmedGen == liveGen ? confirmedSites.Count : 0;
-                            if (sessionPolicy.Sites.Length + confirmedCount + pendingForGen >= 512)
+                            if (curPolicy.Sites.Length + confirmedCount + pendingForGen >= 512)
                             {
                                 immediateReply = $"REJECTED {ticket} full";
                             }
@@ -1182,6 +1348,8 @@ public sealed class Session : IAsyncDisposable
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
 
     static readonly Regex RejectedWireRx = new(@"\AREJECTED ([0-9a-f]{32}) ([a-z_]{1,24})\z", RegexOptions.Compiled);
+    static readonly Regex ReloadedWireRx = new(@"\ARELOADED ([0-9a-f]{32})\z", RegexOptions.Compiled);
+    static readonly Regex ReloadFailedWireRx = new(@"\ARELOAD_FAILED ([0-9a-f]{32}) ([a-z_]{1,24})\z", RegexOptions.Compiled);
 
     // CurrentUserOnly on the client compares the token's default *owner*
     // (often Administrators after UAC). Bind the authenticated pipe to
@@ -1205,7 +1373,9 @@ public sealed class Session : IAsyncDisposable
     NamedPipeServerStream? server;
     Process? broker;
     readonly ConcurrentDictionary<string, TaskCompletionSource<(bool Applied, string Reason)>> changes = new();
+    readonly ConcurrentDictionary<string, TaskCompletionSource<(bool Reloaded, string Reason)>> reloads = new();
     readonly SemaphoreSlim sending = new(1, 1);
+    readonly SemaphoreSlim reloading = new(1, 1);
     TelemetryView currentTelemetry = new(false, "TelemetryUnavailable: 等待遥测连接", null, "", ServerCompatState.Unverified);
     int disposed;
 
@@ -1267,6 +1437,67 @@ public sealed class Session : IAsyncDisposable
         if (targetLane is not ("primary" or "backup"))
             throw new InputError("无效的切换目标。");
         await SendCommandAsync("SWITCH " + targetLane, ct);
+    }
+
+    static string FormatReloadFailure(string reason) => reason switch
+    {
+        "invalid_policy" => "规则策略格式无效，未应用变更。",
+        "start_failed" => "新规则内核校验未通过，已自动回滚至原规则并保持连接。",
+        "double_fault" => "新规则与回滚校验均未通过，连接已安全断开。",
+        "timeout" => "等待规则热更新响应超时。",
+        _ => "当前会话不可用，规则热更新未完成。"
+    };
+
+    public async Task ReloadPolicyAsync(Node updatedPolicy, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(updatedPolicy);
+        Validation.Rules(updatedPolicy);
+        if (Volatile.Read(ref disposed) != 0 || server is not { IsConnected: true })
+            throw new InputError("当前未连接，无法热更新规则。");
+
+        string ticket = Guid.NewGuid().ToString("N");
+        string wireLine = Engine.EncodePolicyReloadCommand(ticket, updatedPolicy);
+
+        CancellationTokenSource timeout;
+        try { timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token, ct); }
+        catch (ObjectDisposedException) { throw new InputError("当前会话已结束。"); }
+        using (timeout)
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            try { await reloading.WaitAsync(timeout.Token); }
+            catch (ObjectDisposedException) { throw new InputError("当前会话已结束。"); }
+            try
+            {
+                var ack = new TaskCompletionSource<(bool Reloaded, string Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                reloads[ticket] = ack;
+                try { await sending.WaitAsync(timeout.Token); }
+                catch (ObjectDisposedException) { throw new InputError("当前会话已结束。"); }
+                try
+                {
+                    if (Volatile.Read(ref disposed) != 0 || server is not { IsConnected: true })
+                        throw new InputError("当前会话不可用。");
+                    await server.WriteAsync(Encoding.ASCII.GetBytes(wireLine + "\n"), timeout.Token);
+                    await server.FlushAsync(timeout.Token);
+                }
+                finally
+                {
+                    try { sending.Release(); } catch (ObjectDisposedException) { }
+                }
+
+                var (reloaded, reason) = await ack.Task.WaitAsync(timeout.Token);
+                if (!reloaded)
+                    throw new InputError(FormatReloadFailure(reason));
+            }
+            catch (OperationCanceledException) when (!shutdown.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new InputError(FormatReloadFailure("timeout"));
+            }
+            finally
+            {
+                reloads.TryRemove(ticket, out _);
+                try { reloading.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     async Task SendCommandAsync(string command, CancellationToken ct)
@@ -1332,6 +1563,8 @@ public sealed class Session : IAsyncDisposable
     void FailAllPendingChanges(string reason)
     {
         foreach (var kv in changes)
+            kv.Value.TrySetResult((false, reason));
+        foreach (var kv in reloads)
             kv.Value.TrySetResult((false, reason));
     }
 
@@ -1425,6 +1658,20 @@ public sealed class Session : IAsyncDisposable
                 {
                     if (changes.TryGetValue(rejMatch.Groups[1].Value, out var ack))
                         ack.TrySetResult((false, rejMatch.Groups[2].Value));
+                    continue;
+                }
+                var reloadedMatch = ReloadedWireRx.Match(line);
+                if (reloadedMatch.Success)
+                {
+                    if (reloads.TryGetValue(reloadedMatch.Groups[1].Value, out var ack))
+                        ack.TrySetResult((true, ""));
+                    continue;
+                }
+                var reloadFailedMatch = ReloadFailedWireRx.Match(line);
+                if (reloadFailedMatch.Success)
+                {
+                    if (reloads.TryGetValue(reloadFailedMatch.Groups[1].Value, out var ack))
+                        ack.TrySetResult((false, reloadFailedMatch.Groups[2].Value));
                     continue;
                 }
                 // R12: Strictly decoupled telemetry frames over broker pipe.
@@ -1522,6 +1769,7 @@ public sealed class Session : IAsyncDisposable
         finally
         {
             sending.Dispose();
+            reloading.Dispose();
             shutdown.Dispose();
         }
     }
