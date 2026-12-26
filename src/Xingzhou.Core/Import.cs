@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Encodings.Web;
 
 namespace Xingzhou;
 
@@ -7,22 +8,17 @@ public sealed record TlsNodesImportResult(Node[] Nodes, int ActiveIndex, string 
     public Node ActiveNode => Nodes[ActiveIndex];
 }
 
-public sealed record PersonalRulesImportResult(
+public sealed record RulesBundle(
     string Default,
+    bool AskBrowser,
     Rule[] Apps,
-    Rule[] Sites,
-    int ImportedApps,
-    int ImportedSites,
-    int SkippedWildcardPaths,
-    int SkippedDisabled)
-{
-    public bool AskBrowser { get; init; } = true;
-}
+    Rule[] Sites);
 
 public static class Import
 {
     public const int MaxText = 65536;
-    public const int MaxPersonalRulesBytes = 256 * 1024;
+    public const string RulesBundleSchema = "xingzhou-rules/v1";
+    public const int MaxRulesBundleBytes = 256 * 1024;
     static readonly HashSet<string> BaseFields = new(StringComparer.OrdinalIgnoreCase) {
         "Address","DNS","MTU","PrivateKey"
     };
@@ -469,69 +465,193 @@ public static class Import
         return (node, id);
     }
 
-    public static PersonalRulesImportResult PersonalRulesFile(string path)
+    static readonly HashSet<string> AllowedRulesBundleKeys = new(StringComparer.Ordinal)
     {
-        if (string.IsNullOrWhiteSpace(path))
-            throw new InputError("请选择有效的个人规则文件。");
-        string text;
+        "schema", "default", "ask_browser", "apps", "sites"
+    };
+
+    static readonly HashSet<string> AllowedRuleAppKeys = new(StringComparer.Ordinal)
+    {
+        "match", "via"
+    };
+
+    static readonly HashSet<string> AllowedRuleSiteKeys = new(StringComparer.Ordinal)
+    {
+        "match", "via", "suffix"
+    };
+
+    static readonly JsonSerializerOptions RulesExportJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    sealed record ExportedRulesBundleDoc(
+        [property: JsonPropertyName("schema")] string Schema,
+        [property: JsonPropertyName("default")] string Default,
+        [property: JsonPropertyName("ask_browser")] bool AskBrowser,
+        [property: JsonPropertyName("apps")] ExportedAppRuleDoc[] Apps,
+        [property: JsonPropertyName("sites")] ExportedSiteRuleDoc[] Sites);
+
+    sealed record ExportedAppRuleDoc(
+        [property: JsonPropertyName("match")] string Match,
+        [property: JsonPropertyName("via")] string Via);
+
+    sealed record ExportedSiteRuleDoc(
+        [property: JsonPropertyName("match")] string Match,
+        [property: JsonPropertyName("via")] string Via,
+        [property: JsonPropertyName("suffix")] bool Suffix);
+
+    public static string ExportRulesJson(Node node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        Validation.Rules(node);
+
+        var doc = new ExportedRulesBundleDoc(
+            RulesBundleSchema,
+            node.Default,
+            node.AskBrowser,
+            node.Apps.Select(r => new ExportedAppRuleDoc(r.Match, r.Via)).ToArray(),
+            node.Sites.Select(r => new ExportedSiteRuleDoc(r.Match, r.Via, r.Suffix)).ToArray());
+
+        string json = JsonSerializer.Serialize(doc, RulesExportJsonOptions);
+        if (Encoding.UTF8.GetByteCount(json) > MaxRulesBundleBytes)
+            throw new InputError("导出的规则内容超过 256 KiB 限制。");
+        return json;
+    }
+
+    public static void ExportRulesFile(string path, Node node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
+            throw new InputError("请选择有效的规则文件保存路径。");
+
+        string full;
         try
         {
-            using var stream = Storage.ReadLocal(path, MaxPersonalRulesBytes);
-            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), true);
-            text = reader.ReadToEnd();
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new InputError("请选择有效的规则文件保存路径。");
+        }
+
+        if (!Regex.IsMatch(full, @"^[A-Za-z]:\\") || full[2..].Contains(':'))
+            throw new InputError("请将规则文件保存到本机磁盘。");
+
+        try
+        {
+            if (new DriveInfo(full[..3]).DriveType == DriveType.Network)
+                throw new InputError("请将规则文件保存到本机磁盘。");
+        }
+        catch (InputError) { throw; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            throw new InputError("请将规则文件保存到本机磁盘。");
+        }
+
+        string? dir = Path.GetDirectoryName(full);
+        string fileName = Path.GetFileName(full);
+        if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName) || Directory.Exists(full))
+            throw new InputError("请选择有效的规则文件保存路径。");
+
+        string json = ExportRulesJson(node);
+        byte[] body = new UTF8Encoding(false).GetBytes(json);
+
+        string temp = Path.Combine(dir, ".xingzhou-rules-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            for (var p = dir; p != null; p = Path.GetDirectoryName(p))
+                if (Path.Exists(p)) Storage.NoLink(p);
+            if (Path.Exists(full)) Storage.NoLink(full);
+
+            Directory.CreateDirectory(dir);
+            Storage.NoLink(dir);
+
+            using (var fs = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(body);
+                fs.Flush(true);
+            }
+
+            if (Path.Exists(full)) Storage.NoLink(full);
+            File.Move(temp, full, true);
         }
         catch (InputError)
         {
             throw;
         }
-        catch (DecoderFallbackException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            throw new InputError("个人规则文件不是有效的 UTF-8 文本，请转换为 UTF-8 编码后重试。");
+            throw new InputError("无法保存规则文件，请确认目标位于本机可写位置且未被占用。");
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); } catch { }
+            }
+        }
+    }
+
+    public static RulesBundle ReadRulesFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0)
+            throw new InputError("请选择有效的规则文件。");
+
+        byte[] raw;
+        try
+        {
+            using var stream = Storage.ReadLocal(path, MaxRulesBundleBytes);
+            using var ms = new MemoryStream((int)Math.Min(stream.Length, MaxRulesBundleBytes));
+            byte[] buf = new byte[8192];
+            int total = 0, n;
+            while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += n;
+                if (total > MaxRulesBundleBytes)
+                    throw new InputError("规则文件超过 256 KiB 限制。");
+                ms.Write(buf, 0, n);
+            }
+            raw = ms.ToArray();
+        }
+        catch (InputError)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            throw new InputError("无法读取个人规则文件，请确认文件位于本机且未被独占锁定。");
+            throw new InputError("无法读取规则文件，请确认文件存在、位于本机磁盘且未被独占锁定。");
         }
-        return PersonalRulesJson(text);
-    }
 
-    static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
-    {
-        foreach (var prop in obj.EnumerateObject())
+        string text;
+        try
         {
-            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = prop.Value;
-                return true;
-            }
+            text = new UTF8Encoding(false, true).GetString(raw);
         }
-        value = default;
-        return false;
-    }
-
-    static string MapPersonalVia(string? raw, bool allowWeb, string errMessage)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            throw new InputError(errMessage);
-        return raw.Trim().ToLowerInvariant() switch
+        catch (DecoderFallbackException)
         {
-            "tokyo" or "proxy" => "proxy",
-            "direct" => "direct",
-            "deny" => "deny",
-            "web" when allowWeb => "web",
-            _ => throw new InputError(errMessage)
-        };
+            throw new InputError("规则文件不是有效的 UTF-8 文本，请转换为 UTF-8 编码后重试。");
+        }
+
+        if (text.Length > 0 && text[0] == '\uFEFF')
+            text = text[1..];
+        return ParseRulesJson(text);
     }
 
-    public static PersonalRulesImportResult PersonalRulesJson(string text)
+    public static RulesBundle ParseRulesJson(string text)
     {
-        if (string.IsNullOrWhiteSpace(text) || text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxPersonalRulesBytes)
-            throw new InputError("个人规则文件为空或超过 256 KiB 限制。");
+        if (string.IsNullOrEmpty(text) || text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxRulesBundleBytes)
+            throw new InputError("规则文件为空或超过 256 KiB 限制。");
+
+        string trimmed = text.TrimStart('\uFEFF');
+        if (string.IsNullOrWhiteSpace(trimmed))
+            throw new InputError("规则文件为空或超过 256 KiB 限制。");
 
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(text.TrimStart('\uFEFF'), new JsonDocumentOptions
+            doc = JsonDocument.Parse(trimmed, new JsonDocumentOptions
             {
                 MaxDepth = 16,
                 CommentHandling = JsonCommentHandling.Disallow,
@@ -540,196 +660,208 @@ public static class Import
         }
         catch (JsonException)
         {
-            throw new InputError("个人规则 JSON 格式无效。");
+            throw new InputError("规则文件 JSON 格式无效。");
         }
 
         using (doc)
         {
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                throw new InputError("个人规则 JSON 根节点必须为对象。");
+                throw new InputError("规则文件根节点必须为 JSON 对象。");
 
-            if (!TryGetPropertyIgnoreCase(root, "Version", out var versionEl) ||
-                versionEl.ValueKind != JsonValueKind.Number ||
-                !versionEl.TryGetInt32(out int version) ||
-                version != 1)
-                throw new InputError("个人规则文件版本不受支持，仅支持 Version = 1。");
-
-            if (!TryGetPropertyIgnoreCase(root, "Default", out var defaultEl) ||
-                defaultEl.ValueKind != JsonValueKind.String)
-                throw new InputError("个人规则文件缺少有效的默认出口配置。");
-
-            string defaultVia = (defaultEl.GetString() ?? "").Trim().ToLowerInvariant() switch
+            var seenRoot = new HashSet<string>(StringComparer.Ordinal);
+            bool hasUnknownRoot = false;
+            foreach (var prop in root.EnumerateObject())
             {
-                "tokyo" or "proxy" => "proxy",
-                "direct" => "direct",
-                _ => throw new InputError("个人规则文件的默认出口无效，仅支持 Tokyo 或 Direct。")
-            };
+                if (!seenRoot.Add(prop.Name))
+                    throw new InputError("规则文件包含重复的顶层字段。");
+                if (!AllowedRulesBundleKeys.Contains(prop.Name))
+                    hasUnknownRoot = true;
+            }
+
+            if (!root.TryGetProperty("schema", out var schemaEl) ||
+                schemaEl.ValueKind != JsonValueKind.String ||
+                schemaEl.GetString() != RulesBundleSchema)
+                throw new InputError("规则文件格式不受支持，仅支持行舟通用版规则文件（xingzhou-rules/v1）。");
+
+            if (hasUnknownRoot)
+                throw new InputError("规则文件包含未支持的顶层字段。");
+
+            if (!root.TryGetProperty("default", out var defaultEl) ||
+                defaultEl.ValueKind != JsonValueKind.String)
+                throw new InputError("规则文件缺少有效的默认出口设置。");
+
+            string defaultVia = defaultEl.GetString() ?? "";
+            if (defaultVia is not ("proxy" or "direct"))
+                throw new InputError("规则文件的默认出口无效，仅支持 proxy 或 direct。");
 
             bool askBrowser = true;
-            if (TryGetPropertyIgnoreCase(root, "AskEdge", out var askEl))
+            if (root.TryGetProperty("ask_browser", out var askEl))
             {
                 if (askEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                    throw new InputError("个人规则文件的浏览器询问配置无效。");
+                    throw new InputError("规则文件的浏览器询问字段必须为布尔值。");
                 askBrowser = askEl.GetBoolean();
             }
 
             var apps = new List<Rule>();
             var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int skippedWildcardPaths = 0;
-            int skippedDisabled = 0;
-
-            if (TryGetPropertyIgnoreCase(root, "Apps", out var appsEl))
+            if (root.TryGetProperty("apps", out var appsEl))
             {
                 if (appsEl.ValueKind != JsonValueKind.Array)
-                    throw new InputError("个人规则文件的应用规则列表格式无效。");
+                    throw new InputError("规则文件的应用规则列表格式无效。");
+                if (appsEl.GetArrayLength() > 256)
+                    throw new InputError("规则文件的应用规则超过 256 条上限。");
 
                 foreach (var item in appsEl.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object)
-                        throw new InputError("个人规则文件的应用规则项格式无效。");
+                        throw new InputError("规则文件的应用规则项必须为对象。");
 
-                    bool enabled = true;
-                    if (TryGetPropertyIgnoreCase(item, "Enabled", out var enEl))
+                    var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var prop in item.EnumerateObject())
                     {
-                        if (enEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                            throw new InputError("个人规则文件的应用启用标记格式无效。");
-                        enabled = enEl.GetBoolean();
-                    }
-                    if (!enabled)
-                    {
-                        skippedDisabled++;
-                        continue;
+                        if (!seenKeys.Add(prop.Name))
+                            throw new InputError("规则文件的应用规则项包含重复字段。");
+                        if (!AllowedRuleAppKeys.Contains(prop.Name))
+                            throw new InputError("规则文件的应用规则项包含未支持的字段。");
                     }
 
-                    if (!TryGetPropertyIgnoreCase(item, "Via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
-                        throw new InputError("个人规则文件的应用出口配置无效。");
-                    string via = MapPersonalVia(viaEl.GetString(), allowWeb: true, "个人规则文件包含无效的应用出口设置。");
-
-                    if (!TryGetPropertyIgnoreCase(item, "Match", out var matchEl) || matchEl.ValueKind != JsonValueKind.Array)
-                        throw new InputError("个人规则文件的应用匹配列表格式无效。");
-
-                    foreach (var tokEl in matchEl.EnumerateArray())
+                    if (!item.TryGetProperty("match", out var matchEl) || matchEl.ValueKind != JsonValueKind.String)
+                        throw new InputError("规则文件的应用规则缺少有效程序名。");
+                    string appName;
+                    try
                     {
-                        if (tokEl.ValueKind != JsonValueKind.String)
-                            throw new InputError("个人规则文件的应用匹配项必须为文本。");
-                        string tok = (tokEl.GetString() ?? "").Trim();
-                        if (tok.Length == 0) continue;
-                        if (tok.IndexOfAny(['\\', '/', '*', '?']) >= 0)
-                        {
-                            skippedWildcardPaths++;
-                            continue;
-                        }
-                        string appName;
-                        try { appName = Validation.AppName(tok); }
-                        catch (InputError)
-                        {
-                            throw new InputError("个人规则文件包含无效的程序名条目。");
-                        }
-                        if (seenApps.Add(appName) && apps.Count < 256)
-                            apps.Add(new Rule(appName, via, false));
+                        appName = Validation.AppName((matchEl.GetString() ?? "").Trim());
                     }
+                    catch (InputError)
+                    {
+                        throw new InputError("规则文件包含无效的程序名条目。");
+                    }
+
+                    if (!item.TryGetProperty("via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
+                        throw new InputError("规则文件的应用规则缺少有效出口设置。");
+                    string via = viaEl.GetString() ?? "";
+                    if (via is not ("proxy" or "direct" or "deny" or "web"))
+                        throw new InputError("规则文件包含无效的应用出口设置。");
+
+                    if (seenApps.Add(appName))
+                        apps.Add(new Rule(appName, via, false));
                 }
             }
 
             var sites = new List<Rule>();
             var seenSites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            if (TryGetPropertyIgnoreCase(root, "Sites", out var sitesEl))
+            if (root.TryGetProperty("sites", out var sitesEl))
             {
                 if (sitesEl.ValueKind != JsonValueKind.Array)
-                    throw new InputError("个人规则文件的网站规则列表格式无效。");
+                    throw new InputError("规则文件的网站规则列表格式无效。");
+                if (sitesEl.GetArrayLength() > 512)
+                    throw new InputError("规则文件的网站规则超过 512 条上限。");
 
                 foreach (var item in sitesEl.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object)
-                        throw new InputError("个人规则文件的网站规则项格式无效。");
+                        throw new InputError("规则文件的网站规则项必须为对象。");
 
-                    bool enabled = true;
-                    if (TryGetPropertyIgnoreCase(item, "Enabled", out var enEl))
+                    var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var prop in item.EnumerateObject())
                     {
-                        if (enEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                            throw new InputError("个人规则文件的网站启用标记格式无效。");
-                        enabled = enEl.GetBoolean();
-                    }
-                    if (!enabled)
-                    {
-                        skippedDisabled++;
-                        continue;
+                        if (!seenKeys.Add(prop.Name))
+                            throw new InputError("规则文件的网站规则项包含重复字段。");
+                        if (!AllowedRuleSiteKeys.Contains(prop.Name))
+                            throw new InputError("规则文件的网站规则项包含未支持的字段。");
                     }
 
-                    if (!TryGetPropertyIgnoreCase(item, "Via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
-                        throw new InputError("个人规则文件的网站出口配置无效。");
-                    string via = MapPersonalVia(viaEl.GetString(), allowWeb: false, "个人规则文件包含无效的网站出口设置。");
-
-                    if (!TryGetPropertyIgnoreCase(item, "Host", out var hostEl) || hostEl.ValueKind != JsonValueKind.String)
-                        throw new InputError("个人规则文件的网站域名配置无效。");
+                    if (!item.TryGetProperty("match", out var matchEl) || matchEl.ValueKind != JsonValueKind.String)
+                        throw new InputError("规则文件的网站规则缺少有效域名。");
                     string domain;
-                    try { domain = Validation.Domain(hostEl.GetString() ?? ""); }
+                    try
+                    {
+                        domain = Validation.Domain(matchEl.GetString() ?? "");
+                    }
                     catch (InputError)
                     {
-                        throw new InputError("个人规则文件包含无效的域名规则。");
+                        throw new InputError("规则文件包含无效的域名条目。");
                     }
+
+                    if (!item.TryGetProperty("via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
+                        throw new InputError("规则文件的网站规则缺少有效出口设置。");
+                    string via = viaEl.GetString() ?? "";
+                    if (via is not ("proxy" or "direct" or "deny"))
+                        throw new InputError("规则文件包含无效的网站出口设置。");
 
                     bool suffix = false;
-                    if (TryGetPropertyIgnoreCase(item, "Subdomains", out var subEl))
+                    if (item.TryGetProperty("suffix", out var suffixEl))
                     {
-                        if (subEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                            throw new InputError("个人规则文件的子域名匹配标记格式无效。");
-                        suffix = subEl.GetBoolean();
+                        if (suffixEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                            throw new InputError("规则文件的子域名匹配标记必须为布尔值。");
+                        suffix = suffixEl.GetBoolean();
                     }
 
-                    if (seenSites.Add(domain) && sites.Count < 512)
+                    if (seenSites.Add(domain))
                         sites.Add(new Rule(domain, via, suffix));
                 }
             }
 
-            return new PersonalRulesImportResult(
-                defaultVia,
-                [.. apps],
-                [.. sites],
-                apps.Count,
-                sites.Count,
-                skippedWildcardPaths,
-                skippedDisabled)
-            {
-                AskBrowser = askBrowser
-            };
+            return new RulesBundle(defaultVia, askBrowser, [.. apps], [.. sites]);
         }
     }
 
-    public static Node ApplyPersonalRules(Node node, PersonalRulesImportResult imported, bool replace = true)
+    public static Node ApplyRulesBundle(Node node, RulesBundle bundle, bool replace = true)
     {
         ArgumentNullException.ThrowIfNull(node);
-        ArgumentNullException.ThrowIfNull(imported);
+        ArgumentNullException.ThrowIfNull(bundle);
+
+        Rule[] bundleApps = bundle.Apps ?? [];
+        Rule[] bundleSites = bundle.Sites ?? [];
 
         Node updated;
         if (replace)
         {
+            var apps = new List<Rule>();
+            var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in bundleApps)
+            {
+                if (apps.Count >= 256) break;
+                if (r != null && seenApps.Add(r.Match))
+                    apps.Add(r with { Suffix = false });
+            }
+
+            var sites = new List<Rule>();
+            var seenSites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in bundleSites)
+            {
+                if (sites.Count >= 512) break;
+                if (r != null && seenSites.Add(r.Match))
+                    sites.Add(r);
+            }
+
             updated = node with
             {
-                Default = imported.Default,
-                Apps = [.. imported.Apps.Take(256)],
-                Sites = [.. imported.Sites.Take(512)],
-                AskBrowser = imported.AskBrowser
+                Default = bundle.Default,
+                AskBrowser = bundle.AskBrowser,
+                Apps = [.. apps],
+                Sites = [.. sites]
             };
         }
         else
         {
             var apps = new List<Rule>(node.Apps);
             var seenApps = new HashSet<string>(apps.Select(a => a.Match), StringComparer.OrdinalIgnoreCase);
-            foreach (var r in imported.Apps)
+            foreach (var r in bundleApps)
             {
                 if (apps.Count >= 256) break;
-                if (seenApps.Add(r.Match)) apps.Add(r);
+                if (r != null && seenApps.Add(r.Match))
+                    apps.Add(r with { Suffix = false });
             }
 
             var sites = new List<Rule>(node.Sites);
             var seenSites = new HashSet<string>(sites.Select(s => s.Match), StringComparer.OrdinalIgnoreCase);
-            foreach (var r in imported.Sites)
+            foreach (var r in bundleSites)
             {
                 if (sites.Count >= 512) break;
-                if (seenSites.Add(r.Match)) sites.Add(r);
+                if (r != null && seenSites.Add(r.Match))
+                    sites.Add(r);
             }
 
             updated = node with

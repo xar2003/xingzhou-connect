@@ -65,7 +65,7 @@ public partial class Shell
             checkedPlan = await Task.Run(() => manager.Inspect(target, progress));
             Refresh();
         }
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.4.0";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.4.1";
         async Task Apply(string operation, string text)
         {
             if (preview || session != null || checkedPlan == null) return;
@@ -141,9 +141,9 @@ public partial class Shell
             if (tls)
             {
                 string sampleHost = Validation.IsV4(host.Text.Trim()) ? host.Text.Trim() : "192.0.2.45";
-                hint.Text = "内置 xz-server 0.4.0 同时支持 WireGuard/AWG 网关及独立 AnyTLS (TD-TLS-1) 服务，与 SSH 22 端口完全隔离。";
+                hint.Text = "内置 xz-server 0.4.1 同时支持 WireGuard/AWG 网关及独立 AnyTLS (TD-TLS-1) 服务，与 SSH 22 端口完全隔离。";
                 details.Children.Add(PanelCard(Stack(
-                    Apart(Label("AnyTLS (TD-TLS-1 · BBR) 服务端部署", 16, Ink, true), Badge("xz-server 0.4.0")),
+                    Apart(Label("AnyTLS (TD-TLS-1 · BBR) 服务端部署", 16, Ink, true), Badge("xz-server 0.4.1")),
                     Gap(0, 8),
                     Label("上传发行包内 server/xz-server-linux-amd64（或 arm64）至 Linux 主机后，按需执行以下命令；完成后将生成的 /etc/xingzhou-tls/tls-nodes.json 取回并在行舟中一键导入。", 13, Muted),
                     Gap(0, 12),
@@ -160,13 +160,13 @@ public partial class Shell
                 return;
             }
             hint.Text = DeployTarget.PrivateV4(host.Text.Trim())
-                ? "私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server 0.4.0 同时兼容 0.1.0-preview.3 与 0.3.0 升级与回滚。"
-                : "自动选择 ARM64 或 x86-64（xz-server 0.4.0 支持 WireGuard/AWG 网关与独立 AnyTLS 服务，兼容 0.1.0-preview.3 / 0.3.0 升级）。请按需放行所选 UDP 端口。";
+                ? "私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server 0.4.1 同时兼容 0.1.0-preview.3、0.3.0 与 0.4.0 升级与回滚。"
+                : "自动选择 ARM64 或 x86-64（xz-server 0.4.1 支持 WireGuard/AWG 网关与独立 AnyTLS 服务，兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 升级）。请按需放行所选 UDP 端口。";
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
             if (checkedPlan is not { } plan)
             {
                 details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                    Label("检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0 或 0.4.0 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
+                    Label("检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0 或 0.4.1 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                 AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                 Say("检查会临时上传校验程序，不安装服务。");
                 return;

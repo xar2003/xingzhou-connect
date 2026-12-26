@@ -33,9 +33,9 @@ try{
         'engine/internal/gateway/gateway.go','engine/internal/udpbind/bind.go','src/Xingzhou.Desktop/App.xaml',
         'engine/lab_isolated_windows.go','engine/lab_portable_windows.go','engine/lab_windows.go','validation/Windows/LabEntry.cs',
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
-        'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs',
+        'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs','src/Xingzhou.Desktop/AppCatalog.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
-        'src/Xingzhou.Core/RulePresets.cs','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs',
+        'src/Xingzhou.Core/RulePresets.cs','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }

@@ -136,8 +136,10 @@ public partial class Shell
         // Render Rules page while connected (hot-apply button visible + 3 tabs + colored inline dropdowns).
         ruleTab = 0;
         Go(2); Draw("rules");
+        includeInstalledApps = true;
         ruleTab = 2;
         Go(2); Draw("rules-running");
+        includeInstalledApps = false;
         ruleTab = 1;
         Go(2); Draw("rules-sites");
         ruleTab = 0;
@@ -169,7 +171,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.4.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.4.1", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with

@@ -75,6 +75,15 @@ internal static class Widgets
         VerticalAlignment = VerticalAlignment.Center,
         HorizontalAlignment = HorizontalAlignment.Left
     };
+    public static Border MiniBadge(string text, string color = Green, string background = "#E2F4EE") => new()
+    {
+        Background = BrushOf(background),
+        CornerRadius = new CornerRadius(4),
+        Padding = new Thickness(6, 1, 6, 1),
+        Child = Label(text, 11, color, true),
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Left
+    };
     public static Border Divider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 15, 0, 15) };
     public static Button Btn(string title, Action click, bool primary = false)
     {

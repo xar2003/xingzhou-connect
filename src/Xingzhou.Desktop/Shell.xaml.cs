@@ -42,7 +42,14 @@ public partial class Shell : Window
     ThroughputSparkline? homeSparkline;
     TextBlock? homeDownRateText, homeUpRateText, homePeakRateText, homeRateHintText;
     TextBlock? homeNicLineText, homeLanLineText, homeDnsLineText;
-    Action? ruleFocusSearch, ruleFocusAdd, ruleUndoAction, ruleRefreshRunning, ruleSyncLiveState;
+    Action? ruleFocusSearch, ruleFocusAdd, ruleUndoAction, ruleRefreshRunning, ruleSyncLiveState, ruleRefreshMetadata, ruleCancelIcons;
+    List<DiscoveredApp>? cachedRunningApps;
+    List<DiscoveredApp>? cachedInstalledApps;
+    bool includeInstalledApps;
+    bool runningScanActive;
+    bool installedScanActive;
+    readonly Dictionary<string, string> knownExePaths = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> knownExeNames = new(StringComparer.OrdinalIgnoreCase);
     static readonly string[] Titles = ["连接", "节点设置", "分流规则", "浏览器", "协议组件", "服务器部署"];
     static readonly string[] Icons = ["\uE774", "\uE839", "\uE8AB", "\uE774", "\uE74C", "\uE968"];
     public Shell(Storage storage, Components parts, bool preview = false)
@@ -241,7 +248,8 @@ public partial class Shell : Window
     }
     void ClearRuleRefs()
     {
-        ruleFocusSearch = ruleFocusAdd = ruleUndoAction = ruleRefreshRunning = ruleSyncLiveState = null;
+        ruleCancelIcons?.Invoke();
+        ruleFocusSearch = ruleFocusAdd = ruleUndoAction = ruleRefreshRunning = ruleSyncLiveState = ruleRefreshMetadata = ruleCancelIcons = null;
     }
     void OnShellPreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -529,7 +537,7 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.4.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.4.1 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());

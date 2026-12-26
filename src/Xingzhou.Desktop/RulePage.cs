@@ -9,17 +9,6 @@ public partial class Shell
     static readonly string[] RunningExitValues = ["", "proxy", "direct", "deny", "web"];
 
     sealed record RuleDraftState(string DefaultVia, bool AskBrowser, Rule[] Apps, Rule[] Sites);
-    sealed record RunningAppItem(string ExeName, int ProcessCount);
-
-    static readonly HashSet<string> IgnoredRunningProcs = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Idle.exe", "System.exe", "Registry.exe", "smss.exe", "csrss.exe", "wininit.exe",
-        "winlogon.exe", "services.exe", "lsass.exe", "fontdrvhost.exe", "dwm.exe",
-        "Memory Compression.exe", "Secure System.exe", "svchost.exe", "conhost.exe",
-        "RuntimeBroker.exe", "sihost.exe", "ctfmon.exe", "taskhostw.exe", "dllhost.exe",
-        "SearchIndexer.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe",
-        "TextInputHost.exe", "WmiPrvSE.exe", "spoolsv.exe", "Xingzhou.Connect.exe"
-    };
 
     static string RouteExplain(string via) => via switch
     {
@@ -30,52 +19,26 @@ public partial class Shell
         _ => "按进程名匹配"
     };
 
-    static List<RunningAppItem> ScanCurrentSessionRunningApps()
-    {
-        var counts = new Dictionary<string, (string Canonical, int Count)>(StringComparer.OrdinalIgnoreCase);
-        using var self = Process.GetCurrentProcess();
-        int currentSession = self.SessionId;
-        string selfExe = self.ProcessName + ".exe";
-        var procs = Process.GetProcesses();
-        foreach (var proc in procs)
-        {
-            using (proc)
-            {
-                try
-                {
-                    if (proc.SessionId != currentSession) continue;
-                    string rawName = proc.ProcessName;
-                    if (string.IsNullOrWhiteSpace(rawName)) continue;
-                    string exe = rawName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? rawName : rawName + ".exe";
-                    if (exe.Equals(selfExe, StringComparison.OrdinalIgnoreCase) || IgnoredRunningProcs.Contains(exe))
-                        continue;
-                    if (exe.Length is < 5 or > 164 || exe.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                        continue;
-                    if (counts.TryGetValue(exe, out var entry))
-                        counts[exe] = (entry.Canonical, entry.Count + 1);
-                    else
-                        counts[exe] = (exe, 1);
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
-            }
-        }
-        return counts.Values
-            .OrderBy(v => v.Canonical, StringComparer.OrdinalIgnoreCase)
-            .Select(v => new RunningAppItem(v.Canonical, v.Count))
-            .ToList();
-    }
+    static string FormatAppSubtitle(string exeName, string via, bool showFriendly) =>
+        showFriendly ? $"{exeName}  ·  {RouteExplain(via)}" : RouteExplain(via);
 
-    static List<RunningAppItem> PreviewRunningApps() =>
-    [
-        new("chrome.exe", 8),
-        new("Code.exe", 5),
-        new("DingTalk.exe", 3),
-        new("msedge.exe", 11),
-        new("QQ.exe", 4),
-        new("WeChat.exe", 2),
-        new("WeMeetApp.exe", 2),
-        new("WindowsTerminal.exe", 1)
-    ];
+    static void ApplyAppIconImage(Border badge, ImageSource img)
+    {
+        var image = new Image
+        {
+            Source = img,
+            Width = 26,
+            Height = 26,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        badge.Background = BrushOf("#F7FAFA");
+        badge.BorderBrush = BrushOf("#E3ECEE");
+        badge.BorderThickness = new Thickness(1);
+        badge.Child = image;
+    }
 
     void RulesPage()
     {
@@ -94,10 +57,13 @@ public partial class Shell
         var apps = initialNode.Apps.ToList();
         var sites = initialNode.Sites.ToList();
         var undoStack = new Stack<RuleDraftState>();
-        List<RunningAppItem> runningApps = preview ? PreviewRunningApps() : [];
-        bool runningLoaded = preview;
-        bool runningScanning = false;
+        List<DiscoveredApp> runningApps = preview ? AppCatalog.PreviewRunningApps() : (cachedRunningApps ?? []);
+        List<DiscoveredApp> installedApps = preview ? AppCatalog.PreviewInstalledApps() : (cachedInstalledApps ?? []);
+        bool runningLoaded = preview || cachedRunningApps != null;
+        bool installedLoaded = preview || cachedInstalledApps != null;
         int activeTab = Math.Clamp(ruleTab, 0, 2);
+        int renderGen = 0;
+        CancellationTokenSource? rowIconCts = null;
         bool suppressEvents = false;
 
         Node BuildDraft() => savedBaseline with
@@ -110,6 +76,11 @@ public partial class Shell
 
         bool IsDirty() => !BuildDraft().PolicyEquals(savedBaseline);
 
+        List<DiscoveredApp> CurrentTab2Apps() =>
+            includeInstalledApps
+                ? AppCatalog.MergeRunningAndInstalled(runningApps, installedApps)
+                : runningApps;
+
         void PushUndo()
         {
             undoStack.Push(new RuleDraftState(defaultVia, askBrowser, [.. apps], [.. sites]));
@@ -121,17 +92,23 @@ public partial class Shell
             }
         }
 
-        // ---- Top Header Tools: Preset / Personal Rules Import / Sync All Nodes ----
+        // ---- Top Header Tools: Preset / Import Rules / Export Rules / Sync All Nodes ----
         Button presetBtn = Btn("载入常用预设", () => { });
-        Button importPersonalBtn = Btn("导入个人版 rules.json", () => { });
+        Button importRulesBtn = Btn("导入规则", () => { });
+        Button exportRulesBtn = Btn("导出规则", () => { });
         Button syncAllBtn = Btn("同步到全部节点", () => { });
         presetBtn.ToolTip = "补充常见国内直连应用（微信、QQ、腾讯会议、钉钉等）与浏览器按网站预设，不覆盖已有规则";
-        importPersonalBtn.ToolTip = "只读导入个人版 rules.json，自动映射出口并跳过目录通配与停用项，绝不修改源文件";
+        importRulesBtn.ToolTip = "导入行舟分流规则包 (.json)，仅包含默认出口、应用与网站分流规则，不含任何服务器地址或密钥";
+        exportRulesBtn.ToolTip = "仅导出当前草稿的默认出口、应用与网站分流规则（xingzhou-rules/v1），绝不包含服务器地址或密钥";
         syncAllBtn.IsEnabled = nodes.Count > 1 && !busy;
         syncAllBtn.ToolTip = nodes.Count > 1
             ? $"将当前草稿的分流规则同步到全部 {nodes.Count} 个节点"
             : "保存 2 个及以上节点后，可将规则一键同步到全部节点";
-        AddActions(Tools, presetBtn, importPersonalBtn, syncAllBtn);
+        AutomationProperties.SetName(presetBtn, "载入常用预设");
+        AutomationProperties.SetName(importRulesBtn, "导入规则");
+        AutomationProperties.SetName(exportRulesBtn, "导出规则");
+        AutomationProperties.SetName(syncAllBtn, "同步到全部节点");
+        AddActions(Tools, presetBtn, importRulesBtn, exportRulesBtn, syncAllBtn);
 
         // ---- Policy Defaults Strip ----
         var fallback = Dropdown(["节点", "直连"], defaultVia == "direct" ? 1 : 0);
@@ -181,7 +158,7 @@ public partial class Shell
         policyCard.Margin = new Thickness(0, 0, 0, 12);
         Body.Children.Add(policyCard);
 
-        // ---- Segmented 3-Tab Bar (NO 4th Rule Preview tab!) ----
+        // ---- Segmented 3-Tab Bar (Strictly 3 Tabs — NO 4th Rule Preview tab!) ----
         Button MakeSegTab(string title, int index)
         {
             var b = new Button
@@ -209,11 +186,27 @@ public partial class Shell
             Child = Row(tabApps, tabSites, tabRunning)
         };
 
+        var includeInstalledCheck = new CheckBox
+        {
+            Content = "包含本机已安装应用",
+            IsChecked = includeInstalledApps,
+            FontSize = 12.5,
+            Foreground = BrushOf(Ink),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+            Cursor = Cursors.Hand,
+            ToolTip = "同时只读扫描本机注册表已安装的桌面应用，无需启动软件即可预览图标并设置分流规则"
+        };
+        AutomationProperties.SetName(includeInstalledCheck, "包含本机已安装应用");
+
         var refreshRunningBtn = SmallBtn("刷新 (F5)", () => { });
-        refreshRunningBtn.ToolTip = "重新扫描当前 Windows 会话中正在运行的应用程序 (F5)";
+        refreshRunningBtn.ToolTip = "重新扫描当前会话运行中应用（勾选已安装时一并刷新注册表应用） (F5)";
+        AutomationProperties.SetName(refreshRunningBtn, "刷新应用列表");
+
         var tabCountHint = Label("", 12.5, Muted);
-        tabCountHint.Margin = new Thickness(0, 0, 10, 0);
-        var tabHeaderRight = Row(tabCountHint, refreshRunningBtn);
+        tabCountHint.Margin = new Thickness(0, 0, 4, 0);
+        var tabHeaderRight = Row(tabCountHint, includeInstalledCheck, refreshRunningBtn);
         var tabHeader = Apart(segTray, tabHeaderRight);
 
         // ---- Search & Exit Filter Row ----
@@ -232,6 +225,12 @@ public partial class Shell
         Grid.SetColumn(filterBox, 2);
         searchGrid.Children.Add(searchWrap);
         searchGrid.Children.Add(filterBox);
+
+        // ---- Tab 2 Status Summary Strip ----
+        var runningCountText = Label("", 12.5, Muted);
+        var runningTipText = Label("切换右侧下拉框即可设为分流规则", 12, "#7C929B");
+        var runningInfoStrip = Apart(runningCountText, runningTipText);
+        runningInfoStrip.Margin = new Thickness(2, 10, 2, 0);
 
         // ---- Quick Add Strip (Apps & Sites tabs) ----
         var (addWrap, addInput, addPrompt) = PlaceholderInput("输入程序名，如 browser.exe (Ctrl+N)", 255, 34);
@@ -255,7 +254,17 @@ public partial class Shell
             string? p = Choose("选择应用程序", "应用程序 (*.exe)|*.exe");
             if (p != null)
             {
-                addInput.Text = Path.GetFileName(p);
+                string fileName = Path.GetFileName(p);
+                if (AppCatalog.TryDescribeLocalExe(p) is { } desc)
+                {
+                    fileName = desc.ExeName;
+                    if (desc.SafeFullPath != null)
+                    {
+                        knownExePaths[desc.ExeName] = desc.SafeFullPath;
+                        knownExeNames[desc.ExeName] = desc.DisplayName;
+                    }
+                }
+                addInput.Text = fileName;
                 addInput.Focus();
                 addInput.CaretIndex = addInput.Text.Length;
             }
@@ -294,7 +303,8 @@ public partial class Shell
         };
 
         var rowsHost = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var workspace = PanelCard(Stack(tabHeader, searchGrid, quickAddBar, rowsHost), 18, "#FFFFFF", 14);
+        var workspace = PanelCard(Stack(tabHeader, searchGrid, runningInfoStrip, quickAddBar, rowsHost), 18, "#FFFFFF", 14);
+        workspace.Unloaded += (_, _) => rowIconCts?.Cancel();
         Body.Children.Add(workspace);
 
         // ---- Footer Controls: Dirty Badge + Undo + Save / Hot-Apply ----
@@ -316,6 +326,29 @@ public partial class Shell
         var saveBtn = ActionButton("保存规则", () => Task.CompletedTask, primary: true);
         Buttons.Children.Add(dirtyBadge);
         AddActions(Buttons, undoBtn, saveBtn);
+
+        async Task LoadIconIntoBadgeAsync(Border badge, string fullPath, int myGen, CancellationToken ct)
+        {
+            try
+            {
+                var img = await AppCatalog.TryLoadIconAsync(fullPath, ct);
+                if (img == null || windowClosed || token != pageToken || page != 2 || myGen != renderGen)
+                    return;
+                ApplyAppIconImage(badge, img);
+            }
+            catch { }
+        }
+
+        void AttachAppIcon(Border badge, string? fullPath, int myGen, CancellationToken ct)
+        {
+            if (preview || string.IsNullOrWhiteSpace(fullPath)) return;
+            if (AppCatalog.TryGetCachedIcon(fullPath, out var cached))
+            {
+                if (cached != null) ApplyAppIconImage(badge, cached);
+                return;
+            }
+            _ = LoadIconIntoBadgeAsync(badge, fullPath, myGen, ct);
+        }
 
         void UpdateChrome()
         {
@@ -364,7 +397,7 @@ public partial class Shell
 
             tabApps.Content = $"应用分流  {apps.Count}";
             tabSites.Content = $"网站分流  {sites.Count}";
-            tabRunning.Content = runningLoaded ? $"运行中应用  {runningApps.Count}" : "运行中应用";
+            tabRunning.Content = runningLoaded ? $"运行中应用  {CurrentTab2Apps().Count}" : "运行中应用";
 
             void StyleSeg(Button b, bool on)
             {
@@ -378,14 +411,19 @@ public partial class Shell
             StyleSeg(tabRunning, activeTab == 2);
 
             quickAddBar.Visibility = activeTab == 2 ? Visibility.Collapsed : Visibility.Visible;
+            runningInfoStrip.Visibility = activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
+            tabCountHint.Visibility = activeTab == 2 ? Visibility.Collapsed : Visibility.Visible;
+            includeInstalledCheck.Visibility = activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
             refreshRunningBtn.Visibility = activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-            refreshRunningBtn.IsEnabled = !runningScanning;
-            refreshRunningBtn.Content = runningScanning ? "扫描中…" : "刷新 (F5)";
+
+            bool scanningNow = runningScanActive || (includeInstalledApps && installedScanActive);
+            refreshRunningBtn.IsEnabled = !scanningNow;
+            refreshRunningBtn.Content = scanningNow ? "扫描中…" : "刷新 (F5)";
 
             if (activeTab == 0)
             {
                 addPrompt.Text = "输入程序名，如 browser.exe (Ctrl+N)";
-                searchPrompt.Text = "搜索应用规则 (Ctrl+F)";
+                searchPrompt.Text = "搜索应用名称或程序名 (Ctrl+F)";
                 pickExeBtn.Visibility = Visibility.Visible;
                 addSuffix.Visibility = Visibility.Collapsed;
             }
@@ -398,7 +436,9 @@ public partial class Shell
             }
             else
             {
-                searchPrompt.Text = "搜索当前运行中的应用 (Ctrl+F)";
+                searchPrompt.Text = includeInstalledApps
+                    ? "搜索运行中或已安装应用名称 / 程序名 (Ctrl+F)"
+                    : "搜索当前运行中的应用名称 / 程序名 (Ctrl+F)";
             }
         }
 
@@ -432,9 +472,23 @@ public partial class Shell
             finally { suppressEvents = false; }
         }
 
+        void CancelRowIcons()
+        {
+            var prev = rowIconCts;
+            rowIconCts = null;
+            if (prev == null) return;
+            try { prev.Cancel(); } catch { }
+            try { prev.Dispose(); } catch { }
+        }
+
         void RenderRows(bool preserveScroll = false)
         {
             double savedOffset = preserveScroll ? Scroll.VerticalOffset : 0;
+            int myGen = ++renderGen;
+            CancelRowIcons();
+            rowIconCts = new CancellationTokenSource();
+            CancellationToken iconCt = rowIconCts.Token;
+
             rowsHost.Children.Clear();
             UpdateChrome();
 
@@ -443,10 +497,19 @@ public partial class Shell
 
             if (activeTab == 0)
             {
+                var metaIndex = AppCatalog.BuildMetadataIndex(runningApps, installedApps, knownExePaths, knownExeNames);
                 var matched = apps
                     .Where(r =>
-                        (query.Length == 0 || r.Match.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-                        (filter == "全部出口" || ExitLabel(r.Via) == filter))
+                    {
+                        if (filter != "全部出口" && ExitLabel(r.Via) != filter)
+                            return false;
+                        if (query.Length == 0)
+                            return true;
+                        if (r.Match.Contains(query, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        return metaIndex.TryGetValue(r.Match, out var m) &&
+                               m.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase);
+                    })
                     .ToList();
                 tabCountHint.Text = query.Length > 0 || filter != "全部出口"
                     ? $"显示 {matched.Count} / {apps.Count} 条"
@@ -465,6 +528,14 @@ public partial class Shell
                     for (int i = 0; i < matched.Count; i++)
                     {
                         var item = matched[i];
+                        bool hasMeta = metaIndex.TryGetValue(item.Match, out var meta);
+                        string bare = Path.GetFileNameWithoutExtension(item.Match);
+                        bool showFriendly = hasMeta &&
+                            !string.IsNullOrWhiteSpace(meta.DisplayName) &&
+                            !string.Equals(meta.DisplayName, bare, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(meta.DisplayName, item.Match, StringComparison.OrdinalIgnoreCase);
+                        string primaryTitle = showFriendly ? meta.DisplayName : item.Match;
+
                         var combo = Dropdown(RuleExitLabels, Math.Max(0, Array.IndexOf(RuleExitValues, item.Via)));
                         combo.Width = 104;
                         combo.Height = 31;
@@ -472,7 +543,7 @@ public partial class Shell
                         ApplyExitStyle(combo, item.Via);
                         AutomationProperties.SetName(combo, item.Match + " 的出口");
 
-                        var subtitle = Label(RouteExplain(item.Via), 12, Muted);
+                        var subtitle = Label(FormatAppSubtitle(item.Match, item.Via, showFriendly), 12, Muted);
                         combo.SelectionChanged += (_, _) =>
                         {
                             if (suppressEvents || combo.SelectedIndex < 0) return;
@@ -482,7 +553,7 @@ public partial class Shell
                             PushUndo();
                             apps[idx] = apps[idx] with { Via = nextVia };
                             ApplyExitStyle(combo, nextVia);
-                            subtitle.Text = RouteExplain(nextVia);
+                            subtitle.Text = FormatAppSubtitle(item.Match, nextVia, showFriendly);
                             UpdateChrome();
                             if (filter != "全部出口" && ExitLabel(nextVia) != filter)
                                 RenderRows(preserveScroll: true);
@@ -498,8 +569,10 @@ public partial class Shell
                             Say($"已移除 {item.Match}（保存后生效）。");
                         }, danger: true);
 
-                        var left = Row(RuleIconBadge(item.Match, isSite: false, i),
-                            Stack(Label(item.Match, 14, Ink, true), subtitle));
+                        var iconBadge = RuleIconBadge(primaryTitle, isSite: false, i);
+                        AttachAppIcon(iconBadge, hasMeta ? meta.FullPath : null, myGen, iconCt);
+
+                        var left = Row(iconBadge, Stack(Label(primaryTitle, 14, Ink, true), subtitle));
                         var right = Row(combo, Gap(8), remove);
                         var rowBorder = new Border
                         {
@@ -604,23 +677,29 @@ public partial class Shell
             }
             else
             {
-                // Tab 2: Running Apps live scanner with instant inline exit selector
-                if (runningScanning && !runningLoaded)
+                // Tab 2: Running Apps (+ optional Installed Apps) with native icons & instant exit selector
+                if (runningScanActive && !runningLoaded)
                 {
                     var loading = Label("正在扫描当前 Windows 会话运行中的应用程序…", 13, Muted);
                     loading.Margin = new Thickness(4, 18, 4, 10);
                     rowsHost.Children.Add(loading);
-                    tabCountHint.Text = "扫描中…";
+                    runningCountText.Text = "扫描中…";
                 }
                 else
                 {
+                    var visibleSource = CurrentTab2Apps();
                     var appMap = new Dictionary<string, Rule>(StringComparer.OrdinalIgnoreCase);
                     foreach (var r in apps) appMap[r.Match] = r;
 
-                    int configuredTotal = runningApps.Count(p => appMap.ContainsKey(p.ExeName));
-                    var matched = runningApps.Where(p =>
+                    int runningCount = visibleSource.Count(static a => a.Running);
+                    int installedOnlyCount = visibleSource.Count - runningCount;
+                    int configuredTotal = visibleSource.Count(p => appMap.ContainsKey(p.ExeName));
+
+                    var matched = visibleSource.Where(p =>
                     {
-                        if (query.Length > 0 && !p.ExeName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                        if (query.Length > 0 &&
+                            !p.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                            !p.ExeName.Contains(query, StringComparison.OrdinalIgnoreCase))
                             return false;
                         bool hasRule = appMap.TryGetValue(p.ExeName, out var rule);
                         return filter switch
@@ -632,13 +711,22 @@ public partial class Shell
                         };
                     }).ToList();
 
-                    tabCountHint.Text = $"运行中 {runningApps.Count}  ·  已设规则 {configuredTotal}";
+                    if (includeInstalledApps)
+                    {
+                        runningCountText.Text = installedScanActive && !installedLoaded
+                            ? $"运行中 {runningCount}  ·  正在扫描本机已安装应用…  ·  已设规则 {configuredTotal}"
+                            : $"运行中 {runningCount}  ·  已安装 {installedOnlyCount}  ·  已设规则 {configuredTotal}";
+                    }
+                    else
+                    {
+                        runningCountText.Text = $"运行中 {runningCount}  ·  已设规则 {configuredTotal}";
+                    }
 
                     if (matched.Count == 0)
                     {
-                        var empty = Label(runningApps.Count == 0
-                            ? "未扫描到当前会话的其他用户应用程序，可点击「刷新 (F5)」重试。"
-                            : "没有符合搜索或筛选条件的运行中应用。", 13, Muted);
+                        var empty = Label(visibleSource.Count == 0
+                            ? "未扫描到当前会话的用户应用程序，可勾选「包含本机已安装应用」或点击「刷新 (F5)」重试。"
+                            : "没有符合搜索或筛选条件的应用。", 13, Muted);
                         empty.Margin = new Thickness(4, 18, 4, 10);
                         rowsHost.Children.Add(empty);
                     }
@@ -660,6 +748,14 @@ public partial class Shell
                             void UpdateProcSubtitle(Rule? currentRule)
                             {
                                 statusText.Inlines.Clear();
+                                statusText.Inlines.Add(new Run(proc.ExeName)
+                                {
+                                    Foreground = BrushOf("#6A818B")
+                                });
+                                statusText.Inlines.Add(new Run("  ·  ")
+                                {
+                                    Foreground = BrushOf("#9AB0B8")
+                                });
                                 if (currentRule != null)
                                 {
                                     var (_, fg, _) = ExitPalette(currentRule.Via);
@@ -676,9 +772,16 @@ public partial class Shell
                                         Foreground = BrushOf(Muted)
                                     });
                                 }
-                                if (proc.ProcessCount > 1)
+                                if (proc.Running && proc.ProcessCount > 1)
                                 {
                                     statusText.Inlines.Add(new Run($"  ·  {proc.ProcessCount} 个进程")
+                                    {
+                                        Foreground = BrushOf("#7C929B")
+                                    });
+                                }
+                                else if (!proc.Running)
+                                {
+                                    statusText.Inlines.Add(new Run("  ·  已安装（未运行）")
                                     {
                                         Foreground = BrushOf("#7C929B")
                                     });
@@ -699,7 +802,7 @@ public partial class Shell
                                     ApplyExitStyle(combo, null);
                                     UpdateProcSubtitle(null);
                                     UpdateChrome();
-                                    Say($"已将 {proc.ExeName} 恢复为默认出口（保存后生效）。");
+                                    Say($"已将 {proc.DisplayName} ({proc.ExeName}) 恢复为默认出口（保存后生效）。");
                                 }
                                 else
                                 {
@@ -720,14 +823,30 @@ public partial class Shell
                                     ApplyExitStyle(combo, chosenVia);
                                     UpdateProcSubtitle(nextRule);
                                     UpdateChrome();
-                                    Say($"已将 {proc.ExeName} 设为「{ExitLabel(chosenVia)}」（保存后生效）。");
+                                    Say($"已将 {proc.DisplayName} ({proc.ExeName}) 设为「{ExitLabel(chosenVia)}」（保存后生效）。");
                                 }
                                 if (filter != "全部出口")
                                     RenderRows(preserveScroll: true);
                             };
 
-                            var left = Row(RuleIconBadge(proc.ExeName, isSite: false, i),
-                                Stack(Label(proc.ExeName, 14, Ink, true), statusText));
+                            var iconBadge = RuleIconBadge(proc.DisplayName, isSite: false, i);
+                            AttachAppIcon(iconBadge, proc.FullPath, myGen, iconCt);
+
+                            UIElement titleLine;
+                            if (includeInstalledApps)
+                            {
+                                var statePill = proc.Running
+                                    ? MiniBadge("运行中", Green, "#E2F4EE")
+                                    : MiniBadge("已安装", Muted, "#EFF4F6");
+                                statePill.Margin = new Thickness(8, 0, 0, 0);
+                                titleLine = Row(Label(proc.DisplayName, 14, Ink, true), statePill);
+                            }
+                            else
+                            {
+                                titleLine = Label(proc.DisplayName, 14, Ink, true);
+                            }
+
+                            var left = Row(iconBadge, Stack(titleLine, statusText));
                             var rowBorder = new Border
                             {
                                 BorderBrush = BrushOf("#E8EFF1"),
@@ -745,36 +864,132 @@ public partial class Shell
                 Scroll.ScrollToVerticalOffset(savedOffset);
         }
 
+        async Task EnsureAppMetadataLoadedAsync()
+        {
+            if (preview) return;
+            if (cachedRunningApps == null && !runningScanActive)
+            {
+                runningScanActive = true;
+                ruleSyncLiveState?.Invoke();
+                try
+                {
+                    cachedRunningApps = await Task.Run(AppCatalog.ScanRunning);
+                }
+                catch
+                {
+                    // Silent metadata warmup: keep monogram fallbacks without disrupting user workflow.
+                }
+                finally
+                {
+                    runningScanActive = false;
+                    ruleRefreshMetadata?.Invoke();
+                }
+            }
+            if (cachedInstalledApps == null && !installedScanActive)
+            {
+                installedScanActive = true;
+                ruleSyncLiveState?.Invoke();
+                try
+                {
+                    cachedInstalledApps = await Task.Run(AppCatalog.ScanInstalled);
+                }
+                catch
+                {
+                    // Silent metadata warmup: keep monogram fallbacks without disrupting user workflow.
+                }
+                finally
+                {
+                    installedScanActive = false;
+                    ruleRefreshMetadata?.Invoke();
+                }
+            }
+        }
+
+        async Task EnsureInstalledAppsLoadedAsync()
+        {
+            if (preview)
+            {
+                installedApps = AppCatalog.PreviewInstalledApps();
+                installedLoaded = true;
+                RenderRows(preserveScroll: true);
+                return;
+            }
+            if (cachedInstalledApps != null)
+            {
+                installedApps = cachedInstalledApps;
+                installedLoaded = true;
+                RenderRows(preserveScroll: true);
+                return;
+            }
+            if (installedScanActive)
+            {
+                RenderRows(preserveScroll: true);
+                return;
+            }
+            installedScanActive = true;
+            RenderRows(preserveScroll: true);
+            try
+            {
+                cachedInstalledApps = await Task.Run(AppCatalog.ScanInstalled);
+            }
+            catch
+            {
+                if (!windowClosed && token == pageToken && page == 2)
+                    Say("读取本机已安装应用列表时发生异常，可稍后重试。", true);
+            }
+            finally
+            {
+                installedScanActive = false;
+                ruleRefreshMetadata?.Invoke();
+            }
+        }
+
         async Task RefreshRunningAppsAsync(bool notify = false)
         {
             if (preview)
             {
-                runningApps = PreviewRunningApps();
+                runningApps = AppCatalog.PreviewRunningApps();
+                installedApps = AppCatalog.PreviewInstalledApps();
                 runningLoaded = true;
+                installedLoaded = true;
                 RenderRows();
                 return;
             }
-            if (runningScanning) return;
-            runningScanning = true;
-            UpdateChrome();
+            if (runningScanActive || (includeInstalledApps && installedScanActive)) return;
+            bool refreshInstalled = includeInstalledApps;
+            runningScanActive = true;
+            if (refreshInstalled) installedScanActive = true;
+            ruleSyncLiveState?.Invoke();
             try
             {
-                var scanned = await Task.Run(ScanCurrentSessionRunningApps);
-                if (windowClosed || token != pageToken || page != 2) return;
-                runningApps = scanned;
-                runningLoaded = true;
-                runningScanning = false;
-                RenderRows(preserveScroll: true);
-                if (notify) Say($"已刷新运行中应用，发现 {runningApps.Count} 个用户进程。");
+                AppCatalog.ClearIconCache();
+                cachedRunningApps = await Task.Run(AppCatalog.ScanRunning);
+                runningScanActive = false;
+                ruleRefreshMetadata?.Invoke();
+
+                if (refreshInstalled)
+                {
+                    cachedInstalledApps = await Task.Run(AppCatalog.ScanInstalled);
+                    installedScanActive = false;
+                    ruleRefreshMetadata?.Invoke();
+                }
+
+                if (notify && !windowClosed && token == pageToken && page == 2)
+                {
+                    int runCount = cachedRunningApps?.Count ?? 0;
+                    int instCount = cachedInstalledApps?.Count ?? 0;
+                    Say(refreshInstalled
+                        ? $"已刷新应用列表：运行中 {runCount} 个，已安装 {instCount} 个。"
+                        : $"已刷新运行中应用，发现 {runCount} 个用户进程。");
+                }
             }
             catch
             {
-                runningScanning = false;
+                runningScanActive = false;
+                installedScanActive = false;
+                ruleRefreshMetadata?.Invoke();
                 if (!windowClosed && token == pageToken && page == 2)
-                {
-                    UpdateChrome();
                     Say("扫描运行中应用时部分进程无权读取，可稍后重试或手动添加。", true);
-                }
             }
         }
 
@@ -788,7 +1003,9 @@ public partial class Shell
             SyncFilterAndAddChoices();
             RenderRows();
             if (activeTab == 2 && !runningLoaded && !preview)
-                _ = RefreshRunningAppsAsync(notify: false);
+                _ = EnsureAppMetadataLoadedAsync();
+            else if (activeTab == 2 && includeInstalledApps && !installedLoaded && !preview)
+                _ = EnsureInstalledAppsLoadedAsync();
         }
 
         void SubmitQuickAdd() => Try(() =>
@@ -845,6 +1062,14 @@ public partial class Shell
         tabSites.Click += (_, _) => SwitchTab(1);
         tabRunning.Click += (_, _) => SwitchTab(2);
         refreshRunningBtn.Click += (_, _) => _ = RefreshRunningAppsAsync(notify: true);
+        includeInstalledCheck.Click += (_, _) =>
+        {
+            includeInstalledApps = includeInstalledCheck.IsChecked == true;
+            if (includeInstalledApps && !installedLoaded)
+                _ = EnsureInstalledAppsLoadedAsync();
+            else
+                RenderRows();
+        };
 
         fallback.SelectionChanged += (_, _) =>
         {
@@ -895,25 +1120,26 @@ public partial class Shell
             Say($"已补充 {addedApps} 个应用、{addedSites} 个网站预设（点击保存生效）。");
         });
 
-        importPersonalBtn.Click += (_, _) => Try(() =>
+        importRulesBtn.Click += (_, _) => Try(() =>
         {
-            string? path = Choose("导入个人版分流规则 (rules.json)", "个人版规则 (rules.json)|*.json|所有 JSON (*.json)|*.json");
+            string? path = Choose("导入行舟分流规则", "行舟分流规则 (*.json)|*.json");
             if (path == null) return;
-            var res = Import.PersonalRulesFile(path);
+            var bundle = Import.ReadRulesFile(path);
             bool replace = true;
             if (apps.Count > 0 || sites.Count > 0)
             {
                 var choice = MessageBox.Show(this,
-                    $"检测到个人版规则：{res.ImportedApps} 个应用、{res.ImportedSites} 个网站。\n当前节点已有 {apps.Count} 个应用、{sites.Count} 个网站。\n\n" +
+                    $"检测到行舟分流规则：{bundle.Apps.Length} 个应用、{bundle.Sites.Length} 个网站（默认出口：{ExitLabel(bundle.Default)}）。\n" +
+                    $"当前节点已有 {apps.Count} 个应用、{sites.Count} 个网站。\n\n" +
                     "选择「是」：合并导入（保留当前规则，补充新规则）\n" +
-                    "选择「否」：完整替换（按 rules.json 覆盖默认出口、应用、网站与询问设置）\n" +
+                    "选择「否」：完整替换（按导入文件覆盖默认出口、应用、网站与询问设置）\n" +
                     "选择「取消」：放弃导入",
-                    "导入个人版 rules.json · 行舟 Connect",
+                    "导入分流规则 · 行舟 Connect",
                     MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Yes);
                 if (choice == MessageBoxResult.Cancel) return;
                 replace = choice == MessageBoxResult.No;
             }
-            var updated = Import.ApplyPersonalRules(BuildDraft(), res, replace);
+            var updated = Import.ApplyRulesBundle(BuildDraft(), bundle, replace);
             PushUndo();
             defaultVia = updated.Default;
             askBrowser = updated.AskBrowser;
@@ -925,9 +1151,20 @@ public partial class Shell
             ask.IsChecked = askBrowser;
             suppressEvents = false;
             RenderRows();
-            int skippedTotal = res.SkippedWildcardPaths + res.SkippedDisabled;
-            string skipNote = skippedTotal > 0 ? $"（跳过 {skippedTotal} 条目录通配/停用项）" : "";
-            Say($"已导入 {res.ImportedApps} 个应用、{res.ImportedSites} 个网站{skipNote}，原文件未改动，点击保存生效。");
+            Say(replace
+                ? $"已替换导入 {bundle.Apps.Length} 个应用、{bundle.Sites.Length} 个网站规则（点击保存生效）。"
+                : $"已合并导入分流规则，当前共 {apps.Count} 个应用、{sites.Count} 个网站（点击保存生效）。");
+        });
+
+        exportRulesBtn.Click += (_, _) => Try(() =>
+        {
+            var draft = BuildDraft();
+            Validation.Rules(draft);
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            string? dest = SaveFile("导出行舟分流规则", "行舟分流规则 (*.json)|*.json", $"xingzhou-rules-{stamp}.json");
+            if (dest == null) return;
+            Import.ExportRulesFile(dest, draft);
+            Say($"已导出分流规则（仅含默认出口、应用与网站分流，不含任何服务器地址或密钥）：{dest}");
         });
 
         syncAllBtn.Click += async (_, _) => await During(async () =>
@@ -1047,12 +1284,28 @@ public partial class Shell
             if (activeTab == 2) _ = RefreshRunningAppsAsync(notify: true);
         };
         ruleSyncLiveState = UpdateChrome;
+        ruleCancelIcons = CancelRowIcons;
+        ruleRefreshMetadata = () =>
+        {
+            if (windowClosed || token != pageToken || page != 2) return;
+            if (cachedRunningApps != null)
+            {
+                runningApps = cachedRunningApps;
+                runningLoaded = true;
+            }
+            if (cachedInstalledApps != null)
+            {
+                installedApps = cachedInstalledApps;
+                installedLoaded = true;
+            }
+            RenderRows(preserveScroll: true);
+        };
 
-        // Initial render
+        // Initial render + one-time silent background metadata warmup
         SyncFilterAndAddChoices();
         RenderRows();
-        if (activeTab == 2 && !runningLoaded && !preview)
-            _ = RefreshRunningAppsAsync(notify: false);
+        if (!preview && (!runningLoaded || !installedLoaded))
+            _ = EnsureAppMetadataLoadedAsync();
 
         bool connectedInit = (session != null && sessionConnected) || (preview && previewConnected);
         Say(connectedInit

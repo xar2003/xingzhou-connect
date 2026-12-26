@@ -172,7 +172,9 @@ Console.WriteLine($"PASS 0.2.0 import, storage, failover, tray gate, zero-secret
 await CoreV030Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.3.0 AnyTLS, telemetry, diagnostics, Codex R1-R16 ({assertions})");
 await CoreV040Tests.Verify(Check, Refuse);
-Console.WriteLine($"PASS 0.4.0 RulePresets, PersonalRules import, RoutePreview, LanSegments, Hot Policy Reload ({assertions})");
+Console.WriteLine($"PASS 0.4.0 RulePresets, RoutePreview, LanSegments, Hot Policy Reload ({assertions})");
+await CoreV041Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.4.1 RulesBundle export/import (xingzhou-rules/v1), Win32 handle leak regression ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

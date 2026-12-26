@@ -28,7 +28,13 @@ internal sealed partial class BrowserBridge : IDisposable
     const string ID = "ggpilkdahimjjepbdemlodmmpbpminin";
     const string Origin = "chrome-extension://" + ID + "/";
     const string Host = "io.xingzhou.connect";
-    internal static string Pipe => "Xingzhou.Browser." + WindowsIdentity.GetCurrent().User!.Value;
+    static readonly string PipeName = ResolvePipeName();
+    static string ResolvePipeName()
+    {
+        using var id = WindowsIdentity.GetCurrent();
+        return "Xingzhou.Browser." + id.User!.Value;
+    }
+    internal static string Pipe => PipeName;
     static string Manifest => Path.Combine(Storage.DefaultRoot, "browser-host.json");
     static readonly string[] Keys = [@"Software\Google\Chrome\NativeMessagingHosts\" + Host, @"Software\Microsoft\Edge\NativeMessagingHosts\" + Host, @"Software\Chromium\NativeMessagingHosts\" + Host];
     static bool LocalName(string name) => new[] { "local", "localhost", "home.arpa", "lan" }.Any(x => name == x || name.EndsWith("." + x, StringComparison.Ordinal));

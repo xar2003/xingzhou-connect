@@ -1023,14 +1023,15 @@ public sealed class Engine(Components components)
                         await HandleDecisionOutcomeAsync(decision, gen, localCts);
                         if (decision.Action == "RECHECK" && !localCts.IsCancellationRequested && Volatile.Read(ref currentGen) == gen)
                         {
+                            var recheckCt = localCts.Token;
                             _ = Task.Run(async () =>
                             {
                                 try
                                 {
-                                    await Task.Delay(3000, localCts.Token);
-                                    await WriteChildLineAsync("PROBE", gen, siteWriteTimeout, localCts.Token);
+                                    await Task.Delay(3000, recheckCt);
+                                    await WriteChildLineAsync("PROBE", gen, siteWriteTimeout, recheckCt);
                                 }
-                                catch (OperationCanceledException) { }
+                                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
                             });
                         }
                         if (Volatile.Read(ref currentGen) != gen || localCts.IsCancellationRequested) return;
@@ -1356,9 +1357,10 @@ public sealed class Session : IAsyncDisposable
     // the user SID of the exact desktop process, even across elevation.
     public static bool MatchesDesktop(NamedPipeClientStream pipe, Process parent)
     {
+        using var self = Process.GetCurrentProcess();
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) || pid != parent.Id || parent.HasExited ||
             !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
-            parent.SessionId != Process.GetCurrentProcess().SessionId) return false;
+            parent.SessionId != self.SessionId) return false;
         using var me = WindowsIdentity.GetCurrent();
         if (me.User is not { } sid || !sid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
         if (!OpenProcessToken(parent.SafeHandle, 0x0008 /* TOKEN_QUERY */, out var token)) return false;
@@ -1524,7 +1526,13 @@ public sealed class Session : IAsyncDisposable
         }
     }
 
-    public static bool Admin => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+    static readonly bool IsCurrentProcessAdmin = ResolveAdmin();
+    static bool ResolveAdmin()
+    {
+        using var id = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+    public static bool Admin => IsCurrentProcessAdmin;
 
     public Task Connect(Guid nodeId, Node shown, IProgress<string> updates) =>
         ConnectCoreAsync(nodeId, shown, null, null, snap => updates.Report(LegacyStatusLine(snap)), null, default);

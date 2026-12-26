@@ -14,7 +14,13 @@ public sealed class Storage
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XingzhouConnect");
     public Storage(string? root = null) => Root = Path.GetFullPath(root ?? DefaultRoot);
 
-    static SecurityIdentifier Current => WindowsIdentity.GetCurrent().User ?? throw new InputError("请以当前 Windows 用户启动。");
+    static readonly SecurityIdentifier CurrentUserSid = ResolveCurrentUserSid();
+    static SecurityIdentifier ResolveCurrentUserSid()
+    {
+        using var id = WindowsIdentity.GetCurrent();
+        return id.User ?? throw new InputError("请以当前 Windows 用户启动。");
+    }
+    static SecurityIdentifier Current => CurrentUserSid;
     static bool Owner(string sid) => sid == Current.Value || sid is "S-1-5-18" or "S-1-5-32-544";
     public static void NoLink(string path)
     {
@@ -52,7 +58,15 @@ public sealed class Storage
         for (var d = Path.GetDirectoryName(full); d != null; d = Path.GetDirectoryName(d)) NoLink(d);
         NoLink(full);
         var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is > 0 && stream.Length <= limit) return stream;
+        try
+        {
+            if (stream.Length is > 0 && stream.Length <= limit) return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
         stream.Dispose();
         throw new InputError("文件为空或超过大小限制。");
     }

@@ -48,7 +48,6 @@ static class CoreV040Tests
         {
             VerifyVersionContract(check);
             VerifyRulePresets(check);
-            VerifyPersonalRulesImport(tempDir, check, refuse);
             VerifyRoutePreview(check, refuse);
             VerifyLanSegments(check);
             await VerifyHotPolicyReload(tempDir, check);
@@ -66,8 +65,8 @@ static class CoreV040Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.4.0", "v040 XingzhouContract.ClientVersion == 0.4.0");
-        check(DiagnosticReport.ClientVersion == "0.4.0", "v040 DiagnosticReport.ClientVersion == 0.4.0");
+        check(XingzhouContract.ClientVersion == "0.4.1", "v040 XingzhouContract.ClientVersion == 0.4.1");
+        check(DiagnosticReport.ClientVersion == "0.4.1", "v040 DiagnosticReport.ClientVersion == 0.4.1");
         check(XingzhouContract.DefaultMinServerRev == "1.8.0-M1", "v040 DefaultMinServerRev stays 1.8.0-M1");
         check(XingzhouContract.EvaluateServerCompat("1.8.0-M1") == ServerCompatState.Matched, "v040 server 1.8.0-M1 stays Matched");
     }
@@ -135,131 +134,6 @@ static class CoreV040Tests
         Validation.Check(capped);
         check(capped.Apps.Length == 256 && cApps == 2 && capped.Sites.Length == 512 && cSites == 2,
               "v040 ApplyStarter respects 256/512 rule caps");
-    }
-
-    static void VerifyPersonalRulesImport(string tempDir, Action<bool, string> check, Action<Action, string> refuse)
-    {
-        string sampleJson = """
-        {
-          "Version": 1,
-          "Default": "Tokyo",
-          "AskEdge": false,
-          "Apps": [
-            {
-              "Label": "Domestic Chat",
-              "Match": ["WeChat.exe", "WECHAT.EXE", "C:\\Program Files\\Vendor\\**", "D:\\Work\\Tools\\*.exe", "/opt/bin/chat"],
-              "Via": "Direct",
-              "Enabled": true
-            },
-            {
-              "Label": "Browser",
-              "Match": ["msedge.exe", "chrome.exe"],
-              "Via": "web",
-              "Enabled": true
-            },
-            {
-              "Label": "Work Proxy",
-              "Match": ["devcli.exe"],
-              "Via": "tokyo",
-              "Enabled": true
-            },
-            {
-              "Label": "Blocked Telemetry",
-              "Match": ["telemetry.exe"],
-              "Via": "DENY",
-              "Enabled": true
-            },
-            {
-              "Label": "Disabled Entry",
-              "Match": ["ignored.exe"],
-              "Via": "Direct",
-              "Enabled": false
-            }
-          ],
-          "Sites": [
-            { "Host": "OpenAI.COM.", "Via": "Tokyo", "Subdomains": true, "Enabled": true },
-            { "Host": "openai.com", "Via": "Direct", "Subdomains": false, "Enabled": true },
-            { "Host": "docs.example.org", "Via": "direct", "Subdomains": false, "Enabled": true },
-            { "Host": "ads.example.net", "Via": "Deny", "Subdomains": true, "Enabled": true },
-            { "Host": "disabled.example.org", "Via": "Tokyo", "Subdomains": true, "Enabled": false }
-          ]
-        }
-        """;
-
-        var imported = Import.PersonalRulesJson(sampleJson);
-        check(imported.Default == "proxy" && !imported.AskBrowser, "v040 PersonalRulesJson maps Default Tokyo->proxy and AskEdge");
-        check(imported.ImportedApps == 5 && imported.Apps.Length == 5, "v040 PersonalRulesJson deduplicates valid .exe apps");
-        check(imported.ImportedSites == 3 && imported.Sites.Length == 3, "v040 PersonalRulesJson deduplicates normalized sites");
-        check(imported.SkippedWildcardPaths == 3, "v040 PersonalRulesJson skips wildcard/folder paths cleanly without throwing");
-        check(imported.SkippedDisabled == 2, "v040 PersonalRulesJson counts disabled apps and sites");
-        check(imported.Apps.Single(a => a.Match == "WeChat.exe").Via == "direct" &&
-              imported.Apps.Single(a => a.Match == "msedge.exe").Via == "web" &&
-              imported.Apps.Single(a => a.Match == "devcli.exe").Via == "proxy" &&
-              imported.Apps.Single(a => a.Match == "telemetry.exe").Via == "deny",
-              "v040 PersonalRulesJson maps Direct/Web/Tokyo/Deny case-insensitively");
-        check(imported.Sites.Single(s => s.Match == "openai.com") is { Via: "proxy", Suffix: true } &&
-              imported.Sites.Single(s => s.Match == "docs.example.org") is { Via: "direct", Suffix: false } &&
-              imported.Sites.Single(s => s.Match == "ads.example.net") is { Via: "deny", Suffix: true },
-              "v040 PersonalRulesJson preserves Subdomains->Suffix and via mapping");
-
-        // File round-trip.
-        string rulesPath = Path.Combine(tempDir, "personal-rules.json");
-        File.WriteAllText(rulesPath, sampleJson, new UTF8Encoding(false));
-        var fromFile = Import.PersonalRulesFile(rulesPath);
-        check(fromFile.ImportedApps == 5 && fromFile.ImportedSites == 3 && fromFile.Default == "proxy",
-              "v040 PersonalRulesFile reads and parses local file");
-
-        // ApplyPersonalRules replace=true vs replace=false.
-        var baseNode = MakeWg() with
-        {
-            Default = "direct",
-            Apps = [new("existing.exe", "deny")],
-            Sites = [new("keep.example.org", "direct", true)],
-            AskBrowser = true
-        };
-        var replaced = Import.ApplyPersonalRules(baseNode, imported, replace: true);
-        Validation.Check(replaced);
-        check(replaced.Default == "proxy" && !replaced.AskBrowser && replaced.Apps.Length == 5 &&
-              replaced.Sites.Length == 3 && !replaced.Apps.Any(a => a.Match == "existing.exe"),
-              "v040 ApplyPersonalRules(replace:true) replaces policy cleanly");
-
-        var merged = Import.ApplyPersonalRules(baseNode, imported, replace: false);
-        Validation.Check(merged);
-        check(merged.Default == "direct" && merged.AskBrowser && merged.Apps.Length == 6 &&
-              merged.Sites.Length == 4 && merged.Apps.Any(a => a.Match == "existing.exe") &&
-              merged.Sites.Any(s => s.Match == "keep.example.org"),
-              "v040 ApplyPersonalRules(replace:false) merges without losing existing rules");
-
-        // Error cases MUST reject and NEVER leak domain names or file paths!
-        void RefuseNoLeak(Action action, string title, params string[] secrets)
-        {
-            try
-            {
-                action();
-                throw new Exception("Not rejected: " + title);
-            }
-            catch (InputError ex)
-            {
-                foreach (string s in secrets)
-                    check(!ex.Message.Contains(s, StringComparison.OrdinalIgnoreCase), title + " (no leak)");
-                check(true, title);
-            }
-        }
-
-        RefuseNoLeak(() => Import.PersonalRulesJson(sampleJson.Replace("\"Version\": 1", "\"Version\": 2")),
-            "v040 PersonalRulesJson rejects Version != 1", "openai.com");
-        RefuseNoLeak(() => Import.PersonalRulesJson("{not valid json secret.example.org"),
-            "v040 PersonalRulesJson rejects malformed JSON", "secret.example.org");
-        RefuseNoLeak(() => Import.PersonalRulesJson(sampleJson + new string(' ', Import.MaxPersonalRulesBytes + 16)),
-            "v040 PersonalRulesJson rejects > 256 KiB", "openai.com");
-        RefuseNoLeak(() => Import.PersonalRulesJson("""{"Version":1,"Default":"Web","Apps":[],"Sites":[]}"""),
-            "v040 PersonalRulesJson rejects invalid Default", "Web");
-        RefuseNoLeak(() => Import.PersonalRulesJson("""{"Version":1,"Default":"Direct","Apps":[],"Sites":[{"Host":"bad_secret_host.invalid!","Via":"Tokyo","Subdomains":true,"Enabled":true}]}"""),
-            "v040 PersonalRulesJson rejects bad domain without leaking it", "bad_secret_host");
-        RefuseNoLeak(() => Import.PersonalRulesJson("""{"Version":1,"Default":"Direct","Apps":[],"Sites":[{"Host":"ok.example.org","Via":"Web","Subdomains":true,"Enabled":true}]}"""),
-            "v040 PersonalRulesJson rejects Web via on Site rule", "ok.example.org");
-        RefuseNoLeak(() => Import.PersonalRulesFile(Path.Combine(tempDir, "missing-secret-folder-rules.json")),
-            "v040 PersonalRulesFile missing file does not leak path", "missing-secret-folder-rules.json", tempDir);
     }
 
     static void VerifyRoutePreview(Action<bool, string> check, Action<Action, string> refuse)
