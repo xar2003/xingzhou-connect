@@ -163,15 +163,49 @@ public partial class Shell
 
         Go(3); Draw("browser");
         Go(4); Draw("components");
+
+#if XZ_LAB
+        Go(5); Draw("server-tls");
+#else
+        var tlsTarget = new DeployTarget("192.0.2.45", 22, "root", "", "", "tls", 443, DeployTarget.DefaultTlsSni, "");
+        var tlsPlanned = new ServerState
+        {
+            State = "planned",
+            Version = "0.5.0",
+            Host = tlsTarget.Host,
+            Mode = tlsTarget.Mode,
+            Port = tlsTarget.Port,
+            SNI = DeployTarget.DefaultTlsSni,
+            WanDev = "enp1s0",
+            BbrEnabled = true
+        };
+        previewDeployment = new DeploymentPlan(tlsTarget, "example-gateway", "arm64", new string('a', 64), tlsPlanned);
         Go(5); Draw("server-tls");
 
-#if !XZ_LAB
+        previewDeployment = previewDeployment with
+        {
+            Remote = tlsPlanned with
+            {
+                State = "ready",
+                ID = current.ToString("N"),
+                PID = 2431,
+                Active = true,
+                Enabled = true,
+                SHA256 = new string('a', 64),
+                CertSHA256 = new string('C', 64),
+                Previous = "0.4.1",
+                PreviousHash = new string('b', 64)
+            }
+        };
+        Go(5); Draw("server-tls-active");
+        previewDeployment = null;
+
         // Switch back to a WG node so server WG/AWG deploy renders match existing preview coverage.
         current = backupId;
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.4.1", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.5.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -184,7 +218,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.1.0-preview.3",
+                Previous = "0.4.1",
                 PreviousHash = new string('b', 64)
             }
         };

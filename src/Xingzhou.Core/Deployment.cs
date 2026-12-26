@@ -20,13 +20,47 @@ public sealed record ServerState
     public bool Enabled { get; init; }
     public bool CanClaim { get; init; }
     public bool Recoverable { get; init; }
+    public string SNI { get; init; } = "";
+    public string CertSHA256 { get; init; } = "";
+    public string WanDev { get; init; } = "";
+    public bool BbrEnabled { get; init; }
     public override string ToString() => State;
     [JsonIgnore] public bool Running => State == "ready" && Active && Enabled && PID > 1;
     public void Validate(DeployTarget target, string source)
     {
-        static bool Hex(string? s, int n) => s != null && s.Length == n && s.All(ch => char.IsAsciiHexDigitLower(ch));
+        static bool HexLower(string? s, int n) => s != null && s.Length == n && s.All(ch => char.IsAsciiHexDigitLower(ch));
+        static bool HexUpper(string? s, int n) => s != null && s.Length == n && s.All(ch => ch is (>= '0' and <= '9') or (>= 'A' and <= 'F'));
         static bool Release(string? s) => s != null && Regex.IsMatch(s, @"\A[0-9][A-Za-z0-9.-]{0,47}\z");
         if (this == new ServerState { State = "absent" }) return;
+        if (target.Mode == "tls")
+        {
+            if (Host != target.Host || Source != "")
+                throw new InputError("服务器已有其他节点或来源限制不同。请核对原地址和网卡。");
+            if (Mode != "tls")
+                throw new InputError("服务器回复的协议或端口无效。");
+            if (Port != target.Port)
+            {
+                if (Port is >= 1 and <= 65535 && Port != 22 && DeployTarget.IsValidTlsSni(SNI))
+                    throw new InputError($"已有 AnyTLS 服务监听 TCP 端口 {Port}（SNI: {SNI}）。请将 TCP 端口改为 {Port} 后重新检查。");
+                throw new InputError("服务器回复的协议或端口无效。");
+            }
+            if (!DeployTarget.IsValidTlsSni(SNI) || !DeployTarget.IsValidWanDev(WanDev))
+                throw new InputError("服务器记录不完整，未继续操作。");
+            if (State == "planned")
+            {
+                if (Release(Version) && SNI == target.EffectiveSni &&
+                    this == new ServerState { State = "planned", Mode = "tls", Host = Host, Port = Port, SNI = SNI, WanDev = WanDev, Version = Version, BbrEnabled = BbrEnabled })
+                    return;
+                throw new InputError("服务器记录不完整，未继续操作。");
+            }
+            if (State is not ("ready" or "stopped" or "recovery") ||
+               (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
+               !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
+               !HexUpper(CertSHA256, 64) ||
+               (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
+                throw new InputError("服务器记录不完整，未继续操作。");
+            return;
+        }
         if (Host != target.Host || Source != source)
             throw new InputError("服务器已有其他节点或来源限制不同。请核对原地址和网卡。");
         if (Mode != target.Mode || Port != target.Port)
@@ -39,8 +73,9 @@ public sealed record ServerState
             this == new ServerState { State = "planned", Version = Version, Mode = Mode, Host = Host, Source = Source, Port = Port }) return;
         if (State is not ("ready" or "stopped" or "recovery") ||
            (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
-           !Hex(ID, 32) || !Hex(Stamp, 32) || !Hex(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
-           (Previous != "" || PreviousHash != "") && (!Release(Previous) || !Hex(PreviousHash, 64) || PreviousHash == SHA256))
+           !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
+           SNI != "" || CertSHA256 != "" || WanDev != "" || BbrEnabled ||
+           (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
             throw new InputError("服务器记录不完整，未继续操作。");
     }
 }
@@ -52,8 +87,31 @@ public sealed record DeploymentPlan(DeployTarget Target, string Name, string Arc
     public override string ToString() => Name + " · " + Architecture + " · " + Remote.State;
 }
 
-public sealed class Deployment(Storage storage, Components parts, Func<string, Stream> imageSource)
+public sealed class Deployment
 {
+    readonly Storage storage;
+    readonly Components parts;
+    readonly Func<string, Stream> imageSource;
+    readonly Func<DeployTarget, IRemoteServerLink> linkFactory;
+    readonly Func<Node, CancellationToken, Task>? nodeChecker;
+
+    public Deployment(Storage storage, Components parts, Func<string, Stream> imageSource)
+        : this(storage, parts, imageSource, t => new ServerLink(t), null) { }
+
+    internal Deployment(
+        Storage storage,
+        Components parts,
+        Func<string, Stream> imageSource,
+        Func<DeployTarget, IRemoteServerLink> linkFactory,
+        Func<Node, CancellationToken, Task>? nodeChecker = null)
+    {
+        this.storage = storage;
+        this.parts = parts;
+        this.imageSource = imageSource;
+        this.linkFactory = linkFactory;
+        this.nodeChecker = nodeChecker;
+    }
+
     // R11: Built-in server gateway only forwards public destinations; warn when private DNS is configured.
     public static string? CheckDnsCompatibility(Node node) => Validation.PrivateDnsGatewayWarning(node);
 
@@ -71,13 +129,36 @@ public sealed class Deployment(Storage storage, Components parts, Func<string, S
             return image;
         }
     }
-    static string[] InstallArgs(string operation, ServerLink link)
+    static bool IsTls(DeployTarget target) => target.Mode == "tls";
+    static string[] StatusArgs(DeployTarget target) => IsTls(target) ? ["status-tls"] : ["status"];
+    static string[] InstallArgs(string operation, IRemoteServerLink link)
     {
         var target = link.Target;
         string[] a = [operation, "--mode", target.Mode, "--host", target.Host, "--port", target.Port.ToString(CultureInfo.InvariantCulture)];
         return link.Local == "" ? a : [.. a, "--lan-source", link.Local];
     }
-    static async Task<ServerState> Execute(ServerLink link, byte[] image, string[] args, CancellationToken ct)
+    static string[] PlanArgs(IRemoteServerLink link)
+    {
+        var t = link.Target;
+        return IsTls(t)
+            ? ["plan-tls", "--host", t.Host, "--port", t.Port.ToString(CultureInfo.InvariantCulture), "--sni", t.EffectiveSni, "--wan-dev", t.EffectiveWanDev]
+            : InstallArgs("plan", link);
+    }
+    static string[] InstallCmdArgs(IRemoteServerLink link)
+    {
+        var t = link.Target;
+        return IsTls(t)
+            ? ["install-tls", "--host", t.Host, "--port", t.Port.ToString(CultureInfo.InvariantCulture), "--sni", t.EffectiveSni, "--wan-dev", t.EffectiveWanDev]
+            : InstallArgs("install", link);
+    }
+    static string[] OpArgs(DeployTarget target, string operation, string stamp) =>
+        IsTls(target) ? [operation + "-tls", "--expect", stamp] : [operation, "--expect", stamp];
+    static string[] ClaimArgs(DeployTarget target, string stamp) =>
+        IsTls(target) ? ["claim-tls", "--expect", stamp] : ["claim", "--expect", stamp];
+    static string[] AckArgs(DeployTarget target, string stamp, string receipt) =>
+        IsTls(target) ? ["ack-tls", "--expect", stamp, "--receipt", receipt] : ["ack", "--expect", stamp, "--receipt", receipt];
+
+    static async Task<ServerState> Execute(IRemoteServerLink link, byte[] image, string[] args, CancellationToken ct)
     {
         var body = await link.Invoke(image, args, ct);
         try
@@ -90,37 +171,66 @@ public sealed class Deployment(Storage storage, Components parts, Func<string, S
     }
     public async Task<DeploymentPlan> Inspect(DeployTarget target, IProgress<string>? progress = null, CancellationToken ct = default)
     {
-        var link = new ServerLink(target);
+        var link = linkFactory(target);
         progress?.Report("核对 SSH 主机和系统架构…");
         var (name, arch) = await link.Identify(ct);
         byte[] image = ReadImage(imageSource(arch), arch);
         string hash = Convert.ToHexStringLower(SHA256.HashData(image));
         progress?.Report("核对现有服务、端口和文件归属…");
-        var server = await Execute(link, image, ["status"], ct);
+        var server = await Execute(link, image, StatusArgs(target), ct);
         if (server.State == "absent")
         {
-            server = await Execute(link, image, InstallArgs("plan", link), ct);
+            server = await Execute(link, image, PlanArgs(link), ct);
             if (server.State != "planned") throw new InputError("预检未完成，未安装。");
         }
         return new(target, name, arch, hash, server);
     }
-    static bool SameIdentity(Node a, Node b) => a.Mode == b.Mode && a.Host == b.Host && a.Port == b.Port && a.Address == b.Address &&
-        a.PublicKey == b.PublicKey && a.PrivateKey == b.PrivateKey && a.PresharedKey == b.PresharedKey &&
-        a.Parameters.Count == b.Parameters.Count && a.Parameters.All(kv => b.Parameters.TryGetValue(kv.Key, out var val) && val == kv.Value);
-    async Task<ServerState> Receive(ServerLink link, byte[] image, ServerState s, CancellationToken ct)
+    static bool SameIdentity(Node a, Node b)
+    {
+        if (a.Mode != b.Mode) return false;
+        if (a.Mode == "tls")
+            return a.Host == b.Host && a.Port == b.Port && a.TlsSni == b.TlsSni &&
+                   a.TlsCertSha256 == b.TlsCertSha256 && a.TlsPskHex == b.TlsPskHex;
+        return a.Host == b.Host && a.Port == b.Port && a.Address == b.Address &&
+               a.PublicKey == b.PublicKey && a.PrivateKey == b.PrivateKey && a.PresharedKey == b.PresharedKey &&
+               a.Parameters.Count == b.Parameters.Count && a.Parameters.All(kv => b.Parameters.TryGetValue(kv.Key, out var val) && val == kv.Value);
+    }
+    async Task<ServerState> Receive(IRemoteServerLink link, byte[] image, ServerState s, CancellationToken ct)
     {
         if (!s.Running || !s.CanClaim) throw new InputError("服务端没有待取配置，无法重新生成原私钥。");
-        var data = await link.Invoke(image, ["claim", "--expect", s.Stamp], ct);
+        var data = await link.Invoke(image, ClaimArgs(link.Target, s.Stamp), ct);
         try
         {
-            var node = Import.Parse(new UTF8Encoding(false, true).GetString(data), $"{s.Host} · {s.Mode.ToUpperInvariant()}");
-            if (node.Host != s.Host || node.Port != s.Port || node.Mode != s.Mode || node.Address != "10.99.0.2" || node.DNS != "1.1.1.1")
-                throw new InputError("节点内容与部署计划不一致，已保留服务器导出。");
-            await new Engine(parts).Check(node, false, ct);
+            string text;
+            try { text = new UTF8Encoding(false, true).GetString(data); }
+            catch (DecoderFallbackException) { throw new InputError("远端返回的配置编码无效，已保留服务器导出。"); }
+
+            Node node;
+            if (s.Mode == "tls")
+            {
+                var imported = Import.TlsNodesJson(text);
+                if (imported.Nodes.Length != 1)
+                    throw new InputError("AnyTLS 节点凭据与部署计划不一致，已保留服务器导出。");
+                var rawNode = imported.ActiveNode;
+                if (rawNode.Protocol != Protocol.AnyTls || rawNode.Host != s.Host || rawNode.Port != s.Port ||
+                    rawNode.TlsSni != s.SNI || rawNode.TlsCertSha256 != s.CertSHA256)
+                    throw new InputError("AnyTLS 节点凭据与部署计划不一致，已保留服务器导出。");
+                (node, _, _) = RulePresets.ApplyStarter(rawNode with { Name = $"{s.Host} · AnyTLS" });
+            }
+            else
+            {
+                node = Import.Parse(text, $"{s.Host} · {s.Mode.ToUpperInvariant()}");
+                if (node.Host != s.Host || node.Port != s.Port || node.Mode != s.Mode || node.Address != "10.99.0.2" || node.DNS != "1.1.1.1")
+                    throw new InputError("节点内容与部署计划不一致，已保留服务器导出。");
+            }
+
+            if (nodeChecker != null) await nodeChecker(node, ct);
+            else await new Engine(parts).Check(node, false, ct);
+
             var id = Guid.ParseExact(s.ID, "N");
             if (!File.Exists(storage.FileOf(id))) storage.Save(id, node);
             if (!SameIdentity(storage.Load(id), node)) throw new InputError("本机同名标识的节点身份不同，未覆盖。");
-            var after = await Execute(link, image, ["ack", "--expect", s.Stamp, "--receipt", Convert.ToHexStringLower(SHA256.HashData(data))], ct);
+            var after = await Execute(link, image, AckArgs(link.Target, s.Stamp, Convert.ToHexStringLower(SHA256.HashData(data))), ct);
             if (after.ID != s.ID || after.CanClaim || !after.Running || after.SHA256 != s.SHA256) throw new InputError("配置已保存在本机，服务器交付确认待复核。");
             return after;
         }
@@ -147,7 +257,7 @@ public sealed class Deployment(Storage storage, Components parts, Func<string, S
     {
         var t = plan.Target;
         var s = plan.Remote;
-        var link = new ServerLink(t);
+        var link = linkFactory(t);
         s.Validate(t, link.Local);
         bool supported = operation switch
         {
@@ -166,13 +276,13 @@ public sealed class Deployment(Storage storage, Components parts, Func<string, S
         if (Convert.ToHexStringLower(SHA256.HashData(image)) != plan.ImageHash) throw new InputError("安装镜像已改变，未执行。");
         if (operation is "install" or "collect")
         {
-            parts.Prepare(t.Mode);
+            if (nodeChecker == null) parts.Prepare(t.Mode);
             _ = storage.Folder("profiles");
         }
         progress?.Report("正在执行并复核 systemd 状态…");
         if (operation != "collect")
         {
-            var args = operation == "install" ? InstallArgs("install", link) : [operation, "--expect", s.Stamp];
+            var args = operation == "install" ? InstallCmdArgs(link) : OpArgs(t, operation, s.Stamp);
             var after = await Execute(link, image, args, ct);
             if (operation == "uninstall")
             {

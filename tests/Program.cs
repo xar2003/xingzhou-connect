@@ -175,6 +175,8 @@ await CoreV040Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.4.0 RulePresets, RoutePreview, LanSegments, Hot Policy Reload ({assertions})");
 await CoreV041Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.4.1 RulesBundle export/import (xingzhou-rules/v1), Win32 handle leak regression ({assertions})");
+await CoreV050Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.5.0 AnyTLS one-click server deployment, claim/ack handover, lifecycle ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

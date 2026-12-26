@@ -537,13 +537,13 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.4.1 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.5.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
             Option("\uE8F1", "手动填写", "输入 AnyTLS、WireGuard、AmneziaWG 或 SSH TCP 参数。", "手动配置", () => NewNode(Protocol.AnyTls));
             rows.Children.Add(SlimDivider());
-            Option("\uE968", "从服务器开始", "通过 SSH 安装服务并加密保存配对节点。", "一键部署", () => Go(5));
+            Option("\uE968", "从服务器开始", "通过 SSH 一键部署 AnyTLS / WireGuard / AmneziaWG 服务并直接加密入库。", "一键部署", () => Go(5));
             Body.Children.Add(PanelCard(rows, 18));
         }
         else

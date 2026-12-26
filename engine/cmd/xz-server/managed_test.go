@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"strings"
 	"testing"
+
+	"github.com/xar2003/xingzhou-connect/engine/internal/tdtls"
 )
 
 const (
@@ -200,9 +203,26 @@ func TestLegacyUnitUpgradeRollbackReupgradeAndTamperRejection(t *testing.T) {
 }
 
 func TestTLSServiceValidationAndUnitRendering(t *testing.T) {
-	opts, err := parseTLSInstall([]string{"--host", "198.51.100.15", "--port", "443", "--sni", "node-01.xingzhou.internal", "--wan-dev", "enp1s0"})
-	if err != nil || opts.Port != 443 || opts.SNI != "node-01.xingzhou.internal" {
-		t.Fatalf("parseTLSInstall valid failed: %+v err=%v", opts, err)
+	// Default flags: --wan-dev defaults to "auto", --port defaults to 443.
+	defOpts, err := parseTLSInstall([]string{"--host", "198.51.100.15"})
+	if err != nil || defOpts.Port != 443 || defOpts.SNI != "node-01.xingzhou.internal" || defOpts.WanDev != "auto" || defOpts.NodeID != "node-01" {
+		t.Fatalf("parseTLSInstall defaults failed: %+v err=%v", defOpts, err)
+	}
+	// Public and RFC 1918 IPv4 hosts, custom SNI (lowercased), port 443 and 8443, explicit/auto wan-dev.
+	for _, validArgs := range [][]string{
+		{"--host", "198.51.100.15", "--port", "443", "--sni", "Node-01.Xingzhou.Internal", "--wan-dev", "auto"},
+		{"--host", "198.51.100.15", "--port", "8443", "--sni", "edge.example.com", "--wan-dev", "enp1s0"},
+		{"--host", "192.168.42.20", "--port", "443", "--wan-dev", "eth0"},
+		{"--host", "10.0.0.5", "--port", "443"},
+		{"--host", "172.16.0.1", "--port", "8443"},
+	} {
+		o, err := parseTLSInstall(validArgs)
+		if err != nil {
+			t.Fatalf("parseTLSInstall valid %v failed: %v", validArgs, err)
+		}
+		if o.SNI != strings.ToLower(o.SNI) {
+			t.Fatalf("SNI not normalized to lowercase: %q", o.SNI)
+		}
 	}
 	u443 := renderTLSUnit(443, "enp1s0")
 	if !strings.Contains(u443, "CAP_NET_BIND_SERVICE") || !strings.Contains(u443, "serve-tls --listen :443 --wan-dev enp1s0") {
@@ -212,38 +232,321 @@ func TestTLSServiceValidationAndUnitRendering(t *testing.T) {
 	if strings.Contains(u8443, "CAP_NET_BIND_SERVICE") || !strings.Contains(u8443, "serve-tls --listen :8443 --wan-dev eth0") {
 		t.Fatalf("unexpected 8443 unit: %s", u8443)
 	}
-	// Must never allow port 22 or bad host/SNI/wan-dev.
+	// Must never allow port 22, reserved/non-unicast/non-IPv4 hosts, or bad SNI/wan-dev/node-id/label.
 	for _, badArgs := range [][]string{
 		{"--host", "198.51.100.15", "--port", "22"},
+		{"--host", "198.51.100.15", "--port", "0"},
+		{"--host", "198.51.100.15", "--port", "65536"},
 		{"--host", "127.0.0.1", "--port", "443"},
+		{"--host", "169.254.169.254", "--port", "443"},
+		{"--host", "0.0.0.0", "--port", "443"},
+		{"--host", "0.1.2.3", "--port", "443"},
+		{"--host", "224.0.0.1", "--port", "443"},
+		{"--host", "240.0.0.1", "--port", "443"},
+		{"--host", "1.1.1.1", "--port", "443"},
+		{"--host", "10.99.0.2", "--port", "443"},
+		{"--host", "::1", "--port", "443"},
+		{"--host", "::ffff:198.51.100.15", "--port", "443"},
 		{"--host", "198.51.100.15", "--sni", "bad host"},
+		{"--host", "198.51.100.15", "--sni", "localhost"},
 		{"--host", "198.51.100.15", "--wan-dev", "eth0;id"},
+		{"--host", "198.51.100.15", "--wan-dev", "-bad"},
+		{"--host", "198.51.100.15", "--wan-dev", ""},
+		{"--host", "198.51.100.15", "--node-id", "bad/id"},
+		{"--host", "198.51.100.15", "--label", "line1\nline2"},
+		{"--host", "198.51.100.15", "extra"},
 	} {
 		if _, err := parseTLSInstall(badArgs); err == nil {
 			t.Fatalf("invalid install-tls args accepted: %v", badArgs)
 		}
 	}
-	reg := tlsRegistry{
-		Schema:   1,
-		ID:       newID(),
-		Host:     "198.51.100.15",
-		Port:     443,
-		SNI:      "node-01.xingzhou.internal",
-		WanDev:   "enp1s0",
-		Current:  image{"0.3.0", digest([]byte("bin"))},
-		CertHash: digest([]byte("cert")),
-		KeyHash:  digest([]byte("key")),
-		PSKHash:  digest([]byte("psk")),
-		UnitHash: digest([]byte(u443)),
+}
+
+func TestTLSRegistryStateMachineAndLegacyCompat(t *testing.T) {
+	u443Hash := digest([]byte(renderTLSUnit(443, "enp1s0")))
+	imgV041 := image{"0.4.1", digest([]byte("tls-bin-041"))}
+	imgV050 := image{"0.5.0", digest([]byte("tls-bin-050"))}
+	imgV051 := image{"0.5.1", digest([]byte("tls-bin-051"))}
+	certHash := digest([]byte("cert"))
+	keyHash := digest([]byte("key"))
+	pskHash := digest([]byte("psk"))
+	cliHash := digest([]byte("client-json"))
+
+	// 1. Legacy 0.3.0/0.4.0/0.4.1 managed.json without ClientHash/PreviousUnitHash/PendingUnitHash.
+	legacyJSON := `{"Schema":1,"ID":"0123456789abcdef0123456789abcdef","Host":"198.51.100.15","Port":443,"SNI":"node-01.xingzhou.internal","WanDev":"enp1s0","Current":{"Version":"0.4.1","SHA256":"` + imgV041.SHA256 + `"},"Previous":null,"Pending":null,"CertHash":"` + certHash + `","KeyHash":"` + keyHash + `","PSKHash":"` + pskHash + `","UnitHash":"` + u443Hash + `"}`
+	legacy, err := parseTLSRegistry([]byte(legacyJSON))
+	if err != nil {
+		t.Fatalf("legacy tlsRegistry rejected: %v", err)
 	}
-	raw, _ := json.Marshal(reg)
-	if _, err := parseTLSRegistry(raw); err != nil {
-		t.Fatalf("valid tlsRegistry rejected: %v", err)
+	if !hexID.MatchString(legacy.stamp()) || legacy.ClientHash != "" || !legacy.acceptsUnitHash(u443Hash) {
+		t.Fatalf("unexpected legacy tlsRegistry state: %+v", legacy)
 	}
-	reg.UnitHash = digest([]byte("tampered"))
-	rawBad, _ := json.Marshal(reg)
-	if _, err := parseTLSRegistry(rawBad); err == nil {
-		t.Fatal("tampered tlsRegistry accepted")
+	if legacy.acceptsUnitHash(digest([]byte("tampered"))) {
+		t.Fatal("tampered TLS unit hash accepted")
+	}
+
+	// 2. Fresh 0.5.0 install with ClientHash -> ack clears ClientHash and changes stamp.
+	fresh := legacy
+	fresh.Current = imgV050
+	fresh.ClientHash = cliHash
+	freshJSON, _ := json.Marshal(fresh)
+	parsedFresh, err := parseTLSRegistry(freshJSON)
+	if err != nil || parsedFresh.ClientHash != cliHash {
+		t.Fatalf("fresh tlsRegistry with ClientHash failed: %+v err=%v", parsedFresh, err)
+	}
+	acked := parsedFresh
+	acked.ClientHash = ""
+	if acked.stamp() == parsedFresh.stamp() {
+		t.Fatal("clearing ClientHash must change stamp")
+	}
+
+	// 3. Upgrade 0.4.1 -> 0.5.0: beginUpgrade -> abortPending -> beginUpgrade -> commit.
+	if _, err := legacy.commit(); err == nil {
+		t.Fatal("commit without pending accepted")
+	}
+	if _, err := legacy.abortPending(); err == nil {
+		t.Fatal("abortPending without pending accepted")
+	}
+	if _, err := legacy.beginRollback(); err == nil {
+		t.Fatal("beginRollback without previous accepted")
+	}
+	pending, err := legacy.beginUpgrade(imgV050, u443Hash)
+	if err != nil || pending.Pending == nil || *pending.Pending != imgV050 || pending.stamp() == legacy.stamp() || len(pending.images()) != 2 {
+		t.Fatalf("beginUpgrade failed: %+v err=%v", pending, err)
+	}
+	pendingJSON, _ := json.Marshal(pending)
+	if _, err := parseTLSRegistry(pendingJSON); err != nil {
+		t.Fatalf("parse pending tlsRegistry failed: %v", err)
+	}
+	aborted, err := pending.abortPending()
+	if err != nil || aborted.Pending != nil || aborted.Current != imgV041 || aborted.stamp() != legacy.stamp() {
+		t.Fatalf("abortPending failed: %+v err=%v", aborted, err)
+	}
+	upgraded, err := pending.commit()
+	if err != nil || upgraded.Current != imgV050 || upgraded.Previous == nil || *upgraded.Previous != imgV041 || upgraded.Pending != nil {
+		t.Fatalf("commit failed: %+v err=%v", upgraded, err)
+	}
+	upgradedJSON, _ := json.Marshal(upgraded)
+	if _, err := parseTLSRegistry(upgradedJSON); err != nil {
+		t.Fatalf("parse upgraded tlsRegistry failed: %v", err)
+	}
+
+	// 4. Rollback 0.5.0 -> 0.4.1 -> re-upgrade to 0.5.1.
+	rbPending, err := upgraded.beginRollback()
+	if err != nil || rbPending.Pending == nil || *rbPending.Pending != imgV041 || len(rbPending.images()) != 2 {
+		t.Fatalf("beginRollback failed: %+v err=%v", rbPending, err)
+	}
+	rbPendingJSON, _ := json.Marshal(rbPending)
+	if _, err := parseTLSRegistry(rbPendingJSON); err != nil {
+		t.Fatalf("parse rollback-pending tlsRegistry failed: %v", err)
+	}
+	reverted, err := rbPending.commit()
+	if err != nil || reverted.Current != imgV041 || reverted.Previous == nil || *reverted.Previous != imgV050 {
+		t.Fatalf("rollback commit failed: %+v err=%v", reverted, err)
+	}
+	up2Pending, err := reverted.beginUpgrade(imgV051, u443Hash)
+	if err != nil || len(up2Pending.images()) != 3 {
+		t.Fatalf("second upgrade begin failed: %+v err=%v", up2Pending, err)
+	}
+	up2, err := up2Pending.commit()
+	if err != nil || up2.Current != imgV051 || *up2.Previous != imgV041 {
+		t.Fatalf("second upgrade commit failed: %+v err=%v", up2, err)
+	}
+
+	// 5. Reject tampered hashes, invalid hosts/ports/wan-dev, unknown fields, orphaned unit hashes.
+	badCases := []func(*tlsRegistry){
+		func(r *tlsRegistry) { r.UnitHash = digest([]byte("tampered")) },
+		func(r *tlsRegistry) { r.CertHash = "bad" },
+		func(r *tlsRegistry) { r.KeyHash = "bad" },
+		func(r *tlsRegistry) { r.PSKHash = "bad" },
+		func(r *tlsRegistry) { r.ClientHash = "bad" },
+		func(r *tlsRegistry) { r.WanDev = "auto" },
+		func(r *tlsRegistry) { r.Port = 22 },
+		func(r *tlsRegistry) { r.Host = "127.0.0.1" },
+		func(r *tlsRegistry) { r.Host = "1.1.1.1" },
+		func(r *tlsRegistry) { r.PreviousUnitHash = u443Hash }, // Previous is nil
+		func(r *tlsRegistry) { r.PendingUnitHash = u443Hash },  // Pending is nil
+		func(r *tlsRegistry) { r.Previous = &image{"0.4.1", r.Current.SHA256} },
+	}
+	for idx, mutate := range badCases {
+		r := legacy
+		mutate(&r)
+		b, _ := json.Marshal(r)
+		if _, err := parseTLSRegistry(b); err == nil {
+			t.Fatalf("corrupt tlsRegistry case %d accepted: %s", idx, string(b))
+		}
+	}
+	if _, err := parseTLSRegistry([]byte(strings.Replace(legacyJSON, "{", `{"Unknown":1,`, 1))); err == nil {
+		t.Fatal("unknown field in tlsRegistry accepted")
+	}
+	if _, err := parseTLSRegistry([]byte(legacyJSON + "{}")); err == nil {
+		t.Fatal("trailing JSON in tlsRegistry accepted")
+	}
+}
+
+func TestParseTLSChange(t *testing.T) {
+	token := newID()
+	receipt := digest([]byte("tls-nodes-json"))
+
+	// Bare legacy rollback-tls returns empty expect/receipt cleanly.
+	if exp, rec, err := parseTLSChange([]string{"rollback-tls"}); err != nil || exp != "" || rec != "" {
+		t.Fatalf("legacy bare rollback-tls failed: exp=%q rec=%q err=%v", exp, rec, err)
+	}
+	for _, cmd := range []string{"claim-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls"} {
+		exp, rec, err := parseTLSChange([]string{cmd, "--expect", token})
+		if err != nil || exp != token || rec != "" {
+			t.Fatalf("%s failed: exp=%q rec=%q err=%v", cmd, exp, rec, err)
+		}
+	}
+	if exp, rec, err := parseTLSChange([]string{"ack-tls", "--expect", token, "--receipt", receipt}); err != nil || exp != token || rec != receipt {
+		t.Fatalf("ack-tls failed: exp=%q rec=%q err=%v", exp, rec, err)
+	}
+	for _, bad := range [][]string{
+		{},
+		{"claim-tls"},
+		{"restart-tls"},
+		{"upgrade-tls"},
+		{"uninstall-tls"},
+		{"ack-tls", "--expect", token},
+		{"ack-tls", "--expect", token, "--receipt", "not-a-hash"},
+		{"ack-tls", "--expect", token, "--receipt", receipt, "extra"},
+		{"claim-tls", "--expect", "short"},
+		{"claim-tls", "--expect", token, "--receipt", receipt},
+		{"rollback-tls", "extra"},
+		{"rollback-tls", "--expect", "bad"},
+		{"rollback-tls", "--expect", token, "extra"},
+		{"status-tls", "--expect", token},
+		{"install-tls", "--expect", token},
+	} {
+		if _, _, err := parseTLSChange(bad); err == nil {
+			t.Fatalf("invalid parseTLSChange input accepted: %v", bad)
+		}
+	}
+}
+
+func TestTLSProcessRestrictions(t *testing.T) {
+	statusWithCap := func(uid, capEff, nnp string) []byte {
+		return []byte("Name:\txz-server\nUid:\t" + uid + "\t" + uid + "\t" + uid + "\t" + uid + "\nCapEff:\t" + capEff + "\nNoNewPrivs:\t" + nnp + "\n")
+	}
+	// Port 443 (< 1024): CAP_NET_BIND_SERVICE (0x400) or 0 allowed; any other cap rejected.
+	if !restrictedTLSService(statusWithCap("65421", "0000000000000400", "1"), 443) {
+		t.Fatal("port 443 with CAP_NET_BIND_SERVICE rejected")
+	}
+	if !restrictedTLSService(statusWithCap("65421", "0000000000000000", "1"), 443) {
+		t.Fatal("port 443 with zero caps rejected")
+	}
+	for _, bad := range [][]byte{
+		statusWithCap("65421", "0000000000000401", "1"),
+		statusWithCap("65421", "0000000000000001", "1"),
+		statusWithCap("0", "0000000000000400", "1"),
+		statusWithCap("65421", "0000000000000400", "0"),
+		[]byte("Uid:\t0\t65421\t65421\t65421\nCapEff:\t0000000000000400\nNoNewPrivs:\t1\n"),
+		[]byte(""),
+	} {
+		if restrictedTLSService(bad, 443) {
+			t.Fatalf("unsafe port 443 status accepted: %q", string(bad))
+		}
+	}
+	// Port 8443 (>= 1024): strictly zero caps required; CAP_NET_BIND_SERVICE MUST be rejected.
+	if !restrictedTLSService(statusWithCap("65421", "0000000000000000", "1"), 8443) {
+		t.Fatal("port 8443 with zero caps rejected")
+	}
+	if restrictedTLSService(statusWithCap("65421", "0000000000000400", "1"), 8443) {
+		t.Fatal("port 8443 with CAP_NET_BIND_SERVICE accepted")
+	}
+	if restrictedTLSService(statusWithCap("65421", "0000000000000000", "1"), 0) {
+		t.Fatal("port 0 accepted")
+	}
+}
+
+func TestCertFingerprintFromPEMMatchesGenerateConfig(t *testing.T) {
+	for _, kt := range []string{"ecdsa-p256", "ed25519"} {
+		gen, err := tdtls.GenerateConfig(tdtls.GenConfigParams{
+			SNI:     "node-01.xingzhou.internal",
+			Server:  "198.51.100.15",
+			Port:    443,
+			KeyType: kt,
+		})
+		if err != nil {
+			t.Fatalf("GenerateConfig(%s): %v", kt, err)
+		}
+		got, err := certFingerprintFromPEM(gen.CertPEM)
+		if err != nil {
+			t.Fatalf("certFingerprintFromPEM(%s): %v", kt, err)
+		}
+		if got != gen.CertSHA256 {
+			t.Fatalf("fingerprint mismatch (%s): got=%s want=%s", kt, got, gen.CertSHA256)
+		}
+	}
+	for _, bad := range [][]byte{
+		nil,
+		[]byte("not pem"),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: nil}),
+	} {
+		if _, err := certFingerprintFromPEM(bad); err == nil {
+			t.Fatalf("invalid PEM accepted: %q", string(bad))
+		}
+	}
+}
+
+func TestParseDefaultRouteDev(t *testing.T) {
+	sample := "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" +
+		"lo\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n" +
+		"eth0\t0000A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n" +
+		"ens3\t00000000\t0100A8C0\t0000\t0\t0\t100\t00000000\t0\t0\t0\n" +
+		"enp0s3\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +
+		"eth1\t00000000\t0200A8C0\t0003\t0\t0\t200\t00000000\t0\t0\t0\n"
+	if got := parseDefaultRouteDev([]byte(sample)); got != "enp0s3" {
+		t.Fatalf("parseDefaultRouteDev=%q want enp0s3", got)
+	}
+	for _, fallbackCase := range []string{
+		"",
+		"Iface\tDestination\tGateway\tFlags\n",
+		"Iface\tDestination\tGateway\tFlags\nlo\t00000000\t00000000\t0001\n",
+		"Iface\tDestination\tGateway\tFlags\neth0\t0000A8C0\t00000000\t0001\n",
+		"Iface\tDestination\tGateway\tFlags\neth0\t00000000\t0100A8C0\t0002\n",
+	} {
+		if got := parseDefaultRouteDev([]byte(fallbackCase)); got != "enp1s0" {
+			t.Fatalf("fallback parseDefaultRouteDev(%q)=%q want enp1s0", fallbackCase, got)
+		}
+	}
+}
+
+func TestTLSReportJSONWireSchema(t *testing.T) {
+	absentRaw, err := json.Marshal(tlsReport{State: "absent"})
+	if err != nil || string(absentRaw) != `{"State":"absent"}` {
+		t.Fatalf("unexpected absent tlsReport JSON: %s err=%v", string(absentRaw), err)
+	}
+	full := tlsReport{
+		State:       "ready",
+		ID:          "0123456789abcdef0123456789abcdef",
+		Stamp:       "fedcba9876543210fedcba9876543210",
+		Mode:        "tls",
+		Host:        "198.51.100.15",
+		Version:     "0.5.0",
+		SHA256:      digest([]byte("cur")),
+		SNI:         "node-01.xingzhou.internal",
+		CertSHA256:  strings.ToUpper(digest([]byte("cert"))),
+		WanDev:      "enp1s0",
+		Port:        443,
+		PID:         4242,
+		Active:      true,
+		Enabled:     true,
+		CanClaim:    true,
+		BbrEnabled:  true,
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatalf("marshal full tlsReport: %v", err)
+	}
+	for _, field := range []string{
+		`"State":"ready"`, `"Mode":"tls"`, `"SNI":"node-01.xingzhou.internal"`,
+		`"CertSHA256":"`, `"WanDev":"enp1s0"`, `"CanClaim":true`, `"BbrEnabled":true`,
+	} {
+		if !strings.Contains(string(raw), field) {
+			t.Fatalf("tlsReport JSON missing %s: %s", field, string(raw))
+		}
 	}
 }
 

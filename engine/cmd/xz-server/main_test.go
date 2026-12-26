@@ -96,3 +96,24 @@ func TestGenTLSConfigCommand(t *testing.T) {
 		t.Fatalf("unexpected tls-nodes.json: %s", string(raw))
 	}
 }
+
+func TestVersionAndTLSCommandDispatch(t *testing.T) {
+	if release != "0.5.0" {
+		t.Fatalf("release=%q want 0.5.0", release)
+	}
+	if err := command([]string{"version"}); err != nil {
+		t.Fatalf("version command failed: %v", err)
+	}
+	for _, sub := range []string{
+		"status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls",
+		"restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls",
+	} {
+		err := command([]string{sub})
+		if err == nil {
+			t.Fatalf("%s unexpectedly succeeded without systemd/args", sub)
+		}
+		if err == usage && !strings.Contains(err.Error(), "status-tls") {
+			t.Fatalf("usage missing TLS lifecycle commands: %v", err)
+		}
+	}
+}

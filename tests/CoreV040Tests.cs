@@ -65,8 +65,8 @@ static class CoreV040Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.4.1", "v040 XingzhouContract.ClientVersion == 0.4.1");
-        check(DiagnosticReport.ClientVersion == "0.4.1", "v040 DiagnosticReport.ClientVersion == 0.4.1");
+        check(XingzhouContract.ClientVersion == "0.5.0", "v040 XingzhouContract.ClientVersion == 0.5.0");
+        check(DiagnosticReport.ClientVersion == "0.5.0", "v040 DiagnosticReport.ClientVersion == 0.5.0");
         check(XingzhouContract.DefaultMinServerRev == "1.8.0-M1", "v040 DefaultMinServerRev stays 1.8.0-M1");
         check(XingzhouContract.EvaluateServerCompat("1.8.0-M1") == ServerCompatState.Matched, "v040 server 1.8.0-M1 stays Matched");
     }

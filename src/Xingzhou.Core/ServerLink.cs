@@ -1,7 +1,25 @@
 namespace Xingzhou;
 
-public sealed record DeployTarget(string Host, int SshPort, string User, string Identity, string KnownHosts, string Mode, int Port)
+public sealed record DeployTarget(
+    string Host,
+    int SshPort,
+    string User,
+    string Identity,
+    string KnownHosts,
+    string Mode,
+    int Port,
+    string Sni = "",
+    string WanDev = "")
 {
+    public const string DefaultTlsSni = "node-01.xingzhou.internal";
+    static readonly Regex TlsSniRx = new(@"\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\z", RegexOptions.Compiled);
+    static readonly Regex WanDevRx = new(@"\A[A-Za-z0-9._-]{1,32}\z", RegexOptions.Compiled);
+    public string EffectiveSni => string.IsNullOrWhiteSpace(Sni) ? DefaultTlsSni : Sni.Trim().ToLowerInvariant();
+    public string EffectiveWanDev => string.IsNullOrWhiteSpace(WanDev) ? "auto" : WanDev.Trim();
+    internal static bool IsValidTlsSni(string? value) =>
+        value is { Length: >= 1 and <= 253 } && TlsSniRx.IsMatch(value);
+    internal static bool IsValidWanDev(string? value) =>
+        value is { Length: >= 1 and <= 32 } && value[0] != '-' && (value == "auto" || WanDevRx.IsMatch(value));
     public override string ToString() => $"{User}@{Host}:{SshPort}";
     public static string DefaultHosts => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
     public static bool PrivateV4(string address)
@@ -12,9 +30,22 @@ public sealed record DeployTarget(string Host, int SshPort, string User, string 
     }
     public void Check()
     {
-        if (!Validation.IsV4(Host) || Host is "1.1.1.1" or "10.99.0.2" || SshPort is < 1 or > 65535 || Port is < 1024 or > 65535 ||
-           Mode is not ("wg" or "awg") || !Regex.IsMatch(User, @"\A[a-z_][a-z0-9_-]{0,31}\z"))
+        if (!Validation.IsV4(Host) || Host is "1.1.1.1" or "10.99.0.2" || SshPort is < 1 or > 65535 ||
+           Mode is not ("wg" or "awg" or "tls") || string.IsNullOrEmpty(User) || !Regex.IsMatch(User, @"\A[a-z_][a-z0-9_-]{0,31}\z"))
+            throw new InputError("请核对 IPv4、Linux 用户、SSH 端口和协议端口。");
+        if (Mode == "tls")
+        {
+            if (Port is < 1 or > 65535 or 22)
+                throw new InputError("AnyTLS TCP 端口须为 1–65535 且不能为 22（保留给 SSH）。");
+            if ((!string.IsNullOrEmpty(Sni) && Sni.Any(char.IsControl)) || !IsValidTlsSni(EffectiveSni))
+                throw new InputError("AnyTLS SNI 域名格式无效。");
+            if ((!string.IsNullOrEmpty(WanDev) && WanDev.Any(char.IsControl)) || !IsValidWanDev(EffectiveWanDev))
+                throw new InputError("AnyTLS WAN 网卡名格式无效（请留空使用 auto，或填写 1–32 位字母/数字/._-）。");
+        }
+        else if (Port is < 1024 or > 65535)
+        {
             throw new InputError("请核对 IPv4、Linux 用户、SSH 端口和 UDP 端口。");
+        }
         foreach (var path in new[] { Identity, KnownHosts })
         {
             if (!Path.IsPathFullyQualified(path) || !Regex.IsMatch(path, @"\A[A-Za-z]:\\") || path.IndexOfAny(['"', '\r', '\n', '%', '$', '~', '*', '?', '\0']) >= 0 ||
@@ -47,9 +78,17 @@ public sealed record DeployTarget(string Host, int SshPort, string User, string 
     }
 }
 
+internal interface IRemoteServerLink
+{
+    string Local { get; }
+    DeployTarget Target { get; }
+    Task<(string Hostname, string Arch)> Identify(CancellationToken ct);
+    Task<byte[]> Invoke(byte[] image, string[] args, CancellationToken ct);
+}
+
 // OpenSSH performs all authentication. No unattended password prompt,
 // agent forwarding, shell fragments from users, or host-key enrollment.
-public sealed class ServerLink
+public sealed class ServerLink : IRemoteServerLink
 {
     readonly DeployTarget target;
     readonly Adapter? source;
@@ -77,7 +116,7 @@ public sealed class ServerLink
         }
         finally { CryptographicOperations.ZeroMemory(data); }
     }
-    static InputError Failure(string error)
+    internal static InputError Failure(string error)
     {
         if (error.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase) || error.Contains("host key is known", StringComparison.OrdinalIgnoreCase) ||
            error.Contains("HOST IDENTIFICATION HAS CHANGED", StringComparison.Ordinal))
@@ -92,11 +131,12 @@ public sealed class ServerLink
             "BUSY" => "另一项维护正在进行，请稍后重新检查。",
             "CONFLICT" or "OWNERSHIP" => "发现同名服务、意外文件或文件变动。已保留现场，请检查归属及完整性。",
             "INSTALL_ROLLED_BACK" => "安装启动失败，已撤销本轮安装并确认服务不存在。",
+            "INSTALL_TLS_ROLLED_BACK" => "AnyTLS 安装启动失败，已自动撤销本轮安装并确认服务不存在。",
             "UPDATE_ROLLED_BACK" => "切换失败，上一版已恢复并通过进程和端口检查。",
             "RECOVERY_REQUIRED" => "变更未能完整确认。请检查服务和保留文件，不要重复安装。",
             "NO_ROLLBACK" => "没有可回滚的上一版。",
             "USE_ROLLBACK" => "本地程序是上一版，请使用回滚。",
-            "PORT_BUSY" => "服务器 UDP 端口被占用，请选择空闲端口。",
+            "PORT_BUSY" => "服务器端口已被占用，请更换空闲端口后重新检查。",
             "START_FAILED" or "UNHEALTHY" => "服务未通过运行检查，请查看该服务的 systemd 日志。",
             "LAN_PATH" or "LAN_LOCAL_SOURCE" or "LAN_SOURCE_REQUIRED" => "服务器私网地址或来源限制不匹配。",
             "SYSTEMD_REQUIRED" => "服务器需要 systemd 247 或更新版本。",
@@ -176,13 +216,22 @@ public sealed class ServerLink
         return (fields[0], arch);
     }
 
+    static readonly Regex InvokeAtomRx = new(@"\A[A-Za-z0-9._-]{1,253}\z", RegexOptions.Compiled);
+
+    internal static void ValidateInvokeArgs(string[] args)
+    {
+        if (args.Length is < 1 or > 16 || args.Any(v => v == null || !InvokeAtomRx.IsMatch(v)) ||
+            args[0] is not (
+                "status" or "plan" or "install" or "claim" or "ack" or "restart" or "upgrade" or "rollback" or "uninstall" or
+                "status-tls" or "plan-tls" or "install-tls" or "claim-tls" or "ack-tls" or "restart-tls" or "upgrade-tls" or "rollback-tls" or "uninstall-tls"))
+            throw new InputError("无效的部署参数。");
+    }
+
     // Each transfer lives in a private root-owned directory. Only a closed
     // command vocabulary and validated atoms reach the remote shell.
     internal Task<byte[]> Invoke(byte[] image, string[] args, CancellationToken ct)
     {
-        if (args.Length is < 1 or > 16 || args.Any(v => !Regex.IsMatch(v, @"\A[A-Za-z0-9.-]{1,72}\z")) ||
-            args[0] is not ("status" or "plan" or "install" or "claim" or "ack" or "restart" or "upgrade" or "rollback" or "uninstall"))
-            throw new InputError("无效的部署参数。");
+        ValidateInvokeArgs(args);
         string sum = Convert.ToHexStringLower(SHA256.HashData(image));
         var script = """
             set -eu
@@ -203,4 +252,7 @@ public sealed class ServerLink
         string command = "if [ \"$(id -u)\" = 0 ]; then exec /bin/sh -c " + quoted + "; else exec sudo -n /bin/sh -c " + quoted + "; fi";
         return Exchange(command, image, ct);
     }
+
+    Task<byte[]> IRemoteServerLink.Invoke(byte[] image, string[] args, CancellationToken ct) =>
+        Invoke(image, args, ct);
 }

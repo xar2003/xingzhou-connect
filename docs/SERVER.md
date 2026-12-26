@@ -1,95 +1,123 @@
-# 行舟 Connect 服务端（`xz-server` 0.4.1）
+# 行舟 Connect 服务端（`xz-server` 0.5.0）
 
-内置的 `xz-server` `0.4.1`（提供 Linux ARM64 与 x86-64 两个静态二进制）同时支持两类相互隔离的托管服务：
+内置的 `xz-server` `0.5.0`（提供 Linux ARM64 与 x86-64 两个静态二进制）同时支持两类相互隔离的托管服务，**两者均已支持从 Windows「服务器部署」页通过 SSH 图形化一键安装、核验、重启、原地升级、回滚与卸载**：
 
-1. **WireGuard / AmneziaWG 用户态网关（`xingzhou-connect.service`）**：一台主机对应一个 UDP 端口与一个配对客户端，支持从 Windows「服务器部署」页一键安装、重启、升级、回滚和卸载，并**兼容从 `0.1.0-preview.3`（`LimitNOFILE=4096`）平滑原地升级与回滚**。
-2. **AnyTLS · TD-TLS-1 传输服务（`xingzhou-tls.service`）**：独立监听 TCP（默认 443，禁止占用 22），采用 TLS 1.3 + EKM-HMAC-SHA256 双向认证 + 主动探测伪装 + 零子进程内核 BBR/fq 遥测，并自动生成可供 Windows 客户端一键导入的 `tls-nodes.json`。
+1. **AnyTLS · TD-TLS-1 传输服务（`xingzhou-tls.service`，0.5.0 推荐首选）**：独立监听 TCP（默认 `443`，允许 `1–65535` 除 `22` 以外端口），采用 TLS 1.3 + EKM-HMAC-SHA256 双向认证 + 主动探测伪装 + 零子进程内核 BBR/fq 遥测；通过 Windows 图形化一键部署时，凭据经加密 SSH 通道仅在内存中拉回并直接加密写入本机 DPAPI 保险库，确认回执后立即删除服务端 `tls-nodes.json`（**全程零明文落盘**）。
+2. **WireGuard / AmneziaWG 用户态网关（`xingzhou-connect.service`）**：一台主机对应一个 UDP 端口（`1024–65535`）与一个配对客户端，支持公网与私网直连两种模式，并**兼容从 `0.1.0-preview.3`（`LimitNOFILE=4096`）、`0.3.0`、`0.4.0`、`0.4.1` 平滑原地升级与回滚**。
 
-两套服务使用独立的配置目录、二进制目录与 systemd 单元，互不干扰，且绝不改动主机的 SSH 配置或防火墙。
+两套服务使用独立的配置目录、二进制目录与 systemd 单元，互不干扰，且绝不改动主机的 SSH 配置（22 端口）或防火墙。
 
 ---
 
-## 一、WireGuard / AmneziaWG：用 Windows 一键部署与升级
+## 一、AnyTLS (TD-TLS-1 · BBR)：Windows 图形化一键部署与维护（推荐）
 
-1. 准备自己有权管理的 64 位 Linux 主机，使用 systemd 247 或更高版本。需要可达的 IPv4、未占用的 UDP 端口（1024–65535）、可写系统目录及允许执行临时程序的 `/var/tmp`。桌面端依赖 Windows 自带 OpenSSH，远端登录用户需为 root 或已有非交互 `sudo -n` 权限。
-2. 准备已登记的免密专用 SSH 私钥和 `known_hosts`（自定义端口记录格式为 `[地址]:端口`）。行舟启用[严格主机密钥检查](https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking)，禁用代理转发、自动登记与密码提示。
-3. 以普通权限打开 `Xingzhou.Connect.exe` → **服务器部署**，填写服务器 IPv4、SSH 用户与端口、私钥、主机记录、协议（WireGuard 或 AmneziaWG）及 UDP 端口。
-4. 点 **检查服务器**，核对返回的主机名、架构、端口和来源。若是首次部署可点 **部署并导入**；若检测到已有的 `0.1.0-preview.3`、`0.3.0`、`0.4.0` 或 `0.4.1` 部署，将显示当前版本与维护操作（更新服务 / 回滚 / 重启服务 / 卸载）。
-5. 私网部署可点 **测试通道**；公网节点可在连接页点 **测试出口**。
+### 准备工作
 
-### 从 `0.1.0-preview.3` / `0.3.0` / `0.4.0` 原地升级与回滚
+1. 准备自己有权管理的 64 位 Linux 主机（x86-64 或 ARM64），使用 systemd 247 或更高版本，具备可达的 IPv4、未占用的 TCP 端口（默认 `443`，禁止使用 `22`）、可写系统目录及允许执行临时程序的 `/var/tmp`。
+2. 准备已登记的免密专用 SSH 私钥和 `known_hosts`（自定义端口记录格式为 `[地址]:端口`），远端登录用户需为 `root` 或具备非交互 `sudo -n` 权限。桌面端调用 Windows 自带 OpenSSH，启用[严格主机密钥检查](https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking)，禁用代理转发、自动登记与密码提示。
 
-`0.4.1` 明确识别 `0.1.0-preview.3` 遗留的 systemd 模板（`LimitNOFILE=4096`）与当前模板（`LimitNOFILE=16384`），同时继续拒绝任何未知或被手工篡改的模板：
+### 图形化一键部署步骤
+
+1. 以普通权限打开 `Xingzhou.Connect.exe` → **服务器部署**（首次进入默认已选择 **AnyTLS (TD-TLS-1 · BBR)**）。
+2. 填写 **服务器 IPv4**、**SSH 用户**（通常为 `root`）、**SSH 端口**、**SSH 私钥文件** 与 **known_hosts**。
+3. 确认服务参数：**TCP 端口** 默认 `443`，**伪装域名 (SNI)** 默认 `node-01.xingzhou.internal`（无需购买真实域名），**遥测网卡（可选）** 留空将自动读取服务器默认路由网卡以精确上报内核 fq 队列遥测。
+4. 点 **检查服务器**：临时上传校验二进制并核对主机名、架构（ARM64 / x86-64）、端口占用、已有部署状态及远端内核 **BBR 拥塞控制状态**（`内核 BBR 已开启` / `建议开启 BBR`），此步不安装服务。
+5. 点 **部署并导入**：
+   - 自动上传内置 `xz-server 0.5.0`、生成独立 ECDSA P-256 证书与 64 位十六进制 PSK、创建受限 `xingzhou-tls.service`（`DynamicUser=yes`、`LoadCredential` 传递私钥与 PSK、端口 < 1024 时仅授予 `CAP_NET_BIND_SERVICE`）并设为开机自启；若启动未就绪则自动完整回滚清理。
+   - 随后经加密 SSH 标准输出在内存中直接拉回 `tls-nodes.json`，核对 `Host / Port / SNI / CertSHA256` 并自动附带常用分流预设，直接加密写入本机 Windows DPAPI 保险库，清零内存并发送 `ack-tls` 回执立即销毁服务端待交付副本（**本机与服务端均不残留明文导出文件**）。
+6. 部署完成后，可在摘要卡片直接点 **测试出口** 验证实时 TLS 出口，或点 **查看节点** 回到首页一键连接。
+
+### AnyTLS 维护与恢复（图形界面）
+
+| 操作 | 实际影响 |
+| --- | --- |
+| 刷新 | 查询 `xingzhou-tls.service` 版本、TCP 端口、SNI、证书指纹、遥测网卡、内核 BBR、自启与交付状态，不重启服务。 |
+| 取回节点 | 处理首次安装后交付中断的情况：继续在内存中安全拉回 `tls-nodes.json` 并加密入库，收到匹配 `ack-tls` 回执后删除服务端待交付副本；已完成交付的凭据无法重新导出。 |
+| 测试出口 | 使用本机已加密保存的 AnyTLS 节点做真实 TLS 出口探活，不接管系统路由。 |
+| 重启服务 | 仅重启 `xingzhou-tls.service`，当前连接短暂中断，不重启 Linux。 |
+| 更新服务 | 原子切换至客户端内置 `0.5.0`（或更高版本）程序，保留上一版供回滚；**现有证书与 PSK 完整保留，客户端无需任何重新配置**。 |
+| 回滚 / 恢复上次版本 | 切回上一份已验证的 `xz-server` 程序并重启 `xingzhou-tls.service`，原有证书与 PSK 保持不变。 |
+| 卸载 | 需要二次确认。仅停止并移除 `xingzhou-tls.service`、证书/PSK、托管版本与自启链接，**绝不改动 SSH (22) 或 WireGuard / AmneziaWG 网关**；Windows 本机节点保留。 |
+
+> 若此前已在服务器手动部署或从其他设备迁移，可点击「服务器部署」顶部 **导入已有 tls-nodes.json** 直接导入，或点 **复制手动命令** 获取对应命令行。
+
+---
+
+## 二、AnyTLS 完整命令行参考（`xz-server` 0.5.0）
+
+如需在 Linux 主机手动操作，可上传发行包中的 `server/xz-server-linux-amd64`（x86_64）或 `server/xz-server-linux-arm64`（aarch64）至受保护目录，改名为 `xz-server` 并核对 `SHA256SUMS`。下方地址均为 RFC 5737 示例地址，请替换为自己的服务器 IPv4。
+
+### 1. 预检、安装与安全交付（与客户端一键部署同源）
+
+```sh
+chmod 700 xz-server
+./xz-server version
+sudo ./xz-server status-tls
+sudo ./xz-server plan-tls --host 192.0.2.45 --port 443 --sni node-01.xingzhou.internal
+sudo ./xz-server install-tls --host 192.0.2.45 --port 443 --sni node-01.xingzhou.internal
+```
+
+如需指定遥测网卡，可在 `plan-tls` / `install-tls` 后追加 `--wan-dev enp1s0`（留空则自动检测默认路由网卡）。
+
+通过一次性交付口令取回客户端配置并发送回执删除服务端副本：
+
+```sh
+STAMP='替换成 status-tls 或 install-tls 返回的 32 位部署状态标记'
+(umask 077 && set -C && sudo ./xz-server claim-tls --expect "$STAMP" > ./tls-nodes.json)
+```
+
+在 Windows 核对实收文件 SHA-256 并通过「导入 tls-nodes.json」加密保存后，发回回执移除服务端待交付副本：
+
+```sh
+RECEIPT='替换成 Windows 实收 tls-nodes.json 的 64 位小写 SHA-256'
+sudo ./xz-server ack-tls --expect "$STAMP" --receipt "$RECEIPT"
+sudo ./xz-server status-tls
+```
+
+### 2. AnyTLS 全部子命令一览
+
+| 子命令 | 用途 |
+| --- | --- |
+| `sudo ./xz-server status-tls` | 输出托管 AnyTLS 服务的完整 JSON 状态（版本、PID、TCP 端口、SNI、证书指纹、遥测网卡、BBR 状态、可回滚版本与待交付标记 `Stamp`）。 |
+| `sudo ./xz-server plan-tls --host 192.0.2.45 --port 443 --sni node-01.xingzhou.internal [--wan-dev enp1s0]` | 预检主机环境、TCP 端口占用、默认路由网卡与 BBR 状态，不写入磁盘、不安装服务。 |
+| `sudo ./xz-server install-tls --host 192.0.2.45 --port 443 --sni node-01.xingzhou.internal [--wan-dev enp1s0]` | 生成独立 ECDSA 证书、PSK 与待交付 `tls-nodes.json`，原子部署并启用 `xingzhou-tls.service`；失败自动完整回滚。 |
+| `sudo ./xz-server claim-tls --expect "$STAMP"` | 校验部署状态标记后向标准输出交付待取回的 `tls-nodes.json`（仅在未确认前可用）。 |
+| `sudo ./xz-server ack-tls --expect "$STAMP" --receipt "$RECEIPT"` | 校验 64 位小写 SHA-256 回执后立即删除服务端待交付 `tls-nodes.json` 副本。 |
+| `sudo ./xz-server restart-tls --expect "$STAMP"` | 安全重启 `xingzhou-tls.service` 并复核监听端口与进程状态。 |
+| `sudo ./xz-server upgrade-tls --expect "$STAMP"` | 在新版 `xz-server` 目录执行，原子升级二进制并保留上一版供回滚；保留原有证书与 PSK，客户端免重配。 |
+| `sudo ./xz-server rollback-tls --expect "$STAMP"` | 原子切回上一份已验证的 AnyTLS 二进制并重启服务（保留证书与 PSK）。 |
+| `sudo ./xz-server uninstall-tls --expect "$STAMP"` | 停止并彻底清理 `xingzhou-tls.service`、配置、凭据与托管二进制，绝不触碰 SSH 22 或 `xingzhou-connect.service`。 |
+| `sudo ./xz-server verify-tls` | 只读核验 `xingzhou-tls.service` 归属、运行进程、端口监听与文件完整性。 |
+| `./xz-server gen-tls-config --out-cert ./cert.pem --out-key ./key.pem --out-psk ./psk.hex --out-client-json ./tls-nodes.json --server 192.0.2.45 --port 443 --sni node-01.xingzhou.internal` | 仅在本地目录生成证书、PSK 与 `tls-nodes.json`，不改动 systemd。 |
+| `./xz-server serve-tls --listen :443 --cert ./cert.pem --key ./key.pem --psk-file ./psk.hex --wan-dev enp1s0` | 使用自建凭据在前台运行 TD-TLS-1 服务端。 |
+| `sudo journalctl -b -u xingzhou-tls.service -n 40 --no-pager` | 查看 `xingzhou-tls.service` 最近运行日志。 |
+
+AnyTLS 托管路径独立于 WG/AWG：配置位于 `/etc/xingzhou-tls/`，二进制位于 `/usr/local/lib/xingzhou-tls/`，单元为 `/etc/systemd/system/xingzhou-tls.service`。服务端默认启用公网目标白名单过滤（拒绝私网、回环、元数据与保留地址），并对未通过认证的连接返回静态 HTTPS 伪装页。
+
+---
+
+## 三、WireGuard / AmneziaWG：用 Windows 一键部署与升级
+
+1. 在 `Xingzhou.Connect.exe` → **服务器部署** 中，将协议切换为 **WireGuard** 或 **AmneziaWG**（端口自动切换为默认 UDP `51820`）。
+2. 填写服务器 IPv4、SSH 用户与端口、免密私钥、已核验 `known_hosts` 及 UDP 端口（`1024–65535`）。
+3. 点 **检查服务器**，核对返回的主机名、架构、端口和来源。若是首次部署可点 **部署并导入**；若检测到已有的 `0.1.0-preview.3`、`0.3.0`、`0.4.0`、`0.4.1` 或 `0.5.0` 部署，将显示当前版本与维护操作（更新服务 / 回滚 / 重启服务 / 卸载）。
+4. 私网部署可点 **测试通道**；公网节点可在连接页点 **测试出口**。
+
+### 从 `0.1.0-preview.3` / `0.3.0` / `0.4.0` / `0.4.1` 原地升级与回滚
+
+`0.5.0` 明确识别 `0.1.0-preview.3` 遗留的 systemd 模板（`LimitNOFILE=4096`）与当前模板（`LimitNOFILE=16384`），同时继续拒绝任何未知或被手工篡改的模板：
 
 - 升级事务将二进制、systemd 单元与 `managed.json` 登记记录绑定为一个原子切换，完整保留旧版二进制与旧版单元哈希（`PreviousUnitHash`）。
-- 升级中断或启动失败会自动中止待提交状态并恢复旧版；升级完成后可随时通过「回滚」安全切回 `0.1.0-preview.3`（恢复对应 `LimitNOFILE=4096` 单元），也可再次升级或卸载。
+- 升级中断或启动失败会自动中止待提交状态并恢复旧版；升级完成后可随时通过「回滚」安全切回上一版（若回滚至 `0.1.0-preview.3` 则自动恢复 `LimitNOFILE=4096` 单元），也可再次升级或卸载。
 
-### 两种网络环境
+### 两种网络环境（WG / AWG）
 
 | 环境 | 行为 |
 | --- | --- |
 | 私网直连 | 目标须为 RFC 1918 私网 IPv4。按 Windows 选路匹配同网段物理网卡地址并绑定该来源做 SSH 管理。服务仅监听所填局域网地址且仅接受该来源 IPv4。 |
 | 公网主机 | 使用提供给客户端的公网 IPv4。网关监听主机 IPv4 UDP 端口。云防火墙与主机防火墙由主机所有者管理。 |
 
-### 维护与恢复
-
-| 操作 | 实际影响 |
-| --- | --- |
-| 刷新 | 查询服务、版本、自启状态、进程和配对交付情况，不重启。 |
-| 取回节点 | 处理首次安装后交付中断的情况。收到匹配回执后移除服务器待交付副本；已完成交付的私钥无法重新导出。 |
-| 重启服务 | 仅重启行舟服务，连接短暂中断，不重启 Linux。 |
-| 更新服务 | 切换到客户端内置 `0.4.1` 程序并保留上一版供回滚（含旧版模板信息）。 |
-| 回滚 | 切换到上一份已验证程序与对应 systemd 单元，原有配对不变。 |
-| 卸载 | 需要确认。停止服务并删除配对、托管程序、单元、自启链接和记录；Windows 本机节点保留。 |
-
----
-
-## 二、AnyTLS (TD-TLS-1 · BBR) 服务端部署与维护
-
-`xz-server` `0.4.1` 内置完整的 TD-TLS-1 服务端与 systemd 生命周期命令，与 `xingzhou-connect.service`（WG/AWG）和 SSH 22 端口完全隔离。
-
-上传发行包中的 `server/xz-server-linux-amd64`（x86_64）或 `server/xz-server-linux-arm64`（aarch64）至受保护目录，改名为 `xz-server` 并核对 `SHA256SUMS`。下方地址均为 RFC 5737 示例地址，请替换为自己的服务器 IPv4。
-
-### 1. 一键安装托管服务（推荐）
-
-```sh
-chmod 700 xz-server
-./xz-server version
-sudo ./xz-server install-tls --host 192.0.2.45 --port 443 --sni node-01.xingzhou.internal --wan-dev enp1s0
-```
-
-- 自动生成 ECDSA P-256 自签证书、64 位十六进制 PSK 与 `xingzhou-contract/v1` 格式的客户端配置 `/etc/xingzhou-tls/tls-nodes.json`（权限 `0600`）。
-- 写入并启用独立受限单元 `/etc/systemd/system/xingzhou-tls.service`（`DynamicUser=yes`、`LoadCredential` 传递私钥与 PSK、仅在端口 < 1024 时授予 `CAP_NET_BIND_SERVICE`、禁止监听 22 端口）。
-- 若首次启动未就绪，自动完整回滚清理全部目录与单元。
-- 完成后通过已核验的 SCP/SFTP 取回 `/etc/xingzhou-tls/tls-nodes.json`，在 Windows 客户端首页点「导入 tls-nodes.json」即可一键加密接入。
-
-### 2. 仅生成凭据与客户端配置（不改动 systemd）
-
-```sh
-./xz-server gen-tls-config \
-  --out-cert ./cert.pem \
-  --out-key ./key.pem \
-  --out-psk ./psk.hex \
-  --out-client-json ./tls-nodes.json \
-  --server 192.0.2.45 \
-  --port 443 \
-  --sni node-01.xingzhou.internal
-```
-
-### 3. 核验状态、回滚与运行日志
-
-| 目的 | 命令 |
-| --- | --- |
-| 核验 AnyTLS 服务状态 | `sudo ./xz-server verify-tls` |
-| 回滚至上一版（单版本时安全卸载 `xingzhou-tls`） | `sudo ./xz-server rollback-tls` |
-| 手动前台运行（配合自建凭据） | `./xz-server serve-tls --listen :443 --cert ./cert.pem --key ./key.pem --psk-file ./psk.hex --wan-dev enp1s0` |
-| 查看最近运行日志 | `sudo journalctl -b -u xingzhou-tls.service -n 40 --no-pager` |
-
-AnyTLS 托管路径独立于 WG/AWG：配置位于 `/etc/xingzhou-tls/`，二进制位于 `/usr/local/lib/xingzhou-tls/`，单元为 `/etc/systemd/system/xingzhou-tls.service`。服务端默认启用公网目标白名单过滤（拒绝私网、回环、元数据与保留地址），并对未通过认证的连接返回静态 HTTPS 伪装页。
-
----
-
-## 三、WireGuard / AmneziaWG 手动命令行管理
+### WireGuard / AmneziaWG 手动命令行管理
 
 ```sh
 chmod 700 xz-server
@@ -101,28 +129,19 @@ sudo ./xz-server status
 
 私网模式需同时指定 `--host 192.168.42.20 --lan-source 192.168.42.21`。协议参数可选 `--mode awg`。
 
-### 手动取回一次性配置
-
 ```sh
 STAMP='替换成刚读到的部署状态标记'
 (umask 077 && set -C && sudo ./xz-server claim --expect "$STAMP" > ./client.conf)
-```
-
-在 Windows 核对实收文件 SHA-256 并导入加密保存后，发回回执以移除服务端待交付副本：
-
-```sh
 RECEIPT='替换成 Windows 实收文件的 64 位小写 SHA-256'
 sudo ./xz-server ack --expect "$STAMP" --receipt "$RECEIPT"
 sudo ./xz-server status
 ```
 
-### 常用维护命令（WG / AWG）
-
 | 目的 | 命令 |
 | --- | --- |
 | 核对安装 | `sudo ./xz-server status` |
 | 重启服务 | `sudo ./xz-server restart --expect "$STAMP"` |
-| 升级（兼容 0.1.0-preview.3） | 在新版目录核对摘要后执行 `sudo ./xz-server upgrade --expect "$STAMP"` |
+| 升级（兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1） | 在新版目录核对摘要后执行 `sudo ./xz-server upgrade --expect "$STAMP"` |
 | 回到上版 | `sudo ./xz-server rollback --expect "$STAMP"` |
 | 永久卸载 | `sudo ./xz-server uninstall --expect "$STAMP"` |
 | 查看最近日志 | `sudo journalctl -b -u xingzhou-connect.service -n 40 --no-pager` |

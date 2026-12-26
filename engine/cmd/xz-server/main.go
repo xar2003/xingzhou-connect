@@ -34,8 +34,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-const release = "0.4.1"
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | install-tls|verify-tls|rollback-tls [flags] | version")
+const release = "0.5.0"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls --expect STAMP | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -81,7 +81,7 @@ func command(args []string) error {
 		return runGenTLSConfig(args[1:])
 	case "serve-tls":
 		return runServeTLS(args[1:])
-	case "install-tls", "verify-tls", "rollback-tls":
+	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls":
 		return manageTLS(args)
 	}
 	if args[0] == "trial" && len(args) >= 3 {

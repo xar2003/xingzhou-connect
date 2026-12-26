@@ -113,7 +113,22 @@ internal static class ServiceUi
             Fill("SSH 私钥文件", t?.Identity ?? "");
             Fill("主机公钥记录  ·  known_hosts", t?.KnownHosts ?? "");
             Expect(Has("检查服务器") && !Has("部署并导入"), "field wiring and target reset");
-            if (dry) return;
+            if (dry)
+            {
+                protocol.SelectedIndex = 3;
+                Expect(Has("检查服务器") && !Has("部署并导入") && !Has("卸载"), "AnyTLS no write before inspection");
+                var tcpPortBox = Tree(Tree(panel).Single(e => AutomationProperties.GetName(e) == "TCP 端口")).OfType<TextBox>().Single();
+                Expect(tcpPortBox.Text == "443", "AnyTLS auto port switch to 443");
+                Fill("TCP 端口", "8443");
+                Fill("伪装域名 (SNI)", "edge.example.org");
+                Fill("遥测网卡", "enp1s0");
+                Expect(Has("检查服务器") && !Has("部署并导入") && !Has("卸载"), "AnyTLS field wiring and target reset");
+                Fill("TCP 端口", "443");
+                protocol.SelectedIndex = 0;
+                var udpPortBox = Tree(Tree(panel).Single(e => AutomationProperties.GetName(e) == "UDP 端口")).OfType<TextBox>().Single();
+                Expect(udpPortBox.Text == "51820", "WG auto port switch back to 51820");
+                return;
+            }
             await Press("检查服务器");
             Expect(Has("部署并导入") && Tree(panel).OfType<TextBlock>().Any(b => b.Text == name + "   /   " + arch), "target ready for installation");
             Fill("UDP 端口", "");

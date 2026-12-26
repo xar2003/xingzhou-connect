@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +21,28 @@ import (
 	"github.com/xar2003/xingzhou-connect/engine/internal/tdtls"
 )
 
+var tlsStartupFailed = errors.New("START_FAILED: could not verify the active AnyTLS image, privileges, TCP socket and enabled state")
+
 func tlsImagePath(i image) string { return tlsImagesDir + "/" + i.filename() }
+
+func detectBbrEnabled() bool {
+	raw, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(raw)) == "bbr"
+}
+
+func resolveWanDev(requested string) string {
+	if requested != "" && requested != "auto" {
+		return requested
+	}
+	raw, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return "enp1s0"
+	}
+	return parseDefaultRouteDev(raw)
+}
 
 func confirmTLSImage(i image) error {
 	if !i.valid() {
@@ -65,6 +85,10 @@ func getTLSUnit() (map[string]string, error) {
 
 func tlsUnitOwned(u map[string]string) bool {
 	return u["LoadState"] == "loaded" && u["FragmentPath"] == tlsUnitPath && u["DropInPaths"] == "" && u["NeedDaemonReload"] == "no" && u["Names"] == tlsServiceName
+}
+
+func tlsUnitOwnedPending(u map[string]string) bool {
+	return u["LoadState"] == "loaded" && u["FragmentPath"] == tlsUnitPath && u["DropInPaths"] == "" && u["Names"] == tlsServiceName
 }
 
 func tlsBootOwned() bool {
@@ -122,9 +146,17 @@ func ownsTCP(pid int, port uint16) bool {
 }
 
 func freeTLSLayout() error {
-	for _, path := range []string{tlsConfigDir, tlsImagesDir, tlsUnitPath, tlsBootLink, tlsUnitPath + ".d"} {
+	for _, path := range []string{
+		tlsConfigDir,
+		tlsImagesDir,
+		tlsUnitPath,
+		tlsBootLink,
+		tlsUnitPath + ".d",
+		"/run/systemd/system/" + tlsServiceName + ".d",
+		"/usr/lib/systemd/system/" + tlsServiceName + ".d",
+	} {
 		if !absent(path) {
-			return errors.New("CONFLICT: existing xingzhou-tls deployment or unit")
+			return errors.New("CONFLICT: existing xingzhou-tls deployment, unit or override")
 		}
 	}
 	u, e := getTLSUnit()
@@ -137,9 +169,13 @@ func freeTLSLayout() error {
 	return nil
 }
 
-func readTLSDeployment() (tlsRegistry, error) {
-	fail := func() (tlsRegistry, error) { return tlsRegistry{}, unsafeState }
-	if !ownedDir(tlsConfigDir, 0700) || !ownedDir(tlsImagesDir, 0755) || !absent(tlsUnitPath+".d") || (!absent(tlsBootLink) && !tlsBootOwned()) {
+func readTLSDeployment() (tlsRegistry, string, error) {
+	fail := func() (tlsRegistry, string, error) { return tlsRegistry{}, "", unsafeState }
+	if !ownedDir(tlsConfigDir, 0700) || !ownedDir(tlsImagesDir, 0755) ||
+		!absent(tlsUnitPath+".d") ||
+		!absent("/run/systemd/system/"+tlsServiceName+".d") ||
+		!absent("/usr/lib/systemd/system/"+tlsServiceName+".d") ||
+		(!absent(tlsBootLink) && !tlsBootOwned()) {
 		return fail()
 	}
 	raw, e := trustedFile(tlsRegistryPath, 0600, 8192, "")
@@ -150,16 +186,52 @@ func readTLSDeployment() (tlsRegistry, error) {
 	if e != nil {
 		return fail()
 	}
-	if _, err := trustedFile(tlsCertPath, 0644, 16384, m.CertHash); err != nil {
+	cfgFiles := map[string]bool{
+		"managed.json": true,
+		"cert.pem":     true,
+		"key.pem":      true,
+		"psk.hex":      true,
+	}
+	if m.ClientHash != "" {
+		cfgFiles["tls-nodes.json"] = true
+		v, err := trustedFile(tlsClientPath, 0600, 16384, m.ClientHash)
+		if err != nil {
+			return fail()
+		}
+		clear(v)
+	} else if !absent(tlsClientPath) {
+		// Backward compatibility with legacy 0.3.0/0.4.0/0.4.1 CLI installs
+		// where ClientHash is empty yet tls-nodes.json (0600) still exists.
+		v, err := trustedFile(tlsClientPath, 0600, 16384, "")
+		if err != nil {
+			return fail()
+		}
+		clear(v)
+		cfgFiles["tls-nodes.json"] = true
+	}
+	if !exact(tlsConfigDir, cfgFiles) {
 		return fail()
 	}
-	if _, err := trustedFile(tlsKeyPath, 0600, 16384, m.KeyHash); err != nil {
+	certPEM, err := trustedFile(tlsCertPath, 0644, 16384, m.CertHash)
+	if err != nil {
 		return fail()
 	}
-	if _, err := trustedFile(tlsPSKPath, 0600, 256, m.PSKHash); err != nil {
+	certSHA256, err := certFingerprintFromPEM(certPEM)
+	if err != nil {
 		return fail()
 	}
-	if _, err := trustedFile(tlsUnitPath, 0644, 16384, m.UnitHash); err != nil {
+	keyPEM, err := trustedFile(tlsKeyPath, 0600, 16384, m.KeyHash)
+	if err != nil {
+		return fail()
+	}
+	clear(keyPEM)
+	pskRaw, err := trustedFile(tlsPSKPath, 0600, 256, m.PSKHash)
+	if err != nil {
+		return fail()
+	}
+	clear(pskRaw)
+	unitBody, err := trustedFile(tlsUnitPath, 0644, 16384, "")
+	if err != nil || !m.acceptsUnitHash(digest(unitBody)) {
 		return fail()
 	}
 	bins := map[string]bool{"xz-server": true}
@@ -177,15 +249,19 @@ func readTLSDeployment() (tlsRegistry, error) {
 		return fail()
 	}
 	u, err := getTLSUnit()
-	if err != nil || !tlsUnitOwned(u) {
+	if err != nil || (m.Pending == nil && !tlsUnitOwned(u)) || (m.Pending != nil && !tlsUnitOwnedPending(u)) {
 		return fail()
 	}
-	return m, nil
+	return m, certSHA256, nil
 }
 
 func tlsRunning(u map[string]string, i image, port uint16) (int, bool) {
 	pid, e := strconv.Atoi(u["MainPID"])
 	if e != nil || pid < 2 || !tlsUnitOwned(u) || u["ActiveState"] != "active" || u["SubState"] != "running" {
+		return 0, false
+	}
+	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil || !restrictedTLSService(status, port) {
 		return 0, false
 	}
 	exe, e := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
@@ -195,8 +271,361 @@ func tlsRunning(u map[string]string, i image, port uint16) (int, bool) {
 	return pid, true
 }
 
+func tlsHealthy(i image, port uint16) (int, bool) {
+	u, e := getTLSUnit()
+	if e != nil || !tlsBootOwned() || u["UnitFileState"] != "enabled" {
+		return 0, false
+	}
+	return tlsRunning(u, i, port)
+}
+
+func restartTLSAndCheck(i image, port uint16) error {
+	if !tlsBootOwned() || confirmTLSImage(i) != nil {
+		return unsafeState
+	}
+	link, e := os.Readlink(tlsServiceBin)
+	u, err := getTLSUnit()
+	if e != nil || link != i.filename() || err != nil || !tlsUnitOwned(u) {
+		return unsafeState
+	}
+	if _, err = ctl("restart", tlsServiceName); err != nil {
+		return tlsStartupFailed
+	}
+	pid, ok := tlsHealthy(i, port)
+	if !ok {
+		return tlsStartupFailed
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if p, ok := tlsHealthy(i, port); !ok || p != pid {
+		return tlsStartupFailed
+	}
+	return nil
+}
+
+func showTLSReport() error {
+	m, certSHA256, err := readTLSDeployment()
+	if err != nil {
+		return err
+	}
+	u, e := getTLSUnit()
+	if e != nil || (m.Pending == nil && !tlsUnitOwned(u)) || (m.Pending != nil && !tlsUnitOwnedPending(u)) {
+		return unsafeState
+	}
+	pid, ok := tlsRunning(u, m.Current, m.Port)
+	r := tlsReport{
+		State:       "stopped",
+		ID:          m.ID,
+		Stamp:       m.stamp(),
+		Mode:        "tls",
+		Host:        m.Host,
+		Port:        m.Port,
+		SNI:         m.SNI,
+		CertSHA256:  certSHA256,
+		WanDev:      m.WanDev,
+		Version:     m.Current.Version,
+		SHA256:      m.Current.SHA256,
+		PID:         pid,
+		Active:      ok,
+		Enabled:     tlsBootOwned() && u["UnitFileState"] == "enabled",
+		CanClaim:    m.ClientHash != "",
+		Recoverable: m.Pending != nil,
+		BbrEnabled:  detectBbrEnabled(),
+	}
+	if m.Previous != nil {
+		r.Previous = m.Previous.Version
+		r.PreviousHash = m.Previous.SHA256
+	}
+	if ok && r.Enabled {
+		r.State = "ready"
+	}
+	if m.Pending != nil {
+		r.State = "recovery"
+	}
+	return printTLSReport(r)
+}
+
+func saveTLSRegistry(m tlsRegistry) error {
+	data, err := encode(m)
+	if err != nil {
+		return err
+	}
+	if _, err = parseTLSRegistry(data); err != nil {
+		return err
+	}
+	tmp := filepath.Join(tlsConfigDir, ".next-"+newID())
+	t := new(staged)
+	defer t.rollback()
+	if err = t.put(tmp, bytes.NewReader(data), 0600); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, tlsRegistryPath); err != nil {
+		return err
+	}
+	return syncDir(tlsConfigDir)
+}
+
+func selectTLSImage(i image) error {
+	if err := confirmTLSImage(i); err != nil {
+		return err
+	}
+	temp := filepath.Join(tlsImagesDir, ".next-"+newID())
+	if err := os.Symlink(i.filename(), temp); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, tlsServiceBin); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return syncDir(tlsImagesDir)
+}
+
+func writeTLSUnitFile(m tlsRegistry, unitHash string) error {
+	body := renderTLSUnit(m.Port, m.WanDev)
+	if digest([]byte(body)) != unitHash {
+		return unsafeState
+	}
+	dir := filepath.Dir(tlsUnitPath)
+	tmp := filepath.Join(dir, ".next-"+tlsServiceName+"-"+newID())
+	t := new(staged)
+	defer t.rollback()
+	if err := t.put(tmp, bytes.NewReader([]byte(body)), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, tlsUnitPath); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	if _, err := trustedFile(tlsUnitPath, 0644, 16384, unitHash); err != nil {
+		return err
+	}
+	if _, err := ctl("daemon-reload"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func finishTLSClaim(m tlsRegistry) error {
+	// Only the delivery copy is removed. The server TLS cert, key and PSK do not change.
+	old := m
+	m.ClientHash = ""
+	if e := saveTLSRegistry(m); e != nil {
+		return recovery
+	}
+	if e := os.Remove(tlsClientPath); e != nil {
+		_ = saveTLSRegistry(old)
+		return recovery
+	}
+	if syncDir(tlsConfigDir) != nil {
+		return recovery
+	}
+	return nil
+}
+
+func stopTLSOwned() error {
+	u, e := getTLSUnit()
+	if e != nil || !tlsUnitOwnedPending(u) {
+		return unsafeState
+	}
+	if _, e = ctl("stop", tlsServiceName); e != nil {
+		return recovery
+	}
+	u, e = getTLSUnit()
+	if e != nil || u["MainPID"] != "0" || !tlsUnitOwnedPending(u) || u["ActiveState"] != "inactive" && u["ActiveState"] != "failed" {
+		return recovery
+	}
+	if u["ActiveState"] == "failed" {
+		if _, e = ctl("reset-failed", tlsServiceName); e != nil {
+			return recovery
+		}
+	}
+	return nil
+}
+
+func removeTLSImage(i image) error {
+	if e := confirmTLSImage(i); e != nil {
+		return e
+	}
+	if err := os.Remove(tlsImagePath(i)); err != nil {
+		return err
+	}
+	return syncDir(tlsImagesDir)
+}
+
+func resumeTLSCurrent(m tlsRegistry) error {
+	if m.Pending == nil {
+		return unsafeState
+	}
+	if stopTLSOwned() != nil {
+		return recovery
+	}
+	unitBody, err := trustedFile(tlsUnitPath, 0644, 16384, "")
+	if err != nil {
+		return recovery
+	}
+	if digest(unitBody) != m.UnitHash {
+		if writeTLSUnitFile(m, m.UnitHash) != nil {
+			return recovery
+		}
+	} else if u, e := getTLSUnit(); e != nil || u["NeedDaemonReload"] != "no" {
+		if _, e := ctl("daemon-reload"); e != nil {
+			return recovery
+		}
+	}
+	if selectTLSImage(m.Current) != nil || restartTLSAndCheck(m.Current, m.Port) != nil {
+		return recovery
+	}
+	candidate := *m.Pending
+	aborted, err := m.abortPending()
+	if err != nil || saveTLSRegistry(aborted) != nil {
+		return recovery
+	}
+	if (aborted.Previous == nil || candidate != *aborted.Previous) && removeTLSImage(candidate) != nil {
+		return recovery
+	}
+	if _, _, err := readTLSDeployment(); err != nil {
+		return recovery
+	}
+	return nil
+}
+
+func replaceTLSImage(m tlsRegistry, rollback bool) error {
+	if !tlsBootOwned() {
+		return unsafeState
+	}
+	if m.Pending != nil {
+		if !rollback {
+			return recovery
+		}
+		return resumeTLSCurrent(m)
+	}
+	if !rollback {
+		if _, ok := tlsHealthy(m.Current, m.Port); !ok {
+			return errors.New("UNHEALTHY: upgrade requires a working baseline")
+		}
+	}
+	var pending tlsRegistry
+	var err error
+	if rollback {
+		if m.Previous == nil {
+			return errors.New("NO_ROLLBACK: no previous image")
+		}
+		pending, err = m.beginRollback()
+		if err != nil {
+			return err
+		}
+	} else {
+		info, src, e := installerImage()
+		if e != nil {
+			return e
+		}
+		defer src.Close()
+		targetUnit := m.expectedUnitHash()
+		if info == m.Current && m.UnitHash == targetUnit {
+			return nil
+		}
+		if m.Previous != nil && info.SHA256 == m.Previous.SHA256 {
+			return errors.New("USE_ROLLBACK: this build is the previous image")
+		}
+		tx := new(staged)
+		if tx.put(tlsImagePath(info), src, 0755) != nil || confirmTLSImage(info) != nil || syncDir(tlsImagesDir) != nil {
+			tx.rollback()
+			return errors.New("STAGING: candidate failed integrity verification")
+		}
+		pending, err = m.beginUpgrade(info, targetUnit)
+		if err != nil {
+			tx.rollback()
+			return err
+		}
+	}
+	if saveTLSRegistry(pending) != nil {
+		return recovery
+	}
+	if pending.PendingUnitHash != "" {
+		if writeTLSUnitFile(pending, pending.PendingUnitHash) != nil {
+			if resumeTLSCurrent(pending) != nil {
+				return recovery
+			}
+			return errors.New("UPDATE_ROLLED_BACK: unit update failed; previous image verified and restored")
+		}
+	}
+	candidate := *pending.Pending
+	if selectTLSImage(candidate) != nil || restartTLSAndCheck(candidate, pending.Port) != nil {
+		if resumeTLSCurrent(pending) != nil {
+			return recovery
+		}
+		return errors.New("UPDATE_ROLLED_BACK: startup failed; previous image verified and restored")
+	}
+	next, e := pending.commit()
+	if e != nil || saveTLSRegistry(next) != nil {
+		return recovery
+	}
+	if m.Previous != nil && *m.Previous != next.Current && removeTLSImage(*m.Previous) != nil {
+		return recovery
+	}
+	if _, _, e = readTLSDeployment(); e != nil {
+		return recovery
+	}
+	return nil
+}
+
+func uninstallTLS(expected tlsRegistry) error {
+	m, _, e := readTLSDeployment()
+	if e != nil || m.stamp() != expected.stamp() {
+		return unsafeState
+	}
+	if e = stopTLSOwned(); e != nil {
+		return e
+	}
+	if !absent(tlsBootLink) {
+		if !tlsBootOwned() || os.Remove(tlsBootLink) != nil || syncDir(wantsDir) != nil {
+			return recovery
+		}
+	}
+	if os.Remove(tlsUnitPath) != nil || syncDir(filepath.Dir(tlsUnitPath)) != nil {
+		return recovery
+	}
+	if _, e = ctl("daemon-reload"); e != nil {
+		return recovery
+	}
+	u, err := getTLSUnit()
+	if err != nil || u["LoadState"] != "not-found" || u["ActiveState"] != "inactive" {
+		return recovery
+	}
+	if os.Remove(tlsServiceBin) != nil {
+		return recovery
+	}
+	for _, i := range m.images() {
+		if removeTLSImage(i) != nil {
+			return recovery
+		}
+	}
+	if os.Remove(tlsImagesDir) != nil {
+		return recovery
+	}
+	if m.ClientHash != "" || !absent(tlsClientPath) {
+		if os.Remove(tlsClientPath) != nil {
+			return recovery
+		}
+	}
+	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsRegistryPath, tlsConfigDir} {
+		if os.Remove(p) != nil {
+			return recovery
+		}
+	}
+	if syncDir(filepath.Dir(tlsImagesDir)) != nil || syncDir(filepath.Dir(tlsConfigDir)) != nil {
+		return recovery
+	}
+	if freeTLSLayout() != nil {
+		return recovery
+	}
+	return nil
+}
+
 func removeTLSDeployment(m tlsRegistry) error {
 	_, _ = ctl("stop", tlsServiceName)
+	_, _ = ctl("reset-failed", tlsServiceName)
 	if !absent(tlsBootLink) && tlsBootOwned() {
 		_ = os.Remove(tlsBootLink)
 		_ = syncDir(wantsDir)
@@ -217,255 +646,290 @@ func removeTLSDeployment(m tlsRegistry) error {
 	return freeTLSLayout()
 }
 
+func installTLS(opts tlsInstallOpts) (err error) {
+	if err = freeTLSLayout(); err != nil {
+		return err
+	}
+	if tcpPortBusy(opts.Port) {
+		return errors.New("PORT_BUSY: chosen TCP port is already in use")
+	}
+	wanDev := resolveWanDev(opts.WanDev)
+	gen, err := tdtls.GenerateConfig(tdtls.GenConfigParams{
+		SNI:    opts.SNI,
+		Server: opts.Host.String(),
+		Port:   int(opts.Port),
+		NodeID: opts.NodeID,
+		Label:  opts.Label,
+	})
+	if err != nil {
+		return err
+	}
+	defer clear(gen.KeyPEM)
+	defer clear(gen.ClientJSON)
+	info, self, err := installerImage()
+	if err != nil {
+		return err
+	}
+	defer self.Close()
+	unitBody := renderTLSUnit(opts.Port, wanDev)
+	pskBody := []byte(gen.PSKHex + "\n")
+	defer clear(pskBody)
+	m := tlsRegistry{
+		Schema:     1,
+		ID:         newID(),
+		Host:       opts.Host.String(),
+		Port:       opts.Port,
+		SNI:        opts.SNI,
+		WanDev:     wanDev,
+		Current:    info,
+		CertHash:   digest(gen.CertPEM),
+		KeyHash:    digest(gen.KeyPEM),
+		PSKHash:    digest(pskBody),
+		UnitHash:   digest([]byte(unitBody)),
+		ClientHash: digest(gen.ClientJSON),
+	}
+	regBytes, err := encode(m)
+	if err != nil {
+		return err
+	}
+	if _, err = parseTLSRegistry(regBytes); err != nil {
+		return err
+	}
+	tx := new(staged)
+	committed := false
+	defer func() {
+		if !committed {
+			tx.rollback()
+			for _, p := range tx.files {
+				if !absent(p) {
+					err = recovery
+					return
+				}
+			}
+		}
+	}()
+	if err = makeFolder(tlsConfigDir, 0700, tx); err != nil {
+		return err
+	}
+	if err = makeFolder(tlsImagesDir, 0755, tx); err != nil {
+		return err
+	}
+	for _, v := range []struct {
+		dst  string
+		r    io.Reader
+		mode os.FileMode
+	}{
+		{tlsCertPath, bytes.NewReader(gen.CertPEM), 0644},
+		{tlsKeyPath, bytes.NewReader(gen.KeyPEM), 0600},
+		{tlsPSKPath, bytes.NewReader(pskBody), 0600},
+		{tlsClientPath, bytes.NewReader(gen.ClientJSON), 0600},
+		{tlsRegistryPath, bytes.NewReader(regBytes), 0600},
+		{tlsImagePath(info), self, 0755},
+		{tlsUnitPath, strings.NewReader(unitBody), 0644},
+	} {
+		if err = tx.put(v.dst, v.r, v.mode); err != nil {
+			return errors.New("STAGING: could not write managed AnyTLS files")
+		}
+	}
+	if err = os.Symlink(info.filename(), tlsServiceBin); err != nil {
+		return err
+	}
+	tx.files = append(tx.files, tlsServiceBin)
+	for _, d := range []string{tlsConfigDir, tlsImagesDir, filepath.Dir(tlsUnitPath)} {
+		if err = syncDir(d); err != nil {
+			return err
+		}
+	}
+	committed = true
+	if _, err = ctl("daemon-reload"); err == nil {
+		if _, _, err = readTLSDeployment(); err == nil {
+			if err = os.Symlink(tlsUnitPath, tlsBootLink); err == nil {
+				if err = syncDir(wantsDir); err == nil {
+					if _, err = ctl("daemon-reload"); err == nil {
+						err = restartTLSAndCheck(info, opts.Port)
+					}
+				}
+			}
+		}
+	}
+	if err != nil {
+		if cleanupErr := removeTLSDeployment(m); cleanupErr != nil {
+			return recovery
+		}
+		return errors.New("INSTALL_TLS_ROLLED_BACK: activation failed; removed attempt and verified absence")
+	}
+	return nil
+}
+
 func manageTLS(args []string) error {
 	if len(args) == 0 {
 		return usage
 	}
-	if err := systemBase(); err != nil {
+	action := args[0]
+	var (
+		opts    tlsInstallOpts
+		expect  string
+		receipt string
+		err     error
+	)
+	switch action {
+	case "status-tls", "verify-tls":
+		if len(args) != 1 {
+			return usage
+		}
+	case "plan-tls", "install-tls":
+		if opts, err = parseTLSInstall(args[1:]); err != nil {
+			return err
+		}
+	case "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls":
+		if expect, receipt, err = parseTLSChange(args); err != nil {
+			return err
+		}
+	default:
+		return usage
+	}
+	if err = systemBase(); err != nil {
 		return err
 	}
 	syscall.Umask(0022)
-	action := args[0]
-	if action != "verify-tls" {
-		unlock, err := lockManager()
-		if err != nil {
-			return err
+	if action != "status-tls" && action != "verify-tls" && action != "plan-tls" {
+		unlock, e := lockManager()
+		if e != nil {
+			return e
 		}
 		defer unlock()
+		// A disappearing SSH session must not skip commit or rollback.
 		signal.Ignore(syscall.SIGHUP, syscall.SIGPIPE)
 	}
 
 	switch action {
-	case "install-tls":
-		opts, err := parseTLSInstall(args[1:])
-		if err != nil {
-			return err
+	case "status-tls", "verify-tls":
+		if absent(tlsRegistryPath) {
+			if err = freeTLSLayout(); err != nil {
+				return err
+			}
+			return printTLSReport(tlsReport{State: "absent"})
 		}
-		if err := freeTLSLayout(); err != nil {
+		return showTLSReport()
+
+	case "plan-tls":
+		if err = freeTLSLayout(); err != nil {
 			return err
 		}
 		if tcpPortBusy(opts.Port) {
 			return errors.New("PORT_BUSY: chosen TCP port is already in use")
 		}
-		gen, err := tdtls.GenerateConfig(tdtls.GenConfigParams{
-			SNI:    opts.SNI,
-			Server: opts.Host.String(),
-			Port:   int(opts.Port),
-			NodeID: opts.NodeID,
-			Label:  opts.Label,
-		})
-		if err != nil {
-			return err
-		}
-		defer clear(gen.KeyPEM)
-		info, self, err := installerImage()
-		if err != nil {
-			return err
-		}
-		defer self.Close()
-		unitBody := renderTLSUnit(opts.Port, opts.WanDev)
-		pskBody := []byte(gen.PSKHex + "\n")
-		defer clear(pskBody)
-		m := tlsRegistry{
-			Schema:   1,
-			ID:       newID(),
-			Host:     opts.Host.String(),
-			Port:     opts.Port,
-			SNI:      opts.SNI,
-			WanDev:   opts.WanDev,
-			Current:  info,
-			CertHash: digest(gen.CertPEM),
-			KeyHash:  digest(gen.KeyPEM),
-			PSKHash:  digest(pskBody),
-			UnitHash: digest([]byte(unitBody)),
-		}
-		regBytes, err := encode(m)
-		if err != nil {
-			return err
-		}
-		tx := new(staged)
-		committed := false
-		defer func() {
-			if !committed {
-				tx.rollback()
-			}
-		}()
-		if err := makeFolder(tlsConfigDir, 0700, tx); err != nil {
-			return err
-		}
-		if err := makeFolder(tlsImagesDir, 0755, tx); err != nil {
-			return err
-		}
-		for _, v := range []struct {
-			dst  string
-			r    io.Reader
-			mode os.FileMode
-		}{
-			{tlsCertPath, bytes.NewReader(gen.CertPEM), 0644},
-			{tlsKeyPath, bytes.NewReader(gen.KeyPEM), 0600},
-			{tlsPSKPath, bytes.NewReader(pskBody), 0600},
-			{tlsClientPath, bytes.NewReader(gen.ClientJSON), 0600},
-			{tlsRegistryPath, bytes.NewReader(regBytes), 0600},
-			{tlsImagePath(info), self, 0755},
-			{tlsUnitPath, strings.NewReader(unitBody), 0644},
-		} {
-			if err := tx.put(v.dst, v.r, v.mode); err != nil {
-				return errors.New("STAGING: could not write managed AnyTLS files")
-			}
-		}
-		if err := os.Symlink(info.filename(), tlsServiceBin); err != nil {
-			return err
-		}
-		tx.files = append(tx.files, tlsServiceBin)
-		for _, d := range []string{tlsConfigDir, tlsImagesDir, filepath.Dir(tlsUnitPath)} {
-			if err := syncDir(d); err != nil {
-				return err
-			}
-		}
-		committed = true
-		if _, err = ctl("daemon-reload"); err == nil {
-			if _, err = readTLSDeployment(); err == nil {
-				if err = os.Symlink(tlsUnitPath, tlsBootLink); err == nil {
-					if err = syncDir(wantsDir); err == nil {
-						if _, err = ctl("daemon-reload"); err == nil {
-							if _, err = ctl("restart", tlsServiceName); err == nil {
-								time.Sleep(1100 * time.Millisecond)
-								u, uerr := getTLSUnit()
-								if uerr != nil {
-									err = uerr
-								} else if _, ok := tlsRunning(u, info, opts.Port); !ok {
-									err = startupFailed
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		if err != nil {
-			if cleanupErr := removeTLSDeployment(m); cleanupErr != nil {
-				return recovery
-			}
-			return errors.New("INSTALL_TLS_ROLLED_BACK: activation failed; removed attempt and verified absence")
-		}
-		return json.NewEncoder(os.Stdout).Encode(tlsReport{
-			State:      "ready",
-			ID:         m.ID,
-			Host:       m.Host,
-			Port:       m.Port,
-			SNI:        m.SNI,
-			CertSHA256: gen.CertSHA256,
-			Version:    m.Current.Version,
-			SHA256:     m.Current.SHA256,
-			Active:     true,
-			Enabled:    true,
+		wanDev := resolveWanDev(opts.WanDev)
+		return printTLSReport(tlsReport{
+			State:      "planned",
+			Mode:       "tls",
+			Host:       opts.Host.String(),
+			Port:       opts.Port,
+			SNI:        opts.SNI,
+			WanDev:     wanDev,
+			Version:    release,
+			BbrEnabled: detectBbrEnabled(),
 		})
 
-	case "verify-tls":
-		if len(args) != 1 {
-			return usage
-		}
-		if absent(tlsRegistryPath) {
-			if err := freeTLSLayout(); err != nil {
-				return err
-			}
-			return json.NewEncoder(os.Stdout).Encode(tlsReport{State: "absent"})
-		}
-		m, err := readTLSDeployment()
-		if err != nil {
+	case "install-tls":
+		if err = installTLS(opts); err != nil {
 			return err
 		}
-		u, err := getTLSUnit()
-		if err != nil || !tlsUnitOwned(u) {
+		return showTLSReport()
+	}
+
+	m, _, err := readTLSDeployment()
+	if err != nil {
+		return err
+	}
+	if action == "rollback-tls" && expect == "" {
+		// Legacy bare CLI rollback-tls: recover pending, roll back to previous,
+		// or remove a single-version deployment cleanly without touching SSH/WG.
+		if m.Pending != nil {
+			if err = resumeTLSCurrent(m); err != nil {
+				return err
+			}
+			return showTLSReport()
+		}
+		if m.Previous != nil {
+			if err = replaceTLSImage(m, true); err != nil {
+				return err
+			}
+			return showTLSReport()
+		}
+		if err = removeTLSDeployment(m); err != nil {
+			return recovery
+		}
+		return printTLSReport(tlsReport{State: "absent"})
+	}
+
+	if m.stamp() != expect {
+		return stale
+	}
+	if m.Pending != nil && action != "rollback-tls" {
+		return recovery
+	}
+	switch action {
+	case "claim-tls":
+		if m.ClientHash == "" {
+			return errors.New("NO_PENDING_CLIENT")
+		}
+		st, e := os.Stdout.Stat()
+		if e != nil || st.Mode()&os.ModeCharDevice != 0 {
+			return errors.New("PIPE_REQUIRED: client material cannot be printed to the terminal")
+		}
+		data, e := trustedFile(tlsClientPath, 0600, 16384, m.ClientHash)
+		if e != nil {
+			return e
+		}
+		defer clear(data)
+		_, e = os.Stdout.Write(data)
+		return e
+
+	case "ack-tls":
+		if m.ClientHash == "" {
+			return errors.New("NO_PENDING_CLIENT")
+		}
+		if receipt != m.ClientHash {
+			return errors.New("BAD_RECEIPT")
+		}
+		if err = finishTLSClaim(m); err != nil {
+			return err
+		}
+		return showTLSReport()
+
+	case "restart-tls":
+		if !tlsBootOwned() {
 			return unsafeState
 		}
-		pid, ok := tlsRunning(u, m.Current, m.Port)
-		enabled := tlsBootOwned() && u["UnitFileState"] == "enabled"
-		state := "stopped"
-		if ok && enabled {
-			state = "ready"
-		}
-		return json.NewEncoder(os.Stdout).Encode(tlsReport{
-			State:   state,
-			ID:      m.ID,
-			Host:    m.Host,
-			Port:    m.Port,
-			SNI:     m.SNI,
-			Version: m.Current.Version,
-			SHA256:  m.Current.SHA256,
-			Active:  ok,
-			Enabled: enabled,
-			PID:     pid,
-		})
-
-	case "rollback-tls":
-		if len(args) != 1 {
-			return usage
-		}
-		m, err := readTLSDeployment()
-		if err != nil {
+		if err = restartTLSAndCheck(m.Current, m.Port); err != nil {
 			return err
 		}
-		if m.Previous == nil {
-			// Single-version deployment: stop and remove xingzhou-tls cleanly without
-			// touching SSH 22 or xingzhou-connect.service.
-			if err := removeTLSDeployment(m); err != nil {
-				return recovery
+		return showTLSReport()
+
+	case "upgrade-tls":
+		if err = replaceTLSImage(m, false); err != nil {
+			return err
+		}
+		return showTLSReport()
+
+	case "rollback-tls":
+		if m.Pending != nil {
+			if err = resumeTLSCurrent(m); err != nil {
+				return err
 			}
-			return json.NewEncoder(os.Stdout).Encode(tlsReport{State: "absent"})
+		} else {
+			if err = replaceTLSImage(m, true); err != nil {
+				return err
+			}
 		}
-		prev := *m.Previous
-		temp := filepath.Join(tlsImagesDir, ".next-"+newID())
-		if err := os.Symlink(prev.filename(), temp); err != nil {
-			return recovery
+		return showTLSReport()
+
+	case "uninstall-tls":
+		if err = uninstallTLS(m); err != nil {
+			return err
 		}
-		if err := os.Rename(temp, tlsServiceBin); err != nil {
-			_ = os.Remove(temp)
-			return recovery
-		}
-		_ = syncDir(tlsImagesDir)
-		if _, err := ctl("restart", tlsServiceName); err != nil {
-			return recovery
-		}
-		time.Sleep(1100 * time.Millisecond)
-		u, err := getTLSUnit()
-		if err != nil {
-			return recovery
-		}
-		pid, ok := tlsRunning(u, prev, m.Port)
-		if !ok {
-			return recovery
-		}
-		old := m.Current
-		m.Current = prev
-		m.Previous = &old
-		m.Pending = nil
-		regBytes, err := encode(m)
-		if err != nil {
-			return recovery
-		}
-		tmp := filepath.Join(tlsConfigDir, ".next-"+newID())
-		t := new(staged)
-		defer t.rollback()
-		if err := t.put(tmp, bytes.NewReader(regBytes), 0600); err != nil {
-			return recovery
-		}
-		if err := os.Rename(tmp, tlsRegistryPath); err != nil {
-			return recovery
-		}
-		_ = syncDir(tlsConfigDir)
-		return json.NewEncoder(os.Stdout).Encode(tlsReport{
-			State:   "ready",
-			ID:      m.ID,
-			Host:    m.Host,
-			Port:    m.Port,
-			SNI:     m.SNI,
-			Version: m.Current.Version,
-			SHA256:  m.Current.SHA256,
-			Active:  true,
-			Enabled: tlsBootOwned() && u["UnitFileState"] == "enabled",
-			PID:     pid,
-		})
+		return printTLSReport(tlsReport{State: "absent"})
 
 	default:
 		return usage

@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -28,9 +33,11 @@ const (
 )
 
 var (
-	tlsHostRE   = regexp.MustCompile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}$")
-	tlsWanDevRE = regexp.MustCompile("^[a-zA-Z0-9._-]{1,32}$")
-	tlsNodeIDRE = regexp.MustCompile("^[a-zA-Z0-9._-]{1,48}$")
+	tlsHostRE        = regexp.MustCompile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}$")
+	tlsWanDevRE      = regexp.MustCompile("^[a-zA-Z0-9._-]{1,32}$")
+	tlsNodeIDRE      = regexp.MustCompile("^[a-zA-Z0-9._-]{1,48}$")
+	reservedDNSIP    = netip.MustParseAddr("1.1.1.1")
+	reservedClientIP = netip.MustParseAddr("10.99.0.2")
 )
 
 type tlsInstallOpts struct {
@@ -42,21 +49,32 @@ type tlsInstallOpts struct {
 	Label  string
 }
 
+func validTLSHost(ip netip.Addr) bool {
+	if !ip.IsValid() || !ip.Is4() || !ip.IsGlobalUnicast() {
+		return false
+	}
+	b := ip.As4()
+	if b[0] == 0 || b[0] >= 224 {
+		return false
+	}
+	return ip != reservedDNSIP && ip != reservedClientIP
+}
+
 func parseTLSInstall(args []string) (tlsInstallOpts, error) {
 	var o tlsInstallOpts
 	fs := flag.NewFlagSet("install-tls", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	hostStr := fs.String("host", "", "server public IPv4")
+	hostStr := fs.String("host", "", "server IPv4")
 	portVal := fs.Int("port", 443, "TCP listen port (cannot be 22)")
 	sni := fs.String("sni", "node-01.xingzhou.internal", "TLS SNI hostname")
-	wanDev := fs.String("wan-dev", "enp1s0", "WAN device for fq telemetry")
+	wanDev := fs.String("wan-dev", "auto", "WAN device for fq telemetry (auto or interface name)")
 	nodeID := fs.String("node-id", "node-01", "node id")
 	label := fs.String("label", "Xingzhou Node 01 (TD-TLS-1)", "node display label")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return o, errors.New("usage: xz-server install-tls --host IPv4 [--port 443 --sni HOST --wan-dev DEV --node-id ID --label LABEL]")
+		return o, errors.New("usage: xz-server plan-tls|install-tls --host IPv4 [--port 443 --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL]")
 	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(*hostStr))
-	if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ip.As4()[0] == 0 || ip.As4()[0] >= 224 {
+	if err != nil || !validTLSHost(ip) {
 		return o, errors.New("invalid --host IPv4 address")
 	}
 	if *portVal < 1 || *portVal > 65535 || *portVal == 22 {
@@ -67,7 +85,7 @@ func parseTLSInstall(args []string) (tlsInstallOpts, error) {
 		return o, errors.New("invalid --sni hostname")
 	}
 	cleanDev := strings.TrimSpace(*wanDev)
-	if !tlsWanDevRE.MatchString(cleanDev) {
+	if cleanDev != "auto" && (!tlsWanDevRE.MatchString(cleanDev) || cleanDev[0] == '-') {
 		return o, errors.New("invalid --wan-dev interface name")
 	}
 	cleanID := strings.TrimSpace(*nodeID)
@@ -85,6 +103,29 @@ func parseTLSInstall(args []string) (tlsInstallOpts, error) {
 	o.NodeID = cleanID
 	o.Label = cleanLabel
 	return o, nil
+}
+
+func parseTLSChange(a []string) (string, string, error) {
+	if len(a) == 0 {
+		return "", "", usage
+	}
+	if a[0] == "rollback-tls" && len(a) == 1 {
+		return "", "", nil
+	}
+	if len(a) < 3 || a[1] != "--expect" || !hexID.MatchString(a[2]) {
+		return "", "", usage
+	}
+	switch a[0] {
+	case "ack-tls":
+		if len(a) == 5 && a[3] == "--receipt" && hexHash.MatchString(a[4]) {
+			return a[2], a[4], nil
+		}
+	case "claim-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls":
+		if len(a) == 3 {
+			return a[2], "", nil
+		}
+	}
+	return "", "", usage
 }
 
 // renderTLSUnit generates the hardened systemd unit for xingzhou-tls.service.
@@ -138,6 +179,77 @@ WantedBy=multi-user.target
 `, tlsCertPath, tlsKeyPath, tlsPSKPath, tlsServiceBin, port, wanDev, caps, caps)
 }
 
+// Verify live process privilege restrictions for xingzhou-tls.service.
+// Privileged ports (< 1024) allow CAP_NET_BIND_SERVICE (bit 10) and nothing else;
+// unprivileged ports (>= 1024) require strictly zero effective capabilities.
+func restrictedTLSService(procStatus []byte, port uint16) bool {
+	if port == 0 {
+		return false
+	}
+	var nonroot, capsOK, noGain bool
+	for _, row := range strings.Split(string(procStatus), "\n") {
+		f := strings.Fields(row)
+		if len(f) == 0 {
+			continue
+		}
+		switch f[0] {
+		case "Uid:":
+			nonroot = false
+			if len(f) == 5 && f[1] == f[2] && f[1] == f[3] && f[1] == f[4] {
+				uid, err := strconv.ParseUint(f[1], 10, 32)
+				nonroot = err == nil && uid > 0
+			}
+		case "CapEff:":
+			capsOK = false
+			if len(f) == 2 && len(f[1]) > 0 {
+				capEff, err := strconv.ParseUint(f[1], 16, 64)
+				if err == nil {
+					if port < 1024 {
+						capsOK = capEff == 0 || capEff == (1<<10)
+					} else {
+						capsOK = capEff == 0
+					}
+				}
+			}
+		case "NoNewPrivs:":
+			noGain = len(f) == 2 && f[1] == "1"
+		}
+	}
+	return nonroot && capsOK && noGain
+}
+
+// certFingerprintFromPEM computes the uppercase SHA-256 hex digest of the first
+// PEM CERTIFICATE block's DER bytes, matching tdtls.GenerateConfig byte-for-byte.
+func certFingerprintFromPEM(certPEM []byte) (string, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 {
+		return "", unsafeState
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return strings.ToUpper(hex.EncodeToString(sum[:])), nil
+}
+
+// parseDefaultRouteDev parses Linux /proc/net/route and returns the first UP
+// default-route non-loopback interface name, or "enp1s0" if none is found.
+func parseDefaultRouteDev(procNetRoute []byte) string {
+	for _, line := range strings.Split(string(procNetRoute), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[1] != "00000000" {
+			continue
+		}
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if err != nil || flags&0x1 == 0 {
+			continue
+		}
+		dev := f[0]
+		if dev == "lo" || dev == "auto" || dev[0] == '-' || !tlsWanDevRE.MatchString(dev) {
+			continue
+		}
+		return dev
+	}
+	return "enp1s0"
+}
+
 type tlsRegistry struct {
 	Schema            int
 	ID                string
@@ -151,6 +263,46 @@ type tlsRegistry struct {
 	KeyHash           string
 	PSKHash           string
 	UnitHash          string
+	ClientHash        string `json:",omitempty"`
+	PreviousUnitHash  string `json:",omitempty"`
+	PendingUnitHash   string `json:",omitempty"`
+}
+
+func (m tlsRegistry) stamp() string {
+	raw, _ := json.Marshal(m)
+	return digest(raw)[:32]
+}
+
+func (m tlsRegistry) expectedUnitHash() string {
+	return digest([]byte(renderTLSUnit(m.Port, m.WanDev)))
+}
+
+func (m tlsRegistry) isKnownUnitHash(hash string) bool {
+	return hash == m.expectedUnitHash()
+}
+
+func (m tlsRegistry) effectivePreviousUnitHash() string {
+	if m.PreviousUnitHash != "" {
+		return m.PreviousUnitHash
+	}
+	return m.UnitHash
+}
+
+func (m tlsRegistry) effectivePendingUnitHash() string {
+	if m.PendingUnitHash != "" {
+		return m.PendingUnitHash
+	}
+	return m.UnitHash
+}
+
+func (m tlsRegistry) acceptsUnitHash(hash string) bool {
+	if !m.isKnownUnitHash(hash) {
+		return false
+	}
+	if hash == m.UnitHash {
+		return true
+	}
+	return m.Pending != nil && m.PendingUnitHash != "" && hash == m.PendingUnitHash
 }
 
 func parseTLSRegistry(data []byte) (tlsRegistry, error) {
@@ -158,19 +310,93 @@ func parseTLSRegistry(data []byte) (tlsRegistry, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || !hexID.MatchString(m.ID) ||
-		!m.Current.valid() || m.Port == 0 || m.Port == 22 || !tlsHostRE.MatchString(m.SNI) || !tlsWanDevRE.MatchString(m.WanDev) ||
-		!hexHash.MatchString(m.CertHash) || !hexHash.MatchString(m.KeyHash) || !hexHash.MatchString(m.PSKHash) {
+		!m.Current.valid() || m.Port == 0 || m.Port == 22 ||
+		len(m.SNI) == 0 || len(m.SNI) > 253 || !tlsHostRE.MatchString(m.SNI) ||
+		!tlsWanDevRE.MatchString(m.WanDev) || m.WanDev == "auto" || m.WanDev[0] == '-' ||
+		!hexHash.MatchString(m.CertHash) || !hexHash.MatchString(m.KeyHash) || !hexHash.MatchString(m.PSKHash) ||
+		(m.ClientHash != "" && !hexHash.MatchString(m.ClientHash)) {
 		return tlsRegistry{}, unsafeState
 	}
-	if m.UnitHash != digest([]byte(renderTLSUnit(m.Port, m.WanDev))) {
+	ip, err := netip.ParseAddr(m.Host)
+	if err != nil || !validTLSHost(ip) || ip.String() != m.Host {
 		return tlsRegistry{}, unsafeState
 	}
-	if m.Previous != nil && (!m.Previous.valid() || m.Previous.SHA256 == m.Current.SHA256) {
+	if !m.isKnownUnitHash(m.UnitHash) {
 		return tlsRegistry{}, unsafeState
 	}
-	if m.Pending != nil && (!m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256) {
+	if m.Previous == nil && m.PreviousUnitHash != "" || m.Pending == nil && m.PendingUnitHash != "" {
 		return tlsRegistry{}, unsafeState
 	}
+	if m.Previous != nil {
+		if !m.Previous.valid() || m.Previous.SHA256 == m.Current.SHA256 {
+			return tlsRegistry{}, unsafeState
+		}
+		if m.PreviousUnitHash != "" && !m.isKnownUnitHash(m.PreviousUnitHash) {
+			return tlsRegistry{}, unsafeState
+		}
+	}
+	if m.Pending != nil {
+		if !m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256 ||
+			m.Previous != nil && m.Previous.SHA256 == m.Pending.SHA256 && *m.Previous != *m.Pending {
+			return tlsRegistry{}, unsafeState
+		}
+		if m.PendingUnitHash != "" && !m.isKnownUnitHash(m.PendingUnitHash) {
+			return tlsRegistry{}, unsafeState
+		}
+	}
+	return m, nil
+}
+
+func (m tlsRegistry) beginUpgrade(candidate image, targetUnitHash string) (tlsRegistry, error) {
+	if m.Pending != nil || !candidate.valid() || candidate.SHA256 == m.Current.SHA256 || !m.isKnownUnitHash(targetUnitHash) {
+		return m, unsafeState
+	}
+	c := candidate
+	m.Pending = &c
+	if targetUnitHash != m.UnitHash {
+		m.PendingUnitHash = targetUnitHash
+	} else {
+		m.PendingUnitHash = ""
+	}
+	return m, nil
+}
+
+func (m tlsRegistry) beginRollback() (tlsRegistry, error) {
+	if m.Pending != nil || m.Previous == nil {
+		return m, unsafeState
+	}
+	return m.beginUpgrade(*m.Previous, m.effectivePreviousUnitHash())
+}
+
+func (m tlsRegistry) abortPending() (tlsRegistry, error) {
+	if m.Pending == nil {
+		return m, unsafeState
+	}
+	m.Pending = nil
+	m.PendingUnitHash = ""
+	return m, nil
+}
+
+func (m tlsRegistry) commit() (tlsRegistry, error) {
+	if m.Pending == nil || !m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256 {
+		return m, unsafeState
+	}
+	nextUnit := m.effectivePendingUnitHash()
+	if !m.isKnownUnitHash(nextUnit) {
+		return m, unsafeState
+	}
+	old := m.Current
+	oldUnit := m.UnitHash
+	m.Current = *m.Pending
+	m.Previous = &old
+	m.UnitHash = nextUnit
+	if oldUnit != nextUnit {
+		m.PreviousUnitHash = oldUnit
+	} else {
+		m.PreviousUnitHash = ""
+	}
+	m.Pending = nil
+	m.PendingUnitHash = ""
 	return m, nil
 }
 
@@ -185,15 +411,26 @@ func (m tlsRegistry) images() map[string]image {
 }
 
 type tlsReport struct {
-	State      string
-	ID         string
-	Host       string
-	Port       uint16
-	SNI        string
-	CertSHA256 string
-	Version    string
-	SHA256     string
-	Active     bool
-	Enabled    bool
-	PID        int
+	State        string
+	ID           string `json:",omitempty"`
+	Stamp        string `json:",omitempty"`
+	Mode         string `json:",omitempty"`
+	Host         string `json:",omitempty"`
+	Source       string `json:",omitempty"`
+	Version      string `json:",omitempty"`
+	SHA256       string `json:",omitempty"`
+	Previous     string `json:",omitempty"`
+	PreviousHash string `json:",omitempty"`
+	SNI          string `json:",omitempty"`
+	CertSHA256   string `json:",omitempty"`
+	WanDev       string `json:",omitempty"`
+	Port         uint16 `json:",omitempty"`
+	PID          int    `json:",omitempty"`
+	Active       bool   `json:",omitempty"`
+	Enabled      bool   `json:",omitempty"`
+	CanClaim     bool   `json:",omitempty"`
+	Recoverable  bool   `json:",omitempty"`
+	BbrEnabled   bool   `json:",omitempty"`
 }
+
+func printTLSReport(r tlsReport) error { return json.NewEncoder(os.Stdout).Encode(r) }
