@@ -169,6 +169,8 @@ await BrowserTests.Verify(split, Check);
 Console.WriteLine($"PASS two private browser channels, frame isolation, disconnect ({assertions})");
 await CoreV020Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.2.0 import, storage, failover, tray gate, zero-secret health journal ({assertions})");
+await CoreV030Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.3.0 AnyTLS, telemetry, diagnostics, Codex R1-R16 ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.
@@ -191,7 +193,7 @@ try
         var engine = new Engine(parts);
         Check(Directory.GetFiles(storage.Folder("engines")).Length == 0, "lazy setup");
         string exe = parts.Prepare("wg");
-        Check(parts.Installed("wg") && !parts.Installed("awg") && !parts.Installed("tcp"), "only selected engine extracted");
+        Check(parts.Installed("wg") && !parts.Installed("awg") && !parts.Installed("tcp") && !parts.Installed("tls"), "only selected engine extracted");
         await engine.Check(split);
         Console.WriteLine("PASS automatic WG setup, offline engine check");
         parts.Prepare("awg", Path.Combine(package, "xz-awg.zip"));
@@ -199,10 +201,25 @@ try
         string raw = Path.Combine(package, "..", "engines", "xz-tcp.exe");
         Check(parts.IdentifyPackage(raw) == "tcp", "dropped exe");
         Check(parts.IdentifyPackage(Path.Combine(package, "xz-awg.zip")) == "awg", "dropped zip");
+        Check(parts.IdentifyPackage(Path.Combine(package, "xz-tls.zip")) == "tls", "dropped tls zip");
         parts.Prepare("tcp", raw);
         Check(parts.Installed("tcp"), "local compatible image");
+        parts.Prepare("tls", Path.Combine(package, "xz-tls.zip"));
+        Check(parts.Installed("tls"), "local compatible tls image");
+        var tlsNode = new Node
+        {
+            Name = "测试TLS",
+            Protocol = Protocol.AnyTls,
+            Host = "198.51.100.10",
+            Port = 443,
+            TlsSni = "edge.example.org",
+            TlsCertSha256 = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+            TlsPskHex = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))
+        };
+        await engine.Check(tlsNode);
         Refuse(() => parts.Prepare("tcp", exe), "wrong mode");
         Refuse(() => parts.Prepare("wg", Path.Combine(package, "xz-awg.zip")), "wrong package");
+        Refuse(() => parts.Prepare("tls", Path.Combine(package, "xz-wg.zip")), "wrong tls package");
         string wrong = Path.Combine(root, "fake.zip");
         File.WriteAllText(wrong, "not a package");
         Refuse(() => parts.IdentifyPackage(wrong), "fake dropped zip");
@@ -211,11 +228,31 @@ try
         Check(Components.VendorHint("amneziawg.exe") == Protocol.AmneziaWG, "vendor hint");
         Check(Components.VendorHint("wrong.exe") == null, "unknown vendor");
         Check(parts.Installed("wg"), "failure did not overwrite good binary");
-        using (var s = File.OpenWrite(exe)) { s.WriteByte(0); }
-        Refuse(() => parts.OpenVerified("wg"), "mutated exe");
-        parts.Prepare("wg", Path.Combine(package, "xz-wg.zip"));
-        Check(parts.Installed("wg"), "repair via verified manual package");
-        Console.WriteLine($"PASS manual ZIP/EXE, vendor hints, integrity and repair ({assertions} assertions)");
+
+        // R16: Run tamper & repair on an isolated, never-launched copy so AV/process handles cannot flake.
+        string repairRoot = Path.Combine(Path.GetTempPath(), "xingzhou-tests-repair-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var repairStorage = new Storage(repairRoot);
+            var repairParts = new Components(repairStorage, n => File.OpenRead(Path.Combine(package, n)));
+            string isolatedExe = repairParts.Prepare("wg");
+            using (var s = File.OpenWrite(isolatedExe)) { s.WriteByte(0); }
+            Refuse(() => repairParts.OpenVerified("wg"), "mutated isolated exe");
+            repairParts.Prepare("wg", Path.Combine(package, "xz-wg.zip"));
+            Check(repairParts.Installed("wg"), "repair isolated copy via verified manual package");
+        }
+        finally
+        {
+            foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "" })
+            {
+                string folder = Path.Combine(repairRoot, leaf);
+                if (!Directory.Exists(folder)) continue;
+                Storage.NoLink(folder);
+                foreach (string item in Directory.EnumerateFiles(folder)) { Storage.NoLink(item); File.Delete(item); }
+                Directory.Delete(folder, false);
+            }
+        }
+        Console.WriteLine($"PASS manual ZIP/EXE, xz-tls, vendor hints, isolated integrity and repair ({assertions} assertions)");
     }
     else
     {

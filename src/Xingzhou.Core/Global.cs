@@ -11,3 +11,5 @@ global using System.Security.Cryptography;
 global using System.Security.Principal;
 global using System.Text.RegularExpressions;
 global using System.Runtime.InteropServices;
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Xingzhou.Tests")]

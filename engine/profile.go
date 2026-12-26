@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"golang.org/x/crypto/ssh"
@@ -18,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.2.0-preview.1"
+const version = "0.3.0"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -35,6 +36,9 @@ type profile struct {
 	MTU, Keepalive                                    int
 	Parameters                                        map[string]string
 	User, HostKey, SSHKey                             string
+	TlsSni, TlsCertSha256, TlsPskHex                  string
+	TlsMinIdle, TlsMaxIdle, TlsIdleTimeoutSec         int
+	TlsPaddingMin, TlsPaddingMax                      int
 	Uplink, Source                                    string
 	Index                                             int
 	Apps, Sites                                       []routeRule
@@ -71,6 +75,8 @@ var paramName = regexp.MustCompile("^(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5])$")
 var numRange = regexp.MustCompile("^[0-9]{1,10}(-[0-9]{1,10})?$")
 var process = regexp.MustCompile("(?i)^[^:*?\"<>/|\\\\\\x00-\\x1f]{1,160}\\.exe$")
 var domain = regexp.MustCompile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,62}$")
+var upperHex64 = regexp.MustCompile("^[0-9A-F]{64}$")
+var hex64 = regexp.MustCompile("^[0-9a-fA-F]{64}$")
 
 func validCPS(v string) bool {
 	if len(v) == 0 || len(v) > 1024 || strings.TrimSpace(v) == "" {
@@ -108,6 +114,37 @@ func (p profile) validate() error {
 		}
 	}
 	if len(p.Uplink) > 256 || strings.ContainsAny(p.Uplink, "\r\n\x00") || p.Index < 0 {
+		return invalid
+	}
+	if p.Mode == "tls" {
+		if p.Address != "" || p.PrivateKey != "" || p.PublicKey != "" || p.PresharedKey != "" ||
+			len(p.Parameters) > 0 || p.User != "" || p.HostKey != "" || p.SSHKey != "" {
+			return invalid
+		}
+		if len(p.TlsSni) == 0 || len(p.TlsSni) > 253 || !domain.MatchString(strings.ToLower(p.TlsSni)) {
+			return invalid
+		}
+		if !upperHex64.MatchString(p.TlsCertSha256) || !hex64.MatchString(p.TlsPskHex) {
+			return invalid
+		}
+		psk, e := hex.DecodeString(p.TlsPskHex)
+		if e != nil || len(psk) != 32 || bytes.Equal(psk, make([]byte, 32)) {
+			clear(psk)
+			return invalid
+		}
+		clear(psk)
+		if p.TlsMinIdle < 0 || p.TlsMinIdle > 16 || p.TlsMaxIdle < 1 || p.TlsMaxIdle > 32 || p.TlsMinIdle > p.TlsMaxIdle {
+			return invalid
+		}
+		if p.TlsIdleTimeoutSec < 15 || p.TlsIdleTimeoutSec > 600 {
+			return invalid
+		}
+		if p.TlsPaddingMin < 0 || p.TlsPaddingMin > 1024 || p.TlsPaddingMax < 0 || p.TlsPaddingMax > 1024 || p.TlsPaddingMin > p.TlsPaddingMax {
+			return invalid
+		}
+		return nil
+	}
+	if p.TlsSni != "" || p.TlsCertSha256 != "" || p.TlsPskHex != "" {
 		return invalid
 	}
 	if p.Mode == "tcp" {
@@ -209,7 +246,7 @@ func decision(r obj, via string) obj {
 	return r
 }
 func (p profile) tunMTU() int {
-	if p.Mode != "tcp" && p.MTU > 0 && p.MTU < 1380 {
+	if p.Mode != "tcp" && p.Mode != "tls" && p.MTU > 0 && p.MTU < 1380 {
 		return p.MTU
 	}
 	return 1380

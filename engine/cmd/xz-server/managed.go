@@ -79,6 +79,8 @@ type registry struct {
 	Current                          image
 	Previous, Pending                *image
 	ConfigHash, UnitHash, ClientHash string
+	PreviousUnitHash                 string `json:",omitempty"`
+	PendingUnitHash                  string `json:",omitempty"`
 }
 
 func (m registry) stamp() string {
@@ -90,26 +92,99 @@ func parseRegistry(data []byte) (registry, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || m.Schema != 1 || !hexID.MatchString(m.ID) || !m.Current.valid() ||
-		!hexHash.MatchString(m.ConfigHash) || m.UnitHash != digest([]byte(unit)) || m.ClientHash != "" && !hexHash.MatchString(m.ClientHash) {
+		!hexHash.MatchString(m.ConfigHash) || !isKnownUnitHash(m.UnitHash) || m.ClientHash != "" && !hexHash.MatchString(m.ClientHash) {
 		return registry{}, unsafeState
 	}
-	if m.Previous != nil && (!m.Previous.valid() || m.Previous.SHA256 == m.Current.SHA256) {
+	if m.Previous == nil && m.PreviousUnitHash != "" || m.Pending == nil && m.PendingUnitHash != "" {
 		return registry{}, unsafeState
 	}
-	if m.Pending != nil && (!m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256 ||
-		m.Previous != nil && m.Previous.SHA256 == m.Pending.SHA256 && *m.Previous != *m.Pending) {
-		return registry{}, unsafeState
+	if m.Previous != nil {
+		if !m.Previous.valid() || m.Previous.SHA256 == m.Current.SHA256 {
+			return registry{}, unsafeState
+		}
+		if m.PreviousUnitHash != "" && !isKnownUnitHash(m.PreviousUnitHash) {
+			return registry{}, unsafeState
+		}
 	}
+	if m.Pending != nil {
+		if !m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256 ||
+			m.Previous != nil && m.Previous.SHA256 == m.Pending.SHA256 && *m.Previous != *m.Pending {
+			return registry{}, unsafeState
+		}
+		if m.PendingUnitHash != "" && !isKnownUnitHash(m.PendingUnitHash) {
+			return registry{}, unsafeState
+		}
+	}
+	return m, nil
+}
+func (m registry) effectivePreviousUnitHash() string {
+	if m.PreviousUnitHash != "" {
+		return m.PreviousUnitHash
+	}
+	return m.UnitHash
+}
+func (m registry) effectivePendingUnitHash() string {
+	if m.PendingUnitHash != "" {
+		return m.PendingUnitHash
+	}
+	return m.UnitHash
+}
+func (m registry) acceptsUnitHash(hash string) bool {
+	if !isKnownUnitHash(hash) {
+		return false
+	}
+	if hash == m.UnitHash {
+		return true
+	}
+	return m.Pending != nil && m.PendingUnitHash != "" && hash == m.PendingUnitHash
+}
+func (m registry) beginUpgrade(candidate image, targetUnitHash string) (registry, error) {
+	if m.Pending != nil || !candidate.valid() || candidate.SHA256 == m.Current.SHA256 || !isKnownUnitHash(targetUnitHash) {
+		return m, unsafeState
+	}
+	c := candidate
+	m.Pending = &c
+	if targetUnitHash != m.UnitHash {
+		m.PendingUnitHash = targetUnitHash
+	} else {
+		m.PendingUnitHash = ""
+	}
+	return m, nil
+}
+func (m registry) beginRollback() (registry, error) {
+	if m.Pending != nil || m.Previous == nil {
+		return m, unsafeState
+	}
+	return m.beginUpgrade(*m.Previous, m.effectivePreviousUnitHash())
+}
+func (m registry) abortPending() (registry, error) {
+	if m.Pending == nil {
+		return m, unsafeState
+	}
+	m.Pending = nil
+	m.PendingUnitHash = ""
 	return m, nil
 }
 func (m registry) commit() (registry, error) {
 	if m.Pending == nil || !m.Pending.valid() || m.Pending.SHA256 == m.Current.SHA256 {
 		return m, unsafeState
 	}
+	nextUnit := m.effectivePendingUnitHash()
+	if !isKnownUnitHash(nextUnit) {
+		return m, unsafeState
+	}
 	old := m.Current
+	oldUnit := m.UnitHash
 	m.Current = *m.Pending
 	m.Previous = &old
+	m.UnitHash = nextUnit
+	if oldUnit != nextUnit {
+		m.PreviousUnitHash = oldUnit
+	} else {
+		m.PreviousUnitHash = ""
+	}
 	m.Pending = nil
+	m.PendingUnitHash = ""
 	return m, nil
 }
 func (m registry) images() map[string]image {

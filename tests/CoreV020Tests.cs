@@ -301,14 +301,14 @@ static class CoreV020Tests
             check(r1.Action == "STAY" && sup.ActiveLane == "backup" && sup.ConsecutivePrimaryReturns == 1, "v020 return requires 2 consecutive passes (1/2)");
 
             primaryHealthy = false;
-            clock += 10_000;
+            clock += 15_000;
             var rFail = await sup.OnHealthAsync(Ok(40));
             check(rFail.Action == "STAY" && sup.ConsecutivePrimaryReturns == 0, "v020 primary probe fail resets return count");
 
             primaryHealthy = true;
-            clock += 10_000;
+            clock += 15_000;
             var r2a = await sup.OnHealthAsync(Ok(40));
-            clock += 10_000;
+            clock += 15_000;
             var r2b = await sup.OnHealthAsync(Ok(40));
             check(r2a.Action == "STAY" && r2b.Action == "RETURNED" && sup.ActiveLane == "primary" &&
                   switchedLanes.SequenceEqual(["backup", "primary"]), "v020 2 consecutive primary passes trigger verified return");
@@ -338,10 +338,13 @@ static class CoreV020Tests
             var d2 = await sup.OnHealthAsync(Fail());
             check(d2.Action == "HELD" && backupProbes == 2 && sup.CooldownUntilMs == 64_000 + 120_000, "v020 failed preflight cooldown escalates to 120s");
 
+            // Advance without triggering >60s sleep-jump reset (realistic periodic retry cadence).
+            for (int step = 0; step < 3; step++) { clock += 30_000; await sup.OnHealthAsync(Fail()); }
             clock = 64_000 + 120_000; // t = 184_000
             var d3 = await sup.OnHealthAsync(Fail());
             check(d3.Action == "HELD" && backupProbes == 3 && sup.CooldownUntilMs == 184_000 + 300_000, "v020 failed preflight cooldown escalates to 300s");
 
+            for (int step = 0; step < 9; step++) { clock += 30_000; await sup.OnHealthAsync(Fail()); }
             clock = 184_000 + 300_000; // t = 484_000
             var d4 = await sup.OnHealthAsync(Fail());
             check(d4.Action == "HELD" && backupProbes == 4 && sup.CooldownUntilMs == 484_000 + 300_000, "v020 failed preflight cooldown caps at 300s");
@@ -367,6 +370,7 @@ static class CoreV020Tests
             check(rb1.Action == "ROLLED_BACK" && sup.ActiveLane == "primary" &&
                   calls.SequenceEqual(["backup", "primary"]) && sup.CooldownUntilMs == 8_000 + 120_000, "v020 failed receipt rolls back + 120s cooldown");
 
+            for (int step = 0; step < 3; step++) { clock += 30_000; await sup.OnHealthAsync(Fail()); }
             clock = 8_000 + 120_000; // t = 128_000
             var rb2 = await sup.OnHealthAsync(Fail());
             check(rb2.Action == "ROLLED_BACK" && sup.ActiveLane == "primary" &&
@@ -510,7 +514,7 @@ static class CoreV020Tests
         string summaryPath = journal.ExportSummary(exportDir);
         string summaryText = File.ReadAllText(summaryPath, Encoding.UTF8);
         check(Regex.IsMatch(Path.GetFileName(summaryPath), @"\Adiagnostic-summary-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?\.txt\z"), "v020 diagnostic summary filename format");
-        check(summaryText.Contains("Version: 0.2.0-preview.1") && summaryText.Contains("CountsByKind:") &&
+        check(summaryText.Contains("Version: " + XingzhouContract.ClientVersion) && summaryText.Contains("CountsByKind:") &&
               summaryText.Contains("CountsByState:") && summaryText.Contains("CountsByLane:") &&
               summaryText.Contains("RecentEvents (last 60):"), "v020 diagnostic summary sections");
         foreach (string secret in forbidden)

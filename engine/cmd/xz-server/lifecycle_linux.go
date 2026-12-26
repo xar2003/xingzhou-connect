@@ -97,7 +97,7 @@ func showReport() error {
 		return err
 	}
 	u, e := getUnit()
-	if e != nil || !unitOwned(u) {
+	if e != nil || (m.Pending == nil && !unitOwned(u)) || (m.Pending != nil && !unitOwnedPending(u)) {
 		return unsafeState
 	}
 	pid, ok := running(u, m.Current, c)
@@ -121,14 +121,14 @@ func showReport() error {
 }
 func stopOwned() error {
 	u, e := getUnit()
-	if e != nil || !unitOwned(u) {
+	if e != nil || !unitOwnedPending(u) {
 		return unsafeState
 	}
 	if _, e = ctl("stop", serviceName); e != nil {
 		return recovery
 	}
 	u, e = getUnit()
-	if e != nil || u["MainPID"] != "0" || !unitOwned(u) || u["ActiveState"] != "inactive" && u["ActiveState"] != "failed" {
+	if e != nil || u["MainPID"] != "0" || !unitOwnedPending(u) || u["ActiveState"] != "inactive" && u["ActiveState"] != "failed" {
 		return recovery
 	}
 	if u["ActiveState"] == "failed" {
@@ -151,19 +151,34 @@ func resumeCurrent(m registry, c gateway.Config) error {
 	if m.Pending == nil {
 		return unsafeState
 	}
-	if stopOwned() != nil || selectImage(m.Current) != nil || restartAndCheck(m.Current, c) != nil {
+	if stopOwned() != nil {
+		return recovery
+	}
+	unitBody, err := trustedFile(unitPath, 0644, 16384, "")
+	if err != nil {
+		return recovery
+	}
+	if digest(unitBody) != m.UnitHash {
+		if writeUnitFile(m.UnitHash) != nil {
+			return recovery
+		}
+	} else if u, e := getUnit(); e != nil || u["NeedDaemonReload"] != "no" {
+		if _, e := ctl("daemon-reload"); e != nil {
+			return recovery
+		}
+	}
+	if selectImage(m.Current) != nil || restartAndCheck(m.Current, c) != nil {
 		return recovery
 	}
 	candidate := *m.Pending
-	m.Pending = nil
-	if saveRegistry(m) != nil {
+	aborted, err := m.abortPending()
+	if err != nil || saveRegistry(aborted) != nil {
 		return recovery
 	}
-	if (m.Previous == nil || candidate != *m.Previous) && removeImage(candidate) != nil {
+	if (aborted.Previous == nil || candidate != *aborted.Previous) && removeImage(candidate) != nil {
 		return recovery
 	}
-	_, _, err := readDeployment()
-	if err != nil {
+	if _, _, err := readDeployment(); err != nil {
 		return recovery
 	}
 	return nil
@@ -183,17 +198,24 @@ func replaceImage(m registry, c gateway.Config, rollback bool) error {
 			return errors.New("UNHEALTHY: upgrade requires a working baseline")
 		}
 	}
-	candidate := m.Previous
-	if rollback && candidate == nil {
-		return errors.New("NO_ROLLBACK: no previous image")
-	}
-	if !rollback {
+	var pending registry
+	var err error
+	if rollback {
+		if m.Previous == nil {
+			return errors.New("NO_ROLLBACK: no previous image")
+		}
+		pending, err = m.beginRollback()
+		if err != nil {
+			return err
+		}
+	} else {
 		info, src, e := installerImage()
 		if e != nil {
 			return e
 		}
 		defer src.Close()
-		if info == m.Current {
+		targetUnit := currentUnitHash()
+		if info == m.Current && m.UnitHash == targetUnit {
 			return nil
 		}
 		if m.Previous != nil && info.SHA256 == m.Previous.SHA256 {
@@ -204,21 +226,33 @@ func replaceImage(m registry, c gateway.Config, rollback bool) error {
 			tx.rollback()
 			return errors.New("STAGING: candidate failed integrity verification")
 		}
-		candidate = &info
+		pending, err = m.beginUpgrade(info, targetUnit)
+		if err != nil {
+			tx.rollback()
+			return err
+		}
 	}
-	m.Pending = candidate
-	if saveRegistry(m) != nil {
+	if saveRegistry(pending) != nil {
 		return recovery
 	}
-	// The invariant above makes a failed service start reversible with the
-	// last good binary and exactly the same credential and client identity.
-	if selectImage(*candidate) != nil || restartAndCheck(*candidate, c) != nil {
-		if resumeCurrent(m, c) != nil {
+	// The invariant above makes a failed unit or binary activation reversible
+	// with the last good unit template, binary, credential, and client identity.
+	if pending.PendingUnitHash != "" {
+		if writeUnitFile(pending.PendingUnitHash) != nil {
+			if resumeCurrent(pending, c) != nil {
+				return recovery
+			}
+			return errors.New("UPDATE_ROLLED_BACK: unit update failed; previous image verified and restored")
+		}
+	}
+	candidate := *pending.Pending
+	if selectImage(candidate) != nil || restartAndCheck(candidate, c) != nil {
+		if resumeCurrent(pending, c) != nil {
 			return recovery
 		}
 		return errors.New("UPDATE_ROLLED_BACK: startup failed; previous image verified and restored")
 	}
-	next, e := m.commit()
+	next, e := pending.commit()
 	if e != nil || saveRegistry(next) != nil {
 		return recovery
 	}

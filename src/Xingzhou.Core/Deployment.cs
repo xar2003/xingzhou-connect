@@ -54,6 +54,9 @@ public sealed record DeploymentPlan(DeployTarget Target, string Name, string Arc
 
 public sealed class Deployment(Storage storage, Components parts, Func<string, Stream> imageSource)
 {
+    // R11: Built-in server gateway only forwards public destinations; warn when private DNS is configured.
+    public static string? CheckDnsCompatibility(Node node) => Validation.PrivateDnsGatewayWarning(node);
+
     public static Stream Embedded(Assembly asm, string arch) =>
         asm.GetManifestResourceStream("server.xz-server-linux-" + arch) ?? throw new InputError("缺少内置服务器程序，请使用完整版本。");
     public static byte[] ReadImage(Stream source, string arch)

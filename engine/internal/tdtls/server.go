@@ -1,0 +1,584 @@
+package tdtls
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	DefaultMaxSessions = 256
+	DefaultIdleTimeout = 180 * time.Second
+	tcpDialTimeout     = 10 * time.Second
+	udpIdleTimeout     = 60 * time.Second
+	handshakeTimeout   = 10 * time.Second
+)
+
+type ServerConfig struct {
+	Cert         tls.Certificate
+	PSK          []byte
+	MaxSessions  int
+	IdleTimeout  time.Duration
+	WanDev       string
+	AllowPrivate bool
+	DialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
+	ListenPacket func(ctx context.Context, network, addr string) (net.PacketConn, error)
+}
+
+type Server struct {
+	cfg            ServerConfig
+	tlsCfg         *tls.Config
+	sem            chan struct{}
+	telem          *telemCollector
+	startedAt      time.Time
+	activeSessions atomic.Int64
+	totalSessions  atomic.Uint64
+	totalStreams   atomic.Uint64
+	wg             sync.WaitGroup
+}
+
+func NewServer(cfg ServerConfig) (*Server, error) {
+	if len(cfg.PSK) != 32 {
+		return nil, errors.New("psk must be 32 bytes")
+	}
+	if cfg.MaxSessions <= 0 {
+		cfg.MaxSessions = DefaultMaxSessions
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = DefaultIdleTimeout
+	}
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"h2", "http/1.1"},
+		Certificates: []tls.Certificate{cfg.Cert},
+	}
+	return &Server{
+		cfg:       cfg,
+		tlsCfg:    tlsCfg,
+		sem:       make(chan struct{}, cfg.MaxSessions),
+		telem:     newTelemCollector(cfg.WanDev),
+		startedAt: time.Now(),
+	}, nil
+}
+
+func (s *Server) ActiveSessions() int64 { return s.activeSessions.Load() }
+func (s *Server) TotalSessions() uint64 { return s.totalSessions.Load() }
+func (s *Server) TotalStreams() uint64  { return s.totalStreams.Load() }
+
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		rawConn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				s.wg.Wait()
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			s.wg.Wait()
+			return err
+		}
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			_ = rawConn.Close()
+			continue
+		}
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer func() { <-s.sem }()
+			s.handleConn(ctx, c)
+		}(rawConn)
+	}
+}
+
+func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
+	defer rawConn.Close()
+
+	tcpConn, _ := rawConn.(*net.TCPConn)
+	if tcpConn != nil {
+		_ = tcpConn.SetNoDelay(true)
+		_ = tcpConn.SetKeepAlive(true)
+		_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
+	}
+
+	tlsConn := tls.Server(rawConn, s.tlsCfg)
+	defer tlsConn.Close()
+
+	hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
+	err := tlsConn.HandshakeContext(hsCtx)
+	hsCancel()
+	if err != nil {
+		return
+	}
+	cs := tlsConn.ConnectionState()
+	if cs.Version != tls.VersionTLS13 {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	ekm, err := cs.ExportKeyingMaterial(EKMLabel, nil, 32)
+	if err != nil {
+		return
+	}
+	expectedMAC := computeAuthHMAC(s.cfg.PSK, ekm)
+
+	// Read and verify TD-TLS-1 auth header; any mismatch or active probe gets a
+	// realistic nginx HTTP/1.1 200 OK decoy page and clean close.
+	_ = tlsConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	var magic [4]byte
+	if _, err := io.ReadFull(tlsConn, magic[:]); err != nil {
+		return
+	}
+	if magic != AuthMagic {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	var authMeta [34]byte
+	if _, err := io.ReadFull(tlsConn, authMeta[:]); err != nil {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	gotMAC := authMeta[:32]
+	padLen := int(binary.BigEndian.Uint16(authMeta[32:34]))
+	if padLen < AuthPadMin || padLen > AuthPadMax {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	var padBuf [AuthPadMax]byte
+	if _, err := io.ReadFull(tlsConn, padBuf[:padLen]); err != nil {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	if !hmac.Equal(gotMAC, expectedMAC) {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+
+	// Send auth success response with random padding in a single write.
+	respPad := randomPadLen(RespPadMin, RespPadMax)
+	resp := make([]byte, 4+2+respPad)
+	copy(resp[0:4], AuthOKMagic[:])
+	binary.BigEndian.PutUint16(resp[4:6], uint16(respPad))
+	_, _ = rand.Read(resp[6:])
+	_ = tlsConn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	if _, err := tlsConn.Write(resp); err != nil {
+		return
+	}
+	_ = tlsConn.SetDeadline(time.Time{})
+
+	s.activeSessions.Add(1)
+	s.totalSessions.Add(1)
+	defer s.activeSessions.Add(-1)
+
+	s.sessionLoop(ctx, tlsConn, tcpConn)
+}
+
+func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *net.TCPConn) {
+	var cmdHdr [3]byte
+	var padDiscard [CmdPadMax]byte
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = tlsConn.SetReadDeadline(time.Now().Add(s.cfg.IdleTimeout))
+		if _, err := io.ReadFull(tlsConn, cmdHdr[:]); err != nil {
+			return
+		}
+		cmd := cmdHdr[0]
+		padLen := int(binary.BigEndian.Uint16(cmdHdr[1:3]))
+		if padLen > CmdPadMax {
+			return
+		}
+		if padLen > 0 {
+			if _, err := io.ReadFull(tlsConn, padDiscard[:padLen]); err != nil {
+				return
+			}
+		}
+		_ = tlsConn.SetReadDeadline(time.Time{})
+
+		switch cmd {
+		case CmdTCP:
+			if !s.handleTCP(ctx, tlsConn) {
+				return
+			}
+		case CmdUDP:
+			if !s.handleUDP(ctx, tlsConn) {
+				return
+			}
+		case CmdPing:
+			_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, err := tlsConn.Write([]byte{StatusOK})
+			_ = tlsConn.SetWriteDeadline(time.Time{})
+			if err != nil {
+				return
+			}
+		case CmdTelem:
+			telem := s.collectTelemetry(tcpConn)
+			payload, err := json.Marshal(telem)
+			if err != nil || len(payload) > 65535 {
+				return
+			}
+			msg := make([]byte, 2+len(payload))
+			binary.BigEndian.PutUint16(msg[0:2], uint16(len(payload)))
+			copy(msg[2:], payload)
+			_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, err = tlsConn.Write(msg)
+			_ = tlsConn.SetWriteDeadline(time.Time{})
+			if err != nil {
+				return
+			}
+		case CmdClose:
+			return
+		default:
+			return
+		}
+	}
+}
+
+func (s *Server) dialTargetTCP(ctx context.Context, host string, port uint16, ip netip.Addr) (net.Conn, error) {
+	if port == 0 {
+		return nil, ErrProtocol
+	}
+	if !s.cfg.AllowPrivate {
+		if ip.IsValid() {
+			if isDisallowedIP(ip) {
+				return nil, errors.New("disallowed target IP")
+			}
+		} else {
+			if isDisallowedHost(host) {
+				return nil, errors.New("disallowed target host")
+			}
+		}
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, tcpDialTimeout)
+	defer cancel()
+	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+
+	if s.cfg.DialContext != nil {
+		return s.cfg.DialContext(dialCtx, "tcp", addr)
+	}
+
+	if !s.cfg.AllowPrivate && !ip.IsValid() {
+		// Resolve first so private/loopback DNS rebinding targets are rejected.
+		ips, err := net.DefaultResolver.LookupNetIP(dialCtx, "ip", host)
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("dns lookup failed")
+		}
+		var chosen netip.Addr
+		for _, candidate := range ips {
+			c := candidate.Unmap()
+			if !isDisallowedIP(c) {
+				chosen = c
+				break
+			}
+		}
+		if !chosen.IsValid() {
+			return nil, errors.New("disallowed resolved target")
+		}
+		addr = net.JoinHostPort(chosen.String(), strconv.Itoa(int(port)))
+	}
+
+	d := net.Dialer{Timeout: tcpDialTimeout, KeepAlive: 30 * time.Second}
+	c, err := d.DialContext(dialCtx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	return c, nil
+}
+
+func closeWriteConn(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
+}
+
+func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn) bool {
+	_ = tlsConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	host, port, ip, err := readTargetAddr(tlsConn)
+	_ = tlsConn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return false
+	}
+
+	target, err := s.dialTargetTCP(ctx, host, port, ip)
+	if err != nil {
+		_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, werr := tlsConn.Write([]byte{StatusErr})
+		_ = tlsConn.SetWriteDeadline(time.Time{})
+		return werr == nil
+	}
+	defer target.Close()
+
+	_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err = tlsConn.Write([]byte{StatusOK})
+	_ = tlsConn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return false
+	}
+	s.totalStreams.Add(1)
+
+	var writeMu sync.Mutex
+	var clientFin atomic.Bool
+	var t2cClean atomic.Bool
+	t2cDone := make(chan struct{})
+
+	// Target -> Client frame writer.
+	go func() {
+		defer close(t2cDone)
+		buf := make([]byte, MaxFramePayload)
+		for {
+			n, rerr := target.Read(buf)
+			if n > 0 {
+				writeMu.Lock()
+				werr := writeFrame(tlsConn, FrameData, buf[:n])
+				writeMu.Unlock()
+				if werr != nil {
+					_ = target.Close()
+					return
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) {
+					writeMu.Lock()
+					werr := writeFrame(tlsConn, FrameFin, nil)
+					writeMu.Unlock()
+					if werr == nil {
+						t2cClean.Store(true)
+						if !clientFin.Load() {
+							// Bound wait for client's symmetric FRAME_FIN.
+							_ = tlsConn.SetReadDeadline(time.Now().Add(30 * time.Second))
+						}
+					}
+					return
+				}
+				writeMu.Lock()
+				_ = writeFrame(tlsConn, FrameRst, nil)
+				writeMu.Unlock()
+				_ = target.Close()
+				return
+			}
+		}
+	}()
+
+	// Client -> Target frame reader.
+	c2tClean := false
+	readBuf := make([]byte, MaxFramePayload)
+	for {
+		ftype, n, rerr := readFrame(tlsConn, readBuf)
+		if rerr != nil {
+			_ = target.Close()
+			break
+		}
+		switch ftype {
+		case FrameData:
+			if n > 0 {
+				if _, werr := target.Write(readBuf[:n]); werr != nil {
+					_ = target.Close()
+					goto doneC2T
+				}
+			}
+		case FramePad:
+			// Ignore random padding frames.
+		case FrameFin:
+			clientFin.Store(true)
+			closeWriteConn(target)
+			c2tClean = true
+			goto doneC2T
+		case FrameRst:
+			_ = target.Close()
+			goto doneC2T
+		default:
+			_ = target.Close()
+			goto doneC2T
+		}
+	}
+
+doneC2T:
+	if !c2tClean {
+		_ = target.Close()
+	}
+	<-t2cDone
+	_ = tlsConn.SetReadDeadline(time.Time{})
+	return c2tClean && t2cClean.Load()
+}
+
+func (s *Server) openUDPSocket(ctx context.Context) (net.PacketConn, error) {
+	if s.cfg.ListenPacket != nil {
+		return s.cfg.ListenPacket(ctx, "udp", ":0")
+	}
+	var lc net.ListenConfig
+	return lc.ListenPacket(ctx, "udp", ":0")
+}
+
+func (s *Server) resolveUDPTarget(ctx context.Context, host string, port uint16, ip netip.Addr) (*net.UDPAddr, error) {
+	if port == 0 {
+		return nil, ErrProtocol
+	}
+	if ip.IsValid() {
+		ip = ip.Unmap()
+		if !s.cfg.AllowPrivate && isDisallowedIP(ip) {
+			return nil, errors.New("disallowed target IP")
+		}
+		return net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, port)), nil
+	}
+	if !s.cfg.AllowPrivate && isDisallowedHost(host) {
+		return nil, errors.New("disallowed target host")
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupNetIP(rctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("dns lookup failed")
+	}
+	for _, cand := range ips {
+		c := cand.Unmap()
+		if s.cfg.AllowPrivate || !isDisallowedIP(c) {
+			return net.UDPAddrFromAddrPort(netip.AddrPortFrom(c, port)), nil
+		}
+	}
+	return nil, errors.New("disallowed resolved target")
+}
+
+func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn) bool {
+	pc, err := s.openUDPSocket(ctx)
+	if err != nil {
+		_ = writeFrame(tlsConn, FrameRst, nil)
+		return false
+	}
+	defer pc.Close()
+	s.totalStreams.Add(1)
+
+	var writeMu sync.Mutex
+	var clientFin atomic.Bool
+	var u2cClean atomic.Bool
+	var lastActive atomic.Int64
+	lastActive.Store(time.Now().UnixNano())
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+
+	// 60s idle watchdog closes pc cleanly when no datagrams flow in either direction.
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case <-ctx.Done():
+				_ = pc.Close()
+				return
+			case now := <-ticker.C:
+				if now.UnixNano()-lastActive.Load() >= int64(udpIdleTimeout) {
+					_ = pc.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	u2cDone := make(chan struct{})
+	go func() {
+		defer close(u2cDone)
+		buf := make([]byte, MaxFramePayload)
+		for {
+			n, from, rerr := pc.ReadFrom(buf)
+			if n > 0 {
+				lastActive.Store(time.Now().UnixNano())
+				if ua, ok := from.(*net.UDPAddr); ok {
+					if ap, ok2 := netip.AddrFromSlice(ua.IP); ok2 {
+						encoded, encErr := encodeUDPDatagram(netip.AddrPortFrom(ap.Unmap(), uint16(ua.Port)), buf[:n])
+						if encErr == nil {
+							writeMu.Lock()
+							werr := writeFrame(tlsConn, FrameData, encoded)
+							writeMu.Unlock()
+							if werr != nil {
+								_ = pc.Close()
+								return
+							}
+						}
+					}
+				}
+			}
+			if rerr != nil {
+				writeMu.Lock()
+				werr := writeFrame(tlsConn, FrameFin, nil)
+				writeMu.Unlock()
+				if werr == nil {
+					u2cClean.Store(true)
+					if !clientFin.Load() {
+						_ = tlsConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+					}
+				}
+				return
+			}
+		}
+	}()
+
+	c2uClean := false
+	readBuf := make([]byte, MaxFramePayload)
+	for {
+		_ = tlsConn.SetReadDeadline(time.Now().Add(udpIdleTimeout + 5*time.Second))
+		ftype, n, rerr := readFrame(tlsConn, readBuf)
+		if rerr != nil {
+			_ = pc.Close()
+			break
+		}
+		switch ftype {
+		case FrameData:
+			lastActive.Store(time.Now().UnixNano())
+			host, port, ip, payload, derr := decodeUDPDatagram(readBuf[:n])
+			if derr != nil {
+				continue
+			}
+			targetAddr, rerr := s.resolveUDPTarget(ctx, host, port, ip)
+			if rerr != nil {
+				continue
+			}
+			_, _ = pc.WriteTo(payload, targetAddr)
+		case FramePad:
+			// Ignore padding frame.
+		case FrameFin:
+			clientFin.Store(true)
+			c2uClean = true
+			_ = pc.Close()
+			goto doneUDP
+		case FrameRst:
+			_ = pc.Close()
+			goto doneUDP
+		default:
+			_ = pc.Close()
+			goto doneUDP
+		}
+	}
+
+doneUDP:
+	<-u2cDone
+	_ = tlsConn.SetReadDeadline(time.Time{})
+	return c2uClean && u2cClean.Load()
+}

@@ -19,7 +19,7 @@ import (
 func (p profile) lanOnly() bool {
 	a, _ := netip.ParseAddr(p.Source)
 	b, _ := netip.ParseAddr(p.Host)
-	return p.Mode != "tcp" && a.IsPrivate() && b.IsPrivate() && a != b
+	return p.Mode != "tcp" && p.Mode != "tls" && a.IsPrivate() && b.IsPrivate() && a != b
 }
 func trialExchange(ctx context.Context, core interface{ Outbound() adapter.OutboundManager }, log io.Writer) error {
 	path, ok := core.Outbound().Outbound("proxy")

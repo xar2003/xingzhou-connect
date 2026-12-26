@@ -11,8 +11,12 @@ public sealed record SessionSnapshot(
     bool Connected,
     bool CanSwitchLane,
     bool UnexpectedDrop,
-    string? Detail = null)
+    string? Detail = null,
+    TelemetryView? Telemetry = null)
 {
+    [JsonIgnore]
+    public ServerCompatState ServerCompat => Telemetry?.CompatState ?? ServerCompatState.Unverified;
+
     public static string FormatDisplay(string state, string lane)
     {
         bool onBackup = lane == "backup";
@@ -52,7 +56,7 @@ public sealed record SessionSnapshot(
         string state = parts[1], lane = parts[2], mode = parts[3];
         if (!WireStates.Contains(state) ||
             lane is not ("primary" or "backup") ||
-            mode is not ("wg" or "awg" or "tcp"))
+            mode is not ("wg" or "awg" or "tcp" or "tls"))
             return false;
         if (!int.TryParse(parts[4], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int ms) ||
             ms < -1 || ms > 600_000)
@@ -75,6 +79,22 @@ public sealed record SessionSnapshot(
     }
 }
 
+public struct TrayAlertState
+{
+    public long FaultSinceMs;
+    public long LastDegradedWarningMs;
+    public long LastDropWarningMs;
+
+    public TrayAlertState()
+    {
+        FaultSinceMs = long.MinValue;
+        LastDegradedWarningMs = long.MinValue;
+        LastDropWarningMs = long.MinValue;
+    }
+
+    public static TrayAlertState Initial => new();
+}
+
 public static class TrayAlertGate
 {
     public const long PersistMs = 8000;
@@ -84,15 +104,66 @@ public static class TrayAlertGate
         s is { Connected: true } &&
         s.State is "DNS_FAILED" or "TCP_FAILED" or "TLS_FAILED" or "CERT_FAILED" or "HELD" or "FAULT";
 
-    public static bool ShouldShow(SessionSnapshot? s, long nowMs, ref long faultSinceMs, ref long lastWarningMs)
-    {
-        bool cooledDown = lastWarningMs == long.MinValue ||
-            (nowMs >= lastWarningMs && (ulong)(nowMs - lastWarningMs) >= CooldownMs);
+    public static bool IsImmediateDrop(SessionSnapshot? s) =>
+        s != null && (s.UnexpectedDrop || (!s.Connected && s.State == "FAULT"));
 
-        if (s?.UnexpectedDrop == true)
+    static bool IsCooledDown(long nowMs, long lastWarningMs) =>
+        lastWarningMs == long.MinValue ||
+        (nowMs >= lastWarningMs && (ulong)(nowMs - lastWarningMs) >= CooldownMs);
+
+    public static bool ShouldShow(SessionSnapshot? s, long nowMs, ref TrayAlertState state) =>
+        ShouldShow(s, nowMs, ref state.FaultSinceMs, ref state.LastDegradedWarningMs, ref state.LastDropWarningMs);
+
+    // R7: Separate immediate UnexpectedDrop/Fault alerts from normal degraded-health cooldown
+    // so an unexpected crash immediately after a normal warning is never suppressed.
+    public static bool ShouldShow(
+        SessionSnapshot? s,
+        long nowMs,
+        ref long faultSinceMs,
+        ref long lastDegradedWarningMs,
+        ref long lastDropWarningMs)
+    {
+        if (IsImmediateDrop(s))
         {
             faultSinceMs = long.MinValue;
-            if (!cooledDown) return false;
+            if (!IsCooledDown(nowMs, lastDropWarningMs)) return false;
+            lastDropWarningMs = nowMs;
+            return true;
+        }
+
+        if (!IsAlerting(s))
+        {
+            faultSinceMs = long.MinValue;
+            return false;
+        }
+
+        if (faultSinceMs == long.MinValue)
+        {
+            faultSinceMs = nowMs;
+            return false;
+        }
+
+        if (nowMs < faultSinceMs || (ulong)(nowMs - faultSinceMs) < PersistMs)
+            return false;
+
+        if (!IsCooledDown(nowMs, lastDegradedWarningMs))
+            return false;
+
+        lastDegradedWarningMs = nowMs;
+        return true;
+    }
+
+    // Legacy 4-argument overload retained for existing callers; still guarantees an
+    // immediate drop right after a normal degraded warning bypasses the degraded cooldown.
+    public static bool ShouldShow(SessionSnapshot? s, long nowMs, ref long faultSinceMs, ref long lastWarningMs)
+    {
+        bool cooledDown = IsCooledDown(nowMs, lastWarningMs);
+
+        if (IsImmediateDrop(s))
+        {
+            bool wasInDegradedAlert = faultSinceMs != long.MinValue;
+            faultSinceMs = long.MinValue;
+            if (!wasInDegradedAlert && !cooledDown) return false;
             lastWarningMs = nowMs;
             return true;
         }
@@ -120,17 +191,68 @@ public static class TrayAlertGate
     }
 }
 
+public sealed record HealthJournalEntry(
+    string Ts,
+    string Kind,
+    string Lane,
+    string Mode,
+    string State,
+    int Ms,
+    string? Note);
+
 public sealed class HealthJournal
 {
     public const int MaxFileBytes = 128 * 1024;
     const int MaxReadBytes = 256 * 1024;
 
     static readonly Regex SafeTokenRegex = new(@"\A[a-zA-Z0-9._-]{1,32}\z", RegexOptions.Compiled);
-    static readonly Regex SemVerRegex = new(@"\Av?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[a-z]{1,12}\.[0-9]{1,4})?\z", RegexOptions.Compiled);
+    static readonly Regex SemVerRegex = new(@"\Av?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[a-z0-9]{1,12}(?:\.[0-9]{1,4})?)?\z", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     static readonly Regex HexRunRegex = new(@"[0-9a-fA-F]{16,}", RegexOptions.Compiled);
 
-    static readonly HashSet<string> AllowedLanes = new(StringComparer.Ordinal) { "primary", "backup", "none", "other" };
-    static readonly HashSet<string> AllowedModes = new(StringComparer.Ordinal) { "wg", "awg", "tcp", "none", "other" };
+    // R7: Strict closed allowlists for every field written to or read from HealthJournal.
+    static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal)
+    {
+        "session", "connect", "probe", "health", "failover", "manual_switch",
+        "rollback", "exit", "alert", "site", "telemetry", "unknown"
+    };
+
+    static readonly HashSet<string> AllowedLanes = new(StringComparer.Ordinal)
+    {
+        "primary", "backup", "none", "unknown"
+    };
+
+    static readonly HashSet<string> AllowedModes = new(StringComparer.Ordinal)
+    {
+        "wg", "awg", "tcp", "tls", "none", "unknown"
+    };
+
+    static readonly HashSet<string> AllowedStates = new(StringComparer.Ordinal)
+    {
+        "STARTING", "STARTED", "VERIFIED", "RECHECKING", "SWITCHING",
+        "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED",
+        "HELD", "FAULT", "DISCONNECTED", "SWITCHED", "RETURNED",
+        "RESTARTED", "ROLLED_BACK", "DROPPED", "START_FAILED",
+        "APPLIED", "REJECTED", "CHECKED", "UNHEALTHY", "unknown"
+    };
+
+    static readonly HashSet<string> AllowedNotes = new(StringComparer.Ordinal)
+    {
+        "preflight_ok", "rot_check", "egress_ok", "egress_fail",
+        "already_active", "manual_switch", "manual_switch_failed", "rollback_failed",
+        "recovery_exhausted", "exit_takeover", "exit_return", "single_restart", "restart_failed",
+        "no_auto_failover", "fast_recheck", "cooldown_active",
+        "preflight_cd_60s", "preflight_cd_120s", "preflight_cd_300s",
+        "auto_failover", "rollback_cd_120s", "rollback_cd_300s",
+        "expedited_return", "expedited_return_failed", "both_unhealthy", "expedited_exhausted",
+        "emergency_cd_60s", "emergency_cd_120s", "emergency_cd_300s", "emergency_backoff_return",
+        "backup_unhealthy_manual", "backup_hold", "return_cooldown", "return_preflight_fail",
+        "primary_not_ready", "return_pass_1_of_2", "return_spacing_wait", "return_sample_stale",
+        "clock_jump_reset", "verified_return", "return_rollback_cd_120s", "return_rollback_cd_300s",
+        "site_applied", "site_rejected_conflict", "site_rejected_full", "site_rejected_no_engine",
+        "site_rejected_timeout", "site_rejected_no_web_policy", "site_replay_partial",
+        "dns_private_gateway_warn", "dns_tcp53_no_response", "telemetry_unavailable",
+        "note_redacted"
+    };
 
     static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -142,8 +264,6 @@ public sealed class HealthJournal
     readonly object sync = new();
     readonly string mutexName;
 
-    sealed record JournalEntry(string Ts, string Kind, string Lane, string Mode, string State, int Ms, string? Note);
-
     public HealthJournal(Storage storage)
     {
         this.storage = storage ?? throw new ArgumentNullException(nameof(storage));
@@ -151,16 +271,32 @@ public sealed class HealthJournal
         mutexName = @"Local\Xingzhou.HealthJournal." + hash[..16];
     }
 
+    public static string SanitizeKind(string? raw) =>
+        raw != null && AllowedKinds.Contains(raw) ? raw : "unknown";
+
+    public static string SanitizeLane(string? raw) =>
+        raw != null && AllowedLanes.Contains(raw) ? raw : "unknown";
+
+    public static string SanitizeMode(string? raw) =>
+        raw != null && AllowedModes.Contains(raw) ? raw : "unknown";
+
+    public static string SanitizeState(string? raw) =>
+        raw != null && AllowedStates.Contains(raw) ? raw : "unknown";
+
+    public static string? SanitizeNote(string? raw) =>
+        string.IsNullOrEmpty(raw) ? null : (AllowedNotes.Contains(raw) ? raw : "note_redacted");
+
     public static string SanitizeToken(string? raw)
     {
-        if (string.IsNullOrEmpty(raw)) return "other";
-        if (!SafeTokenRegex.IsMatch(raw)) return "other";
-        if (IPAddress.TryParse(raw, out _)) return "other";
-        if (raw.Contains('.') && !SemVerRegex.IsMatch(raw)) return "other";
-        if (HexRunRegex.IsMatch(raw)) return "other";
+        if (string.IsNullOrEmpty(raw)) return "unknown";
+        if (!SafeTokenRegex.IsMatch(raw)) return "unknown";
+        if (SemVerRegex.IsMatch(raw)) return raw;
+        if (IPAddress.TryParse(raw, out _)) return "unknown";
+        if (raw.Contains('.')) return "unknown";
+        if (HexRunRegex.IsMatch(raw)) return "unknown";
         foreach (var part in raw.Split(['_', '-'], StringSplitOptions.RemoveEmptyEntries))
         {
-            if (part.Length >= 20 && !SemVerRegex.IsMatch(raw)) return "other";
+            if (part.Length >= 20 && !SemVerRegex.IsMatch(raw)) return "unknown";
             if (part.Length >= 10)
             {
                 bool hasUpper = false, hasLower = false, hasDigit = false;
@@ -171,25 +307,22 @@ public sealed class HealthJournal
                     else if (char.IsAsciiDigit(c)) hasDigit = true;
                 }
                 if (hasUpper && hasLower && (hasDigit || part.Length >= 14))
-                    return "other";
+                    return "unknown";
             }
         }
         return raw;
     }
 
-    static string SanitizeAllow(string? raw, HashSet<string> allow) =>
-        raw != null && allow.Contains(raw) ? raw : "other";
-
     public void Record(string kind, string lane, string mode, string state, int ms = -1, string? note = null)
     {
-        var entry = new JournalEntry(
+        var entry = new HealthJournalEntry(
             DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
-            SanitizeToken(kind),
-            SanitizeAllow(lane, AllowedLanes),
-            SanitizeAllow(mode, AllowedModes),
-            SanitizeToken(state),
+            SanitizeKind(kind),
+            SanitizeLane(lane),
+            SanitizeMode(mode),
+            SanitizeState(state),
             ms is >= 0 and <= 600_000 ? ms : -1,
-            string.IsNullOrEmpty(note) ? null : SanitizeToken(note));
+            SanitizeNote(note));
 
         byte[] lineBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entry, JsonOpts) + "\n");
 
@@ -219,9 +352,23 @@ public sealed class HealthJournal
         });
     }
 
+    public HealthJournalEntry[] ReadRecentEntries(int maxCount = 60)
+    {
+        int cap = Math.Clamp(maxCount, 1, 200);
+        var events = new List<HealthJournalEntry>();
+        WithLock(() =>
+        {
+            string dir = storage.LogsFolder;
+            ReadFile(Path.Combine(dir, "health.prev.jsonl"), events);
+            ReadFile(Path.Combine(dir, "health.jsonl"), events);
+        });
+        int start = Math.Max(0, events.Count - cap);
+        return events.GetRange(start, events.Count - start).ToArray();
+    }
+
     public string ExportSummary(string? directory = null)
     {
-        var events = new List<JournalEntry>();
+        var events = new List<HealthJournalEntry>();
         WithLock(() =>
         {
             string dir = storage.LogsFolder;
@@ -241,7 +388,7 @@ public sealed class HealthJournal
         }
 
         string version = typeof(HealthJournal).Assembly
-            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.2.0-preview.1";
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? XingzhouContract.ClientVersion;
         int plus = version.IndexOf('+');
         if (plus > 0) version = version[..plus];
         version = SanitizeToken(version);
@@ -263,13 +410,14 @@ public sealed class HealthJournal
         {
             var e = events[i];
             sb.Append("  ").Append(e.Ts)
-              .Append(" | ").Append(e.Kind)
-              .Append(" | ").Append(e.Lane)
-              .Append(" | ").Append(e.Mode)
-              .Append(" | ").Append(e.State)
+              .Append(" | ").Append(SanitizeKind(e.Kind))
+              .Append(" | ").Append(SanitizeLane(e.Lane))
+              .Append(" | ").Append(SanitizeMode(e.Mode))
+              .Append(" | ").Append(SanitizeState(e.State))
               .Append(" | ").Append(e.Ms >= 0 ? e.Ms.ToString(CultureInfo.InvariantCulture) + "ms" : "-");
-            if (!string.IsNullOrEmpty(e.Note))
-                sb.Append(" | ").Append(e.Note);
+            string? note = SanitizeNote(e.Note);
+            if (!string.IsNullOrEmpty(note))
+                sb.Append(" | ").Append(note);
             sb.AppendLine();
         }
 
@@ -319,7 +467,7 @@ public sealed class HealthJournal
         sb.AppendLine();
     }
 
-    static void ReadFile(string path, List<JournalEntry> output)
+    static void ReadFile(string path, List<HealthJournalEntry> output)
     {
         if (!File.Exists(path)) return;
         Storage.Protect(path);
@@ -330,19 +478,19 @@ public sealed class HealthJournal
             if (string.IsNullOrWhiteSpace(line)) continue;
             try
             {
-                var raw = JsonSerializer.Deserialize<JournalEntry>(line, JsonOpts);
+                var raw = JsonSerializer.Deserialize<HealthJournalEntry>(line, JsonOpts);
                 if (raw == null) continue;
                 string ts = Regex.IsMatch(raw.Ts ?? "", @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z")
                     ? raw.Ts!
                     : "1970-01-01T00:00:00Z";
-                output.Add(new JournalEntry(
+                output.Add(new HealthJournalEntry(
                     ts,
-                    SanitizeToken(raw.Kind),
-                    SanitizeAllow(raw.Lane, AllowedLanes),
-                    SanitizeAllow(raw.Mode, AllowedModes),
-                    SanitizeToken(raw.State),
+                    SanitizeKind(raw.Kind),
+                    SanitizeLane(raw.Lane),
+                    SanitizeMode(raw.Mode),
+                    SanitizeState(raw.State),
                     raw.Ms is >= 0 and <= 600_000 ? raw.Ms : -1,
-                    string.IsNullOrEmpty(raw.Note) ? null : SanitizeToken(raw.Note)));
+                    SanitizeNote(raw.Note)));
             }
             catch (JsonException) { }
         }

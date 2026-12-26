@@ -15,12 +15,12 @@ Push-Location (Join-Path $root 'engine')
 try {
     & go vet -mod=readonly -p 4 ./internal/... ./cmd/xz-server
     if($LASTEXITCODE){throw 'Go vet failed for the server'}
-    & go test -mod=readonly -p 4 -count=1 -trimpath -buildvcs=false -timeout=60s -ldflags='-checklinkname=0' ./internal/gateway ./cmd/xz-server
+    & go test -mod=readonly -p 4 -count=1 -trimpath -buildvcs=false -timeout=60s -ldflags='-checklinkname=0' ./internal/gateway ./internal/tdtls ./cmd/xz-server
     if($LASTEXITCODE){throw 'Server test failed'}
     $env:GOOS='linux'
     foreach($arch in 'amd64','arm64'){
         $env:GOARCH=$arch
-        & go vet -mod=readonly -p 4 ./cmd/xz-server
+        & go vet -mod=readonly -p 4 ./internal/... ./cmd/xz-server
         if($LASTEXITCODE){throw "Linux vet failed ($arch)"}
         & go build -p 4 -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -checklinkname=0 -buildid=' -o (Join-Path $dir "xz-server-linux-$arch") ./cmd/xz-server
         if($LASTEXITCODE){throw "Server build failed ($arch)"}

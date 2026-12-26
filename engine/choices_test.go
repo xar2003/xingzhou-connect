@@ -2,31 +2,90 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"testing"
+
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	M "github.com/sagernet/sing/common/metadata"
-	"testing"
 )
 
 func TestLiveChoices(t *testing.T) {
 	state := &choices{fallback: "proxy", saved: []routeRule{{"example.com", "deny", true}}, added: map[string]string{}}
 	id := "0123456789abcdef0123456789abcdef"
-	cmd := "SITE " + id + " direct "
+	cmdDirect := "SITE " + id + " direct "
+	cmdProxy := "SITE " + id + " proxy "
 	target := M.ParseSocksaddr("192.0.2.101:443")
 	ctx := adapter.WithContext(context.Background(), &adapter.InboundContext{Domain: "WWW.EXAMPLE.ORG."})
 	if state.selectTag(ctx, target) != "proxy" {
 		t.Fatal("wrong default")
 	}
-	if ack, e := state.add(cmd + "www.example.org"); e != nil || ack != id {
-		t.Fatal("update not acknowledged")
+
+	// 1. Fresh addition -> APPLIED (rejectReason == "", err == nil).
+	if ack, reason, e := state.add(cmdDirect + "www.example.org"); e != nil || reason != "" || ack != id {
+		t.Fatalf("update not acknowledged: ack=%q reason=%q err=%v", ack, reason, e)
 	}
 	if state.selectTag(ctx, target) != "direct" || state.selectTag(context.Background(), target) != "proxy" {
 		t.Fatal("site scope")
 	}
-	for _, bad := range []string{"x.example.com", "example.com", "www.example.org", "https://a.example.org", "example.org\nSTOP"} {
-		if _, e := state.add(cmd + bad); e == nil {
-			t.Fatal("overlap accepted")
+
+	// 2. Idempotent re-add with same via -> APPLIED (rejectReason == "", err == nil).
+	if ack, reason, e := state.add(cmdDirect + "www.example.org"); e != nil || reason != "" || ack != id {
+		t.Fatalf("idempotent re-add failed: ack=%q reason=%q err=%v", ack, reason, e)
+	}
+
+	// 3. Re-add same domain with DIFFERENT via -> REJECTED conflict (err == nil, engine stays alive).
+	if ack, reason, e := state.add(cmdProxy + "www.example.org"); e != nil || reason != "conflict" || ack != id {
+		t.Fatalf("expected conflict on opposite via: ack=%q reason=%q err=%v", ack, reason, e)
+	}
+	if state.selectTag(ctx, target) != "direct" {
+		t.Fatal("conflict overwrote existing choice")
+	}
+
+	// 4. Overlap with saved exact or suffix rule -> REJECTED conflict (err == nil).
+	for _, overlap := range []string{"x.example.com", "example.com"} {
+		if ack, reason, e := state.add(cmdDirect + overlap); e != nil || reason != "conflict" || ack != id {
+			t.Fatalf("saved overlap %s: ack=%q reason=%q err=%v", overlap, ack, reason, e)
 		}
+	}
+
+	// 5. Malformed syntax -> err != nil.
+	for _, bad := range []string{"https://a.example.org", "example.org\nSTOP", "BAD"} {
+		if _, _, e := state.add(cmdDirect + bad); e == nil {
+			t.Fatalf("malformed command accepted: %q", bad)
+		}
+	}
+}
+
+func TestLiveChoicesCapacityFull(t *testing.T) {
+	saved := make([]routeRule, 0, 12)
+	for i := 0; i < 12; i++ {
+		saved = append(saved, routeRule{Match: fmt.Sprintf("saved-%d.example.net", i), Via: "direct"})
+	}
+	state := &choices{fallback: "proxy", saved: saved, added: map[string]string{}}
+	id := "abcdef0123456789abcdef0123456789"
+
+	// Fill to exactly 512 total (12 saved + 500 added).
+	for i := 0; i < 500; i++ {
+		ack, reason, err := state.add(fmt.Sprintf("SITE %s direct site-%d.example.org", id, i))
+		if err != nil || reason != "" || ack != id {
+			t.Fatalf("add #%d failed: ack=%q reason=%q err=%v", i, ack, reason, err)
+		}
+	}
+
+	// Idempotent re-add at full capacity still succeeds!
+	if ack, reason, err := state.add("SITE " + id + " direct site-0.example.org"); err != nil || reason != "" || ack != id {
+		t.Fatalf("idempotent re-add at capacity failed: ack=%q reason=%q err=%v", ack, reason, err)
+	}
+
+	// Opposite via for existing domain at capacity returns conflict, not full.
+	if ack, reason, err := state.add("SITE " + id + " proxy site-0.example.org"); err != nil || reason != "conflict" || ack != id {
+		t.Fatalf("conflict at capacity failed: ack=%q reason=%q err=%v", ack, reason, err)
+	}
+
+	// New domain beyond 512 capacity returns REJECTED full (err == nil).
+	if ack, reason, err := state.add("SITE " + id + " direct overflow.example.org"); err != nil || reason != "full" || ack != id {
+		t.Fatalf("expected full rejection: ack=%q reason=%q err=%v", ack, reason, err)
 	}
 }
 
@@ -44,8 +103,8 @@ func TestRegisterChoicesNormalizesSavedCase(t *testing.T) {
 	state := out.(*choices)
 	id := "0123456789abcdef0123456789abcdef"
 	for _, dup := range []string{"example.com", "sub.example.com", "exact.example.org"} {
-		if _, err := state.add("SITE " + id + " proxy " + dup); err == nil {
-			t.Fatalf("case-mismatched overlap accepted for %s", dup)
+		if ack, reason, err := state.add("SITE " + id + " proxy " + dup); err != nil || reason != "conflict" || ack != id {
+			t.Fatalf("case-mismatched overlap for %s: ack=%q reason=%q err=%v", dup, ack, reason, err)
 		}
 	}
 	if p.Sites[0].Match != "Example.COM" {

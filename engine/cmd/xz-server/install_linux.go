@@ -72,6 +72,9 @@ func getUnit() (map[string]string, error) {
 func unitOwned(u map[string]string) bool {
 	return u["LoadState"] == "loaded" && u["FragmentPath"] == unitPath && u["DropInPaths"] == "" && u["NeedDaemonReload"] == "no" && u["Names"] == serviceName
 }
+func unitOwnedPending(u map[string]string) bool {
+	return u["LoadState"] == "loaded" && u["FragmentPath"] == unitPath && u["DropInPaths"] == "" && u["Names"] == serviceName
+}
 func freeLayout() error {
 	for _, path := range []string{configDir, imagesDir, unitPath, bootLink, unitPath + ".d", "/run/systemd/system/" + serviceName + ".d", "/usr/lib/systemd/system/" + serviceName + ".d"} {
 		if !absent(path) {

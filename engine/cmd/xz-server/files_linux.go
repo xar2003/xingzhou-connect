@@ -165,7 +165,8 @@ func readDeployment() (registry, gateway.Config, error) {
 	if json.Unmarshal(data, &c) != nil || c.Check() != nil {
 		return fail()
 	}
-	if _, err = trustedFile(unitPath, 0644, 16384, m.UnitHash); err != nil {
+	unitBody, err := trustedFile(unitPath, 0644, 16384, "")
+	if err != nil || !m.acceptsUnitHash(digest(unitBody)) {
 		return fail()
 	}
 	bins := map[string]bool{"xz-server": true}
@@ -183,10 +184,36 @@ func readDeployment() (registry, gateway.Config, error) {
 		return fail()
 	}
 	u, err := getUnit()
-	if err != nil || !unitOwned(u) {
+	if err != nil || (m.Pending == nil && !unitOwned(u)) || (m.Pending != nil && !unitOwnedPending(u)) {
 		return fail()
 	}
 	return m, c, nil
+}
+func writeUnitFile(unitHash string) error {
+	body, ok := knownUnitBody(unitHash)
+	if !ok {
+		return unsafeState
+	}
+	dir := filepath.Dir(unitPath)
+	tmp := filepath.Join(dir, ".next-"+serviceName+"-"+newID())
+	t := new(staged)
+	defer t.rollback()
+	if err := t.put(tmp, bytes.NewReader([]byte(body)), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, unitPath); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	if _, err := trustedFile(unitPath, 0644, 16384, unitHash); err != nil {
+		return err
+	}
+	if _, err := ctl("daemon-reload"); err != nil {
+		return err
+	}
+	return nil
 }
 func saveRegistry(m registry) error {
 	data, err := encode(m)

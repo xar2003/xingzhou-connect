@@ -56,6 +56,14 @@ public sealed class Storage
         stream.Dispose();
         throw new InputError("文件为空或超过大小限制。");
     }
+    const int ErrorSharingViolation = unchecked((int)0x80070020);
+    const int ErrorLockViolation = unchecked((int)0x80070021);
+    const int AtomicMaxAttempts = 5;
+    const int AtomicRetryDelayMs = 40;
+
+    internal static bool IsTransientSharingViolation(IOException ex) =>
+        ex.HResult is ErrorSharingViolation or ErrorLockViolation;
+
     public static void Atomic(string path, ReadOnlySpan<byte> body)
     {
         var dir = Path.GetDirectoryName(path)!; Protect(dir);
@@ -63,11 +71,35 @@ public sealed class Storage
         try
         {
             using (var stream = File.Open(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(body); stream.Flush(true); }
-            if (File.Exists(path)) Protect(path);
-            File.Move(temp, path, true);
+            for (int attempt = 1; ; attempt++)
+            {
+                if (File.Exists(path)) Protect(path);
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        // MoveFileExW reports ERROR_ACCESS_DENIED when target is held open;
+                        // probing exclusive share first surfaces genuine ERROR_SHARING_VIOLATION (0x80070020)
+                        // without ever catching or retrying UnauthorizedAccessException.
+                        using var exclusiveProbe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                    }
+                    File.Move(temp, path, true);
+                    break;
+                }
+                catch (IOException ex) when (IsTransientSharingViolation(ex) && attempt < AtomicMaxAttempts)
+                {
+                    Thread.Sleep(AtomicRetryDelayMs);
+                }
+            }
             Protect(path);
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); } catch { }
+            }
+        }
     }
     static byte[] Context(Guid id) => Encoding.UTF8.GetBytes("Xingzhou.Connect/v1/" + id.ToString("N"));
     public string FileOf(Guid id) => Path.Combine(Folder("profiles"), id.ToString("N") + ".vault");

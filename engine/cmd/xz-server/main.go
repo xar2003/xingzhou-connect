@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,11 +16,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/xar2003/xingzhou-connect/engine/internal/gateway"
+	"github.com/xar2003/xingzhou-connect/engine/internal/tdtls"
 )
 
 const (
@@ -28,8 +34,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-var release = "0.2.0-preview.1"
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | version")
+var release = "0.3.0"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | install-tls|verify-tls|rollback-tls [flags] | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -69,6 +75,14 @@ func command(args []string) error {
 		case "serve":
 			return serve()
 		}
+	}
+	switch args[0] {
+	case "gen-tls-config":
+		return runGenTLSConfig(args[1:])
+	case "serve-tls":
+		return runServeTLS(args[1:])
+	case "install-tls", "verify-tls", "rollback-tls":
+		return manageTLS(args)
 	}
 	if args[0] == "trial" && len(args) >= 3 {
 		addr, e := netip.ParseAddr(args[1])
@@ -142,6 +156,145 @@ func serve() error {
 	case <-dev.Wait():
 		return errors.New("device stopped")
 	}
+}
+
+func tuneTLSRuntime() {
+	n := runtime.NumCPU()
+	if n < 1 {
+		n = 1
+	}
+	if n > 4 {
+		n = 4
+	}
+	// On 1-vCPU hosts, NumCPU()==1 so GOMAXPROCS stays 1 to avoid scheduler thrashing.
+	runtime.GOMAXPROCS(n)
+	debug.SetMemoryLimit(128 << 20)
+}
+
+func runGenTLSConfig(args []string) error {
+	fs := flag.NewFlagSet("gen-tls-config", flag.ContinueOnError)
+	var p tdtls.GenConfigParams
+	fs.StringVar(&p.OutCert, "out-cert", "", "output certificate PEM path")
+	fs.StringVar(&p.OutKey, "out-key", "", "output private key PEM path (0600)")
+	fs.StringVar(&p.OutPSK, "out-psk", "", "optional output PSK hex file path (0600)")
+	fs.StringVar(&p.OutClientJSON, "out-client-json", "", "output client tls-nodes.json path (0600); omit or '-' to print JSON to stdout")
+	fs.StringVar(&p.SNI, "sni", "node-01.xingzhou.internal", "TLS SNI hostname")
+	fs.StringVar(&p.Server, "server", "", "server public IPv4 or hostname")
+	fs.IntVar(&p.Port, "port", 443, "server TCP port")
+	fs.StringVar(&p.NodeID, "node-id", "node-01", "node identifier")
+	fs.StringVar(&p.Label, "label", "Xingzhou Node 01 (TD-TLS-1)", "node display label")
+	fs.StringVar(&p.KeyType, "key-type", "ecdsa-p256", "certificate key type (ecdsa-p256 or ed25519)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if p.OutCert == "" || p.OutKey == "" || p.Server == "" {
+		return errors.New("gen-tls-config requires --out-cert, --out-key, and --server")
+	}
+	res, err := tdtls.GenerateConfig(p)
+	if err != nil {
+		return err
+	}
+	if p.OutClientJSON == "" || p.OutClientJSON == "-" {
+		_, err = os.Stdout.Write(res.ClientJSON)
+		return err
+	}
+	fmt.Printf("cert_sha256=%s\n", res.CertSHA256)
+	return nil
+}
+
+func runServeTLS(args []string) error {
+	tuneTLSRuntime()
+	fs := flag.NewFlagSet("serve-tls", flag.ContinueOnError)
+	var (
+		listenAddr   string
+		certPath     string
+		keyPath      string
+		pskFile      string
+		maxSessions  int
+		idleSec      int
+		wanDev       string
+		allowPrivate bool
+	)
+	fs.StringVar(&listenAddr, "listen", ":443", "TCP listen address")
+	fs.StringVar(&certPath, "cert", "", "TLS certificate PEM path (defaults to $CREDENTIALS_DIRECTORY/cert.pem)")
+	fs.StringVar(&keyPath, "key", "", "TLS private key PEM path (defaults to $CREDENTIALS_DIRECTORY/key.pem)")
+	fs.StringVar(&pskFile, "psk-file", "", "32-byte PSK hex file path (defaults to $CREDENTIALS_DIRECTORY/psk.hex)")
+	fs.IntVar(&maxSessions, "max-sessions", tdtls.DefaultMaxSessions, "maximum concurrent TLS sessions")
+	fs.IntVar(&idleSec, "idle-timeout-sec", 180, "session idle timeout in seconds")
+	fs.StringVar(&wanDev, "wan-dev", "enp1s0", "WAN interface name for fq telemetry")
+	fs.BoolVar(&allowPrivate, "allow-private", false, "allow private/loopback targets (for local loopback tests only)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); filepath.IsAbs(dir) {
+		if certPath == "" {
+			certPath = filepath.Join(dir, "cert.pem")
+		}
+		if keyPath == "" {
+			keyPath = filepath.Join(dir, "key.pem")
+		}
+		if pskFile == "" {
+			pskFile = filepath.Join(dir, "psk.hex")
+		}
+	}
+	if certPath == "" || keyPath == "" || pskFile == "" {
+		return errors.New("--cert, --key, and --psk-file (or systemd CREDENTIALS_DIRECTORY) are required")
+	}
+
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return fmt.Errorf("load cert/key: %w", err)
+	}
+	rawPSK, err := os.ReadFile(pskFile)
+	if err != nil {
+		return fmt.Errorf("read psk file: %w", err)
+	}
+	defer clear(rawPSK)
+	pskHex := strings.TrimSpace(string(rawPSK))
+	psk, err := hex.DecodeString(pskHex)
+	if err != nil || len(psk) != 32 {
+		return errors.New("invalid PSK (expected 64 hex characters)")
+	}
+	defer clear(psk)
+
+	idle := time.Duration(idleSec) * time.Second
+	if idle <= 0 {
+		idle = tdtls.DefaultIdleTimeout
+	}
+	srv, err := tdtls.NewServer(tdtls.ServerConfig{
+		Cert:         cert,
+		PSK:          psk,
+		MaxSessions:  maxSessions,
+		IdleTimeout:  idle,
+		WanDev:       wanDev,
+		AllowPrivate: allowPrivate,
+	})
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", listenAddr, err)
+	}
+	if notify := os.Getenv("NOTIFY_SOCKET"); notify != "" {
+		sock, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: notify, Net: "unixgram"})
+		if err != nil {
+			_ = ln.Close()
+			return errors.New("service manager unavailable")
+		}
+		_, werr := sock.Write([]byte("READY=1"))
+		_ = sock.Close()
+		if werr != nil {
+			_ = ln.Close()
+			return errors.New("startup notification failed")
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintf(os.Stderr, "%s %s listening on %s (GOMAXPROCS=%d, max_sessions=%d)\n",
+		tdtls.ProtocolVersion, tdtls.ServerRev, ln.Addr().String(), runtime.GOMAXPROCS(0), maxSessions)
+	return srv.Serve(ctx, ln)
 }
 func main() {
 	debug.SetTraceback("none")

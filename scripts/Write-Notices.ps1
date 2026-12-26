@@ -9,7 +9,7 @@ if($LASTEXITCODE){throw 'Go module cache unavailable'}
 $goRoot=(& go env GOROOT)
 if($LASTEXITCODE){throw 'Go toolchain unavailable'}
 $modules=@{}
-$images=@('engines/xz-wg.exe','engines/xz-awg.exe','engines/xz-tcp.exe','server/xz-server-linux-arm64','server/xz-server-linux-amd64')
+$images=@('engines/xz-wg.exe','engines/xz-awg.exe','engines/xz-tcp.exe','engines/xz-tls.exe','server/xz-server-linux-arm64','server/xz-server-linux-amd64')
 if($Portable){$images=@('takeover/xz-portable-wg.exe','takeover/xz-portable-awg.exe')}
 foreach($image in $images){
     $meta=& go version -m (Join-Path $stage $image)

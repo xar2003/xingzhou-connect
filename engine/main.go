@@ -47,13 +47,14 @@ type engineBox struct {
 	dnsRouter  adapter.DNSRouter
 	privateDNS adapter.DNSTransport
 	serverHost netip.Addr
+	tracker    *connTrackerManager
 }
 
 func (p profile) config(tunEnabled bool) obj {
 	directOut := obj{"type": "direct", "tag": "direct", "bind_interface": p.Uplink}
 	lanDirectOut := obj{"type": "direct", "tag": "lan-direct"}
 	resolver := obj{"type": "tcp", "tag": "private-dns", "server": p.DNS, "server_port": 53, "detour": "proxy"}
-	if p.Mode == "tcp" {
+	if p.Mode == "tcp" || p.Mode == "tls" {
 		resolver = obj{"type": "tls", "tag": "private-dns", "server": "1.1.1.1", "server_port": 853, "detour": "proxy", "tls": obj{"enabled": true, "server_name": "one.one.one.one"}}
 	}
 	config := obj{
@@ -68,7 +69,7 @@ func (p profile) config(tunEnabled bool) obj {
 		},
 		"outbounds": []obj{directOut, lanDirectOut},
 		"route": obj{"rules": p.routes(), "final": p.Default, "auto_detect_interface": false,
-			"default_interface": p.Uplink, "find_process": len(p.Apps) > 0, "default_domain_resolver": "private-dns"},
+			"find_process": len(p.Apps) > 0, "default_domain_resolver": "private-dns"},
 	}
 	if tunEnabled {
 		config["inbounds"] = []obj{{"type": "tun", "tag": "desktop", "interface_name": "XingzhouConnect",
@@ -118,13 +119,15 @@ func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, e
 	if err != nil {
 		return nil, err
 	}
+	tracker := newConnTrackerManager()
+	b.Router().AppendTracker(tracker)
 	dnsRouter := singservice.FromContext[adapter.DNSRouter](ctx)
 	var privateDNS adapter.DNSTransport
 	if transports := singservice.FromContext[adapter.DNSTransportManager](ctx); transports != nil {
 		privateDNS, _ = transports.Transport("private-dns")
 	}
 	serverHost, _ := netip.ParseAddr(p.Host)
-	return &engineBox{Box: b, dnsRouter: dnsRouter, privateDNS: privateDNS, serverHost: serverHost}, nil
+	return &engineBox{Box: b, dnsRouter: dnsRouter, privateDNS: privateDNS, serverHost: serverHost, tracker: tracker}, nil
 }
 
 func manage(mode string, r io.Reader, w io.Writer) error {
@@ -176,6 +179,13 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 		_, err = fmt.Fprintln(w, res.state, flavor, res.ms)
 		return err
 	}
+	var tlsSrc tlsTelemetrySource
+	if out, ok := b.Outbound().Outbound("proxy"); ok {
+		if src, ok := out.(tlsTelemetrySource); ok {
+			tlsSrc = src
+		}
+	}
+	startTelemetryIPC(ctx, newTelemetryProvider(time.Now(), b.tracker, tlsSrc))
 	return controlLoop(ctx, cancel, reader, w, b.Box, func(ctx context.Context) probeResult { return probe(ctx, b, nil) })
 }
 
@@ -213,8 +223,17 @@ func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.R
 				}
 				continue
 			}
-			ack, e := state.add(text)
-			if e != nil || report("APPLIED", ack) != nil {
+			ack, rejectReason, e := state.add(text)
+			if e != nil {
+				return
+			}
+			if rejectReason != "" {
+				if report("REJECTED", ack, rejectReason) != nil {
+					return
+				}
+				continue
+			}
+			if report("APPLIED", ack) != nil {
 				return
 			}
 		}

@@ -6,7 +6,7 @@
 | --- | --- |
 | WPF 与 .NET 10 | [Windows 桌面运行时](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 由系统提供。随包提供的 EXE 仅面向 Windows x64。 |
 | sing-box 与 sing-tun | [sing-box](https://github.com/SagerNet/sing-box) 提供网络栈、DNS、路由与协议组件。构建固定使用 v1.14.10。仓库保留 [GPL 第 3 版](https://www.gnu.org/licenses/gpl-3.0.html) 的副本供依赖许可核对。 |
-| WireGuard 与 AmneziaWG | [WireGuard](https://www.wireguard.com/) 的客户端实现来自 sing-box 的 WireGuard 端点与对应 Go 库。备用协议及服务端使用 [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) 的设备接口和用户态网络栈。 |
+| WireGuard、AmneziaWG 与 AnyTLS | [WireGuard](https://www.wireguard.com/) 的客户端实现来自 sing-box 的 WireGuard 端点与对应 Go 库；AmneziaWG 及用户态网关使用 [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go)；AnyTLS (`TD-TLS-1`) 传输使用内置 `engine/internal/tdtls` 与 uTLS 会话池。 |
 | Wintun | Windows 驱动由 sing-tun 嵌入。对照 [Wintun 官网 0.14.1](https://www.wintun.net/) 压缩包和其中的 amd64 DLL 核验。对应的预编译文件许可随发行目录提供。 |
 | 浏览器 | 使用 Chromium 的 [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 和 Manifest V3 会话规则。没有外部网页脚本或远程托管代码。 |
 
@@ -18,7 +18,7 @@
 - 出口验证使用节点 DNS 解析并检查 `www.microsoft.com` 的 HTTPS 证书。首选目标未通过时再试 `www.apple.com`。实验命令会分别验证两站。未发送账号、Cookie、网页内容或 HTTP 请求。
 - 用户态服务器配置包含服务器私钥和预共享密钥。管理文件由 root 持有，服务以动态用户从 systemd 领取运行所需凭据。配对交付前存在仅 root 可读的临时客户端副本，Windows 回读确认后移除。不要把密钥、配置、缓存和抓包内容带入源码仓库。
 - 部署页通过 Windows 系统 OpenSSH 使用指定的本机 SSH 私钥和已核实的主机公钥记录。校验本机内置程序与上传程序的 SHA-256 后执行管理命令。安装、维护会以 root 权限操作行舟专属路径。请仅使用自己信任的发行包和目标主机。
-- 公网 IPv6、受限网段导入、自动协议回切、多用户管理、服务器常驻自动升级和签名发行不在本版验证范围内。
+- 公网 IPv6、受限窄网段导入、多用户管理、服务器常驻自动升级和代码签名发行不在本版范围内。跨协议容灾与回切遵循有界预检、锁定会话策略和明确故障报告原则；未核实（`Unverified`）的服务端版本绝不触发卸载或重装。
 
 ## 重新分发前
 

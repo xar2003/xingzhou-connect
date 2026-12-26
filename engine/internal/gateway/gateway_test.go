@@ -246,3 +246,125 @@ func TestRelayIdleTimeoutAndOneWayActivity(t *testing.T) {
 	cancel()
 	<-done2
 }
+
+// Reproduces R13: both directions hand data into RelayWithTimeout while both
+// receiving ends stay paused. Bounded write deadlines + coordinated stall
+// timeout must release the relay cleanly without context cancellation or slot leaks.
+func TestRelayBidirectionalWriteStallReleasesSlots(t *testing.T) {
+	for _, datagram := range []bool{false, true} {
+		link, err := New(netip.MustParseAddr("10.99.0.2"), func(context.Context, string, netip.AddrPort, net.Conn) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer link.Close()
+
+		a, b := net.Pipe()
+		c, d := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		defer c.Close()
+		defer d.Close()
+
+		wait := 90 * time.Millisecond
+		link.slots <- struct{}{}
+		done := make(chan struct{})
+		start := time.Now()
+		go func() {
+			defer func() {
+				<-link.slots
+				close(done)
+			}()
+			RelayWithTimeout(context.Background(), b, c, datagram, wait)
+		}()
+
+		for _, sink := range []net.Conn{a, d} {
+			if err := sink.SetWriteDeadline(time.Now().Add(600 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := sink.Write([]byte{42}); err != nil || n != 1 {
+				t.Fatalf("datagram=%v write fixture n=%d err=%v", datagram, n, err)
+			}
+		}
+
+		select {
+		case <-done:
+			if len(link.slots) != 0 {
+				t.Fatalf("datagram=%v leaked relay slot: len=%d", datagram, len(link.slots))
+			}
+			t.Logf("datagram=%v bidirectional write stall released cleanly in %v", datagram, time.Since(start))
+		case <-time.After(5 * wait):
+			t.Fatalf("datagram=%v bidirectional write stall did not time out within %v", datagram, 5*wait)
+		}
+	}
+}
+
+func TestRelayPauseResumeAndHalfClose(t *testing.T) {
+	// Brief pause (< timeout) followed by resumed traffic succeeds.
+	a, b := net.Pipe()
+	c, d := net.Pipe()
+	defer a.Close()
+	defer d.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { RelayWithTimeout(ctx, b, c, false, 180*time.Millisecond); close(done) }()
+
+	time.Sleep(70 * time.Millisecond)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := a.Write([]byte("resumed"))
+		errCh <- err
+	}()
+	buf := make([]byte, 7)
+	if _, err := io.ReadFull(d, buf); err != nil || string(buf) != "resumed" {
+		t.Fatalf("pause/resume failed: %q err=%v", string(buf), err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not finish relay")
+	}
+
+	// Real TCP loopback half-close: client CloseWrite -> server finishes response cleanly.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, _ := io.ReadAll(conn)
+		_, _ = conn.Write(append([]byte("ok:"), req...))
+	}()
+
+	cliConn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cliConn.Close()
+	inClient, inRelay := net.Pipe()
+	defer inClient.Close()
+	relayDone := make(chan struct{})
+	go func() { RelayWithTimeout(context.Background(), inRelay, cliConn, false, 2*time.Second); close(relayDone) }()
+
+	go func() {
+		_, _ = inClient.Write([]byte("half"))
+		_ = inClient.Close()
+	}()
+	<-srvDone
+	select {
+	case <-relayDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("half-close relay did not complete")
+	}
+}

@@ -1,4 +1,4 @@
-//go:build xz_tcp
+//go:build xz_tcp && !xz_tls
 
 package main
 

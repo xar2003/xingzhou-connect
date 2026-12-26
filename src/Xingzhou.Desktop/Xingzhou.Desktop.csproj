@@ -23,7 +23,7 @@
     <EmbeddedResource Include="../../artifacts/server/xz-server-linux-amd64" LogicalName="server.xz-server-linux-amd64" />
     <EmbeddedResource Include="../../artifacts/server/xz-server-linux-arm64" LogicalName="server.xz-server-linux-arm64" />
   </ItemGroup>
-  <Target Name="RequireComponents" BeforeTargets="BeforeBuild" Condition="!Exists('../../artifacts/packages/catalog.json') Or !Exists('../../artifacts/server/xz-server-linux-arm64') Or !Exists('../../artifacts/server/xz-server-linux-amd64')">
+  <Target Name="RequireComponents" BeforeTargets="BeforeBuild" Condition="!Exists('../../artifacts/packages/catalog.json') Or !Exists('../../artifacts/packages/xz-wg.zip') Or !Exists('../../artifacts/packages/xz-awg.zip') Or !Exists('../../artifacts/packages/xz-tcp.zip') Or !Exists('../../artifacts/packages/xz-tls.zip') Or !Exists('../../artifacts/server/xz-server-linux-arm64') Or !Exists('../../artifacts/server/xz-server-linux-amd64')">
     <Error Text="Build engines and Linux images first with scripts/Build-Engines.ps1 and scripts/Build-Server.ps1." />
   </Target>
 </Project>

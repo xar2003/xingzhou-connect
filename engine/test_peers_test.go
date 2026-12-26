@@ -1,4 +1,4 @@
-//go:build !xz_tcp && (xz_test || xz_awg)
+//go:build !xz_tcp && !xz_tls && (xz_test || xz_awg)
 
 package main
 

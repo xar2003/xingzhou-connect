@@ -230,30 +230,41 @@ func RelayWithTimeout(ctx context.Context, left, right net.Conn, datagram bool, 
 			timeout = udpIdleTimeout
 		}
 	}
+	throttle := deadlineThrottle
+	if half := timeout / 2; half < throttle {
+		throttle = half
+	}
 	stop := context.AfterFunc(ctx, func() { left.Close(); right.Close() })
 	defer stop()
 	var lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
+	var aborted atomic.Bool
 	done := make(chan struct{}, 2)
 	pump := func(a, b net.Conn) {
 		defer func() { done <- struct{}{} }()
 		bp := relayBufPool.Get().(*[]byte)
 		defer relayBufPool.Put(bp)
 		buf := *bp
-		var lastSet time.Time
+		var lastReadSet, lastWriteSet time.Time
 		for {
 			now := time.Now()
-			if lastSet.IsZero() || now.Sub(lastSet) >= deadlineThrottle {
+			if lastReadSet.IsZero() || now.Sub(lastReadSet) >= throttle {
 				_ = a.SetReadDeadline(now.Add(timeout))
-				lastSet = now
+				lastReadSet = now
 			}
 			size, e := a.Read(buf)
 			if size > 0 || (datagram && e == nil) {
-				lastActivity.Store(time.Now().UnixNano())
+				writeNow := time.Now()
+				if lastWriteSet.IsZero() || writeNow.Sub(lastWriteSet) >= throttle {
+					_ = b.SetWriteDeadline(writeNow.Add(timeout))
+					lastWriteSet = writeNow
+				}
 				n, err := b.Write(buf[:size])
 				if err != nil || n != size {
+					aborted.Store(true)
 					break
 				}
+				lastActivity.Store(time.Now().UnixNano())
 			}
 			if e != nil {
 				var ne net.Error
@@ -261,26 +272,63 @@ func RelayWithTimeout(ctx context.Context, left, right net.Conn, datagram bool, 
 					if elapsed := time.Since(time.Unix(0, lastActivity.Load())); elapsed < timeout {
 						remaining := timeout - elapsed
 						_ = a.SetReadDeadline(time.Now().Add(remaining))
-						lastSet = time.Now()
+						lastReadSet = time.Now()
 						continue
 					}
+				}
+				if !errors.Is(e, io.EOF) {
+					aborted.Store(true)
 				}
 				break
 			}
 		}
-		if t, ok := b.(interface{ CloseWrite() error }); !datagram && ok {
-			_ = t.CloseWrite()
+		if !aborted.Load() {
+			if t, ok := b.(interface{ CloseWrite() error }); !datagram && ok {
+				_ = t.CloseWrite()
+			}
 		}
 	}
 	go pump(left, right)
 	go pump(right, left)
-	<-done
-	if !datagram {
+	stallTimer := time.NewTimer(timeout)
+	defer stallTimer.Stop()
+	firstDone := false
+	for !firstDone {
 		select {
 		case <-done:
+			firstDone = true
+		case <-ctx.Done():
+			left.Close()
+			right.Close()
+			<-done
+			<-done
+			return
+		case <-stallTimer.C:
+			elapsed := time.Since(time.Unix(0, lastActivity.Load()))
+			if elapsed >= timeout {
+				aborted.Store(true)
+				left.Close()
+				right.Close()
+				<-done
+				<-done
+				return
+			}
+			stallTimer.Reset(timeout - elapsed)
+		}
+	}
+	if !datagram && !aborted.Load() {
+		halfCloseWait := 20 * time.Second
+		if timeout < halfCloseWait {
+			halfCloseWait = timeout
+		}
+		halfTimer := time.NewTimer(halfCloseWait)
+		select {
+		case <-done:
+			halfTimer.Stop()
 			return
 		case <-ctx.Done():
-		case <-time.After(20 * time.Second):
+			halfTimer.Stop()
+		case <-halfTimer.C:
 		}
 	}
 	left.Close()

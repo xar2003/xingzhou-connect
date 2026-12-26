@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Reflection;
 
@@ -10,6 +11,8 @@ public sealed record EngineInfo(string Mode, long Size, string Hash, string ZipH
 }
 public sealed class Components
 {
+    static readonly ConcurrentDictionary<string, object> DestLocks = new(StringComparer.OrdinalIgnoreCase);
+
     readonly Storage storage;
     readonly Func<string, Stream> getBundled;
     readonly EngineInfo[] catalog;
@@ -22,7 +25,7 @@ public sealed class Components
 #if XZ_LAB
         string[] modes = ["awg", "wg"];
 #else
-        string[] modes = ["awg", "tcp", "wg"];
+        string[] modes = ["awg", "tcp", "tls", "wg"];
 #endif
         if (!catalog.Select(e => e.Mode).Order().SequenceEqual(modes) ||
             catalog.Any(e => e.Size is < 1 or > 60000000 || e.Hash.Length != 64 || e.ZipHash.Length != 64))
@@ -36,9 +39,12 @@ public sealed class Components
     {
         var e = Describe(mode);
         string path = Location(e);
-        if (!File.Exists(path)) return false;
-        using var f = OpenVerified(mode);
-        return true;
+        lock (DestLocks.GetOrAdd(path, static _ => new object()))
+        {
+            if (!File.Exists(path)) return false;
+            using var f = OpenVerified(mode);
+            return true;
+        }
     }
     public FileStream OpenVerified(string mode)
     {
@@ -105,17 +111,20 @@ public sealed class Components
     {
         var e = Describe(mode);
         string dest = Location(e);
-        if (manual == null)
+        lock (DestLocks.GetOrAdd(dest, static _ => new object()))
         {
-            // Never load a damaged image. Replacing it is safe only if the
-            // existing path itself still has our private ownership and ACL.
-            try { if (Installed(mode)) return dest; }
-            catch (InputError) { Storage.Protect(dest); }
+            if (manual == null)
+            {
+                // Never load a damaged image. Replacing it is safe only if the
+                // existing path itself still has our private ownership and ACL.
+                try { if (Installed(mode)) return dest; }
+                catch (InputError) { Storage.Protect(dest); }
+            }
+            using var copy = VerifiedBytes(e, manual);
+            Storage.Atomic(dest, copy.GetBuffer().AsSpan(0, checked((int)copy.Length)));
+            using var check = OpenVerified(mode);
+            return check.Name;
         }
-        using var copy = VerifiedBytes(e, manual);
-        Storage.Atomic(dest, copy.GetBuffer().AsSpan(0, checked((int)copy.Length)));
-        using var check = OpenVerified(mode);
-        return check.Name;
     }
     public static Protocol? VendorHint(string path)
     {

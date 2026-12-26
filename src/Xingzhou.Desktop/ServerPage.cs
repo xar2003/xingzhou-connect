@@ -14,8 +14,14 @@ public partial class Shell
         var host = Input(Selected?.Host ?? "", 15);
         var user = Input(managementUser, 32);
         var sshPort = Input(managementSshPort, 5);
-        var port = Input((Selected?.Protocol == Protocol.Tcp ? 51820 : Selected?.Port ?? 51820).ToString(CultureInfo.InvariantCulture), 5);
-        var protocol = Dropdown(["WireGuard", "AmneziaWG", "纯 TCP · SSH"], (int)(Selected?.Protocol ?? Protocol.WireGuard));
+        int initialPort = Selected?.Protocol switch
+        {
+            Protocol.Tcp => 51820,
+            Protocol.AnyTls => Selected.Port,
+            _ => Selected?.Port ?? 51820
+        };
+        var port = Input(initialPort.ToString(CultureInfo.InvariantCulture), 5);
+        var protocol = Dropdown(["WireGuard", "AmneziaWG", "纯 TCP · SSH", "AnyTLS (TD-TLS-1 · BBR)"], (int)(Selected?.Protocol ?? Protocol.WireGuard));
         var identity = Input(managementIdentity, 1024);
         var known = Input(preview ? "" : managementHosts, 1024);
         identity.ToolTip = "私钥文件仅由本机 OpenSSH 读取。";
@@ -39,7 +45,10 @@ public partial class Shell
             Field("主机公钥记录  ·  known_hosts", Apart(known, Row(Gap(8), FilePicker(known, "选择已核验的主机记录")))));
         var ssh = Pair(Field("服务器 IPv4", host), Pair(Field("SSH 用户", user), Field("SSH 端口", sshPort), 1.25), 1.05);
         var login = PanelCard(Stack(Apart(Label("管理连接", 16, Ink, true), Badge("SSH  ·  公钥验证")), Gap(0, 12), ssh, Gap(0, 12), auth), 20);
-        var udp = Pair(Field("协议", protocol), Field("UDP 端口", port), 1.65);
+        var portTitle = Label("UDP 端口", 13, Muted, true);
+        AutomationProperties.SetName(port, "UDP 端口");
+        var portField = Stack(portTitle, Gap(0, 6), port);
+        var udp = Pair(Field("协议", protocol), portField, 1.65);
         var hint = Label("", 13, Muted);
         var service = PanelCard(Stack(udp, Gap(0, 12), hint), 20);
         Body.Children.Add(login);
@@ -56,7 +65,7 @@ public partial class Shell
             checkedPlan = await Task.Run(() => manager.Inspect(target, progress));
             Refresh();
         }
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "内置版";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.3.0";
         async Task Apply(string operation, string text)
         {
             if (preview || session != null || checkedPlan == null) return;
@@ -107,8 +116,10 @@ public partial class Shell
         void Refresh()
         {
             bool tcp = protocol.SelectedIndex == 2;
-            login.Visibility = tcp ? Visibility.Collapsed : Visibility.Visible;
-            port.IsEnabled = !tcp;
+            bool tls = protocol.SelectedIndex == 3;
+            portTitle.Text = tls ? "TCP 端口" : "UDP 端口";
+            login.Visibility = tcp || tls ? Visibility.Collapsed : Visibility.Visible;
+            port.IsEnabled = !tcp && !tls;
             details.Children.Clear();
             Buttons.Children.Clear();
             void Action(string description, string op, bool primary = false)
@@ -127,13 +138,35 @@ public partial class Shell
                 Say("不会改动主机上的 SSH 设置。");
                 return;
             }
-            hint.Text = DeployTarget.PrivateV4(host.Text.Trim()) ? "私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。" :
-                "自动选择 ARM64 或 x86-64。请按需在服务器及云平台放行所选 UDP 端口。";
+            if (tls)
+            {
+                string sampleHost = Validation.IsV4(host.Text.Trim()) ? host.Text.Trim() : "192.0.2.45";
+                hint.Text = "内置 xz-server 0.3.0 同时支持 WireGuard/AWG 网关及独立 AnyTLS (TD-TLS-1) 服务，与 SSH 22 端口完全隔离。";
+                details.Children.Add(PanelCard(Stack(
+                    Apart(Label("AnyTLS (TD-TLS-1 · BBR) 服务端部署", 16, Ink, true), Badge("xz-server 0.3.0")),
+                    Gap(0, 8),
+                    Label("上传发行包内 server/xz-server-linux-amd64（或 arm64）至 Linux 主机后，按需执行以下命令；完成后将生成的 /etc/xingzhou-tls/tls-nodes.json 取回并在行舟中一键导入。", 13, Muted),
+                    Gap(0, 12),
+                    Label($"1) 安装并启动 systemd 托管服务（独立 xingzhou-tls.service）：", 13, Ink, true),
+                    Label($"sudo ./xz-server install-tls --host {sampleHost} --port 443 --sni node-01.xingzhou.internal", 13, Green),
+                    Gap(0, 8),
+                    Label("2) 仅生成证书 / PSK / tls-nodes.json（不改 systemd）：", 13, Ink, true),
+                    Label($"./xz-server gen-tls-config --out-cert cert.pem --out-key key.pem --out-psk psk.hex --out-client-json tls-nodes.json --server {sampleHost} --port 443", 13, Green),
+                    Gap(0, 8),
+                    Label("3) 核验运行状态或安全回滚/移除：", 13, Ink, true),
+                    Label("sudo ./xz-server verify-tls    |    sudo ./xz-server rollback-tls", 13, Green)), 20));
+                AddActions(Buttons, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("添加 AnyTLS 节点", () => NewNode(Protocol.AnyTls), true));
+                Say("如已有 1.8.0 服务端导出的 tls-nodes.json，可直接点击「导入 tls-nodes.json」一键接入。");
+                return;
+            }
+            hint.Text = DeployTarget.PrivateV4(host.Text.Trim())
+                ? "私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server 0.3.0 同时兼容 0.1.0-preview.3 升级与回滚。"
+                : "自动选择 ARM64 或 x86-64（xz-server 0.3.0 支持 WireGuard/AWG 网关与独立 AnyTLS 服务，兼容 0.1.0-preview.3 升级）。请按需放行所选 UDP 端口。";
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
             if (checkedPlan is not { } plan)
             {
-                details.Children.Add(PanelCard(Stack(Label("首次部署", 16, Ink, true), Gap(0, 5),
-                    Label("检查主机后可一键安装并导入节点。已有部署会显示版本和维护操作。", 14, Muted)), 18, "#F0F8F6"));
+                details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
+                    Label("检查主机后可一键安装并导入节点。已有 0.1.0-preview.3 或 0.3.0 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                 AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                 Say("检查会临时上传校验程序，不安装服务。");
                 return;
@@ -178,6 +211,13 @@ public partial class Shell
         AddActions(Tools, Btn("复制预检命令", () => Try(() =>
         {
             if (protocol.SelectedIndex == 2) { Clipboard.SetText("cat /etc/ssh/ssh_host_ed25519_key.pub"); Say("已复制主机公钥查看命令。"); return; }
+            if (protocol.SelectedIndex == 3)
+            {
+                string sampleHost = Validation.IsV4(host.Text.Trim()) ? host.Text.Trim() : "192.0.2.45";
+                Clipboard.SetText($"sudo ./xz-server install-tls --host {sampleHost} --port 443 --sni node-01.xingzhou.internal");
+                Say("已复制 AnyTLS 服务端安装命令。");
+                return;
+            }
             var t = ReadTarget();
             if (!Validation.IsV4(t.Host)) throw new InputError("请输入服务器 IPv4。");
             var nic = t.Source();

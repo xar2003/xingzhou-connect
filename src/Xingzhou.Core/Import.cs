@@ -2,6 +2,11 @@ using System.Buffers.Binary;
 
 namespace Xingzhou;
 
+public sealed record TlsNodesImportResult(Node[] Nodes, int ActiveIndex, string ActiveNodeId)
+{
+    public Node ActiveNode => Nodes[ActiveIndex];
+}
+
 public static class Import
 {
     public const int MaxText = 65536;
@@ -244,5 +249,210 @@ public static class Import
         value = Encoding.ASCII.GetString(blob, offset, (int)len);
         offset += (int)len;
         return true;
+    }
+
+    static readonly HashSet<string> AllowedStoreKeys = new(StringComparer.Ordinal)
+    {
+        "schema", "active_node", "nodes"
+    };
+
+    static readonly HashSet<string> AllowedTlsNodeKeys = new(StringComparer.Ordinal)
+    {
+        "id", "label", "server", "port", "sni", "cert_sha256", "psk_hex",
+        "min_idle", "max_idle", "idle_timeout_sec", "padding_min", "padding_max", "min_server_rev"
+    };
+
+    static readonly Regex TlsNodeIdRx = new(@"\A[a-zA-Z0-9._-]{1,64}\z", RegexOptions.Compiled);
+
+    public static TlsNodesImportResult TlsNodesFile(string path) =>
+        TlsNodesJson(ReadText(path));
+
+    public static TlsNodesImportResult TlsNodesJson(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Contains('\0') || Encoding.UTF8.GetByteCount(text) > MaxText)
+            throw new InputError("TLS 节点配置为空或超过 64 KiB 限制。");
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(text.TrimStart('\uFEFF'), new JsonDocumentOptions
+            {
+                MaxDepth = 16,
+                CommentHandling = JsonCommentHandling.Disallow,
+                AllowTrailingCommas = false
+            });
+        }
+        catch (JsonException)
+        {
+            throw new InputError("TLS 节点 JSON 格式无效。");
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new InputError("TLS 节点 JSON 根节点必须为对象。");
+
+            bool hasNodes = root.TryGetProperty("nodes", out var nodesEl);
+            bool hasServer = root.TryGetProperty("server", out _);
+
+            if (hasServer && !hasNodes)
+            {
+                // Single-node JSON object.
+                if (root.TryGetProperty("schema", out var singleSchema))
+                {
+                    if (singleSchema.ValueKind != JsonValueKind.String || singleSchema.GetString() != XingzhouContract.Schema)
+                        throw new InputError("tls-nodes.json 契约版本不匹配，需为 xingzhou-contract/v1。");
+                }
+                var (node, id) = ParseTlsNodeElement(root, allowSchemaKey: true, requireId: false);
+                return new TlsNodesImportResult([node], 0, id);
+            }
+
+            if (!hasNodes)
+            {
+                if (root.TryGetProperty("schema", out var badSchema) &&
+                    (badSchema.ValueKind != JsonValueKind.String || badSchema.GetString() != XingzhouContract.Schema))
+                    throw new InputError("tls-nodes.json 契约版本不匹配，需为 xingzhou-contract/v1。");
+                throw new InputError("TLS 节点配置缺少有效的节点列表。");
+            }
+
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (!AllowedStoreKeys.Contains(prop.Name))
+                    throw new InputError("TLS 节点配置包含未支持的顶层字段。");
+            }
+
+            if (!root.TryGetProperty("schema", out var schemaEl) ||
+                schemaEl.ValueKind != JsonValueKind.String ||
+                schemaEl.GetString() != XingzhouContract.Schema)
+                throw new InputError("tls-nodes.json 契约版本不匹配，需为 xingzhou-contract/v1。");
+
+            if (nodesEl.ValueKind != JsonValueKind.Array)
+                throw new InputError("TLS 节点列表格式无效。");
+
+            int count = nodesEl.GetArrayLength();
+            if (count is < 1 or > 32)
+                throw new InputError("TLS 节点数量必须在 1–32 个之间。");
+
+            string activeId = "";
+            if (root.TryGetProperty("active_node", out var activeEl))
+            {
+                if (activeEl.ValueKind != JsonValueKind.String)
+                    throw new InputError("tls-nodes.json 的活动节点字段格式无效。");
+                activeId = activeEl.GetString() ?? "";
+            }
+
+            var nodes = new Node[count];
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int activeIndex = -1;
+            int idx = 0;
+            foreach (var item in nodesEl.EnumerateArray())
+            {
+                var (node, id) = ParseTlsNodeElement(item, allowSchemaKey: false, requireId: true);
+                if (!ids.Add(id))
+                    throw new InputError("TLS 节点列表包含重复 ID。");
+                if (string.Equals(id, activeId, StringComparison.Ordinal))
+                    activeIndex = idx;
+                nodes[idx++] = node;
+            }
+
+            if (string.IsNullOrWhiteSpace(activeId) || activeIndex < 0)
+                throw new InputError("tls-nodes.json 的活动节点不在节点列表中。");
+
+            return new TlsNodesImportResult(nodes, activeIndex, activeId);
+        }
+    }
+
+    static (Node Node, string Id) ParseTlsNodeElement(JsonElement el, bool allowSchemaKey, bool requireId)
+    {
+        if (el.ValueKind != JsonValueKind.Object)
+            throw new InputError("TLS 节点项必须为对象。");
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in el.EnumerateObject())
+        {
+            if (!seen.Add(prop.Name))
+                throw new InputError("TLS 节点配置包含重复字段。");
+            if (allowSchemaKey && prop.Name == "schema") continue;
+            if (!AllowedTlsNodeKeys.Contains(prop.Name))
+                throw new InputError("TLS 节点配置包含未支持的字段。");
+        }
+
+        string ReadRequiredString(string key, string label)
+        {
+            if (!el.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.String)
+                throw new InputError($"TLS 节点缺少有效的 {label}。");
+            return v.GetString() ?? "";
+        }
+
+        string ReadOptionalString(string key, string fallback)
+        {
+            if (!el.TryGetProperty(key, out var v)) return fallback;
+            if (v.ValueKind != JsonValueKind.String)
+                throw new InputError("TLS 节点字符串字段格式无效。");
+            return v.GetString() ?? "";
+        }
+
+        int ReadRequiredInt(string key, string label)
+        {
+            if (!el.TryGetProperty(key, out var v) || v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out int num))
+                throw new InputError($"TLS 节点缺少有效的 {label}。");
+            return num;
+        }
+
+        int ReadOptionalInt(string key, int fallback, string label)
+        {
+            if (!el.TryGetProperty(key, out var v)) return fallback;
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out int num))
+                throw new InputError($"TLS 节点 {label} 必须为整数。");
+            return num;
+        }
+
+        string id = requireId ? ReadRequiredString("id", "节点 ID") : ReadOptionalString("id", "tls-node-1");
+        if (!TlsNodeIdRx.IsMatch(id))
+            throw new InputError("TLS 节点 ID 格式无效。");
+
+        string label = ReadOptionalString("label", "");
+        if (label.Any(char.IsControl))
+            throw new InputError("TLS 节点名称包含控制字符。");
+        var notices = new List<string>();
+        string name = ClampName(string.IsNullOrWhiteSpace(label) ? id : label, notices);
+        if (string.IsNullOrWhiteSpace(name))
+            name = "AnyTLS 节点";
+
+        string server = ReadRequiredString("server", "服务器地址");
+        int port = ReadRequiredInt("port", "端口");
+        string sni = ReadRequiredString("sni", "SNI 域名");
+        string certSha256 = ReadRequiredString("cert_sha256", "证书 SHA-256 指纹");
+        string pskHex = ReadRequiredString("psk_hex", "预共享密钥");
+
+        int minIdle = ReadOptionalInt("min_idle", 3, "min_idle");
+        int maxIdle = ReadOptionalInt("max_idle", 8, "max_idle");
+        int idleTimeoutSec = ReadOptionalInt("idle_timeout_sec", 90, "idle_timeout_sec");
+        int paddingMin = ReadOptionalInt("padding_min", 16, "padding_min");
+        int paddingMax = ReadOptionalInt("padding_max", 256, "padding_max");
+        string minServerRev = ReadOptionalString("min_server_rev", XingzhouContract.DefaultMinServerRev);
+        if (string.IsNullOrWhiteSpace(minServerRev) || !XingzhouContract.IsValidServerRev(minServerRev))
+            throw new InputError("TLS 节点最低服务端版本号格式无效。");
+
+        var node = new Node
+        {
+            Name = name,
+            Protocol = Protocol.AnyTls,
+            Host = server,
+            Port = port,
+            DNS = "1.1.1.1",
+            TlsSni = sni,
+            TlsCertSha256 = certSha256,
+            TlsPskHex = pskHex,
+            TlsMinIdle = minIdle,
+            TlsMaxIdle = maxIdle,
+            TlsIdleTimeoutSec = idleTimeoutSec,
+            TlsPaddingMin = paddingMin,
+            TlsPaddingMax = paddingMax,
+            TlsMinServerRev = minServerRev
+        };
+        Validation.Check(node);
+        return (node, id);
     }
 }

@@ -16,7 +16,7 @@ internal static class Entry
                 return Session.Broker(args, storage, new Engine(parts)).GetAwaiter().GetResult();
             if (args.Length == 1 && args[0] == "--verify-packages")
             {
-                foreach (string m in new[] { "wg", "awg", "tcp" }) parts.VerifyBundled(m);
+                foreach (string m in new[] { "wg", "awg", "tcp", "tls" }) parts.VerifyBundled(m);
                 foreach (var arch in new[] { "amd64", "arm64" })
                 {
                     var image = Deployment.ReadImage(Deployment.Embedded(typeof(App).Assembly, arch), arch);

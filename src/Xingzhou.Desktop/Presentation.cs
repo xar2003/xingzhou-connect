@@ -24,23 +24,117 @@ public partial class Shell
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Draw(ModeOf(proto));
         }
-        var back = All(Body).OfType<Button>().First(b => AutomationProperties.GetName(b) == "WireGuard");
+        var back = All(Body).OfType<Button>().First(b => AutomationProperties.GetName(b) == TitleOf(Protocol.AnyTls));
         back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        current = Guid.NewGuid(); nodes[current] = new Node
+
+        Guid backupId = Guid.NewGuid();
+        nodes[backupId] = new Node
         {
-            Name = "示例节点",
+            Name = "示例备用 WG",
+            Protocol = Protocol.WireGuard,
+            Host = "198.51.100.22",
+            Port = 51820,
+            Address = "10.99.0.2",
+            DNS = "1.1.1.1"
+        };
+        current = Guid.NewGuid();
+        nodes[current] = new Node
+        {
+            Name = "示例节点 · AnyTLS",
+            Protocol = Protocol.AnyTls,
             Host = "192.0.2.45",
+            Port = 443,
+            TlsSni = "edge.example.org",
+            TlsCertSha256 = new string('A', 64),
+            TlsPskHex = new string('b', 64),
+            TlsMinIdle = 3,
+            TlsMaxIdle = 8,
+            TlsIdleTimeoutSec = 90,
+            TlsPaddingMin = 16,
+            TlsPaddingMax = 256,
+            TlsMinServerRev = "1.8.0-M1",
+            BackupNodeId = backupId,
+            AutoFailover = true,
             Apps = [new("browser.exe", "web"), new("sample.exe", "direct")],
             Sites = [new("example.org", "proxy", true)]
         };
         Go(0); Draw("ready");
+
+        // Offline render of active AnyTLS (TD-TLS-1) + live BBR layered telemetry strip + Matched badge.
+        var sampleTelemSnap = new TelemetrySnapshot(
+            Schema: TelemetryClient.SchemaVersion,
+            TsMs: 1766700000000,
+            UptimeS: 412,
+            Mode: "tls",
+            ActiveConns: 14,
+            ClosedConns: 83,
+            TotalUpBytes: 12_980_224,
+            TotalDownBytes: 90_387_456,
+            Tls: new TelemetryTls(
+                Configured: true,
+                Ready: true,
+                ServerRev: "1.8.0",
+                Port: 443,
+                ActiveStreams: 4,
+                IdleSessions: 3,
+                PoolHits: 128,
+                PoolOpens: 5,
+                LastRttMs: 36.4,
+                ServerTelemOk: true,
+                SrvCc: "bbr",
+                SrvRttMs: 33.8,
+                SrvMinRttMs: 30.2,
+                SrvCwnd: 48,
+                SrvRetransPct: 0.2,
+                SrvCpuBusy: 6.4,
+                SrvCpuSteal: 0.1,
+                SrvFqDropped: 0,
+                SrvRmemMax: 16777216,
+                SrvWmemMax: 16777216));
+        previewTelemetry = new TelemetryView(true, "", sampleTelemSnap, "14:28:05", ServerCompatState.Matched);
+        previewSnapshot = new SessionSnapshot(
+            "VERIFIED",
+            "已连接",
+            "primary",
+            "tls",
+            36,
+            Connected: true,
+            CanSwitchLane: true,
+            UnexpectedDrop: false,
+            Detail: null,
+            Telemetry: previewTelemetry);
+        previewConnected = true;
+        status = "已连接";
+        Go(0); Draw("tls-active");
+
+        // Offline render of the Mullvad-style local-preview redacted diagnostic report panel.
+        string redactedReport = BuildVerifiedDiagnosticReport();
+        TitleBlock.Text = "脱敏诊断报告（本地预览）";
+        Tools.Children.Clear();
+        Buttons.Children.Clear();
+        Body.Children.Clear();
+        Body.Children.Add(BuildDiagnosticPreviewPanel(redactedReport, null, null, null, null));
+        AddActions(Buttons, Btn("导出健康日志", () => { }), Btn("保存到本地…", () => { }), Btn("复制报告", () => { }, true));
+        Say("本报告仅在本地生成与预览，绝不自动上传。已通过零敏感字段自检。");
+        Draw("diagnostics");
+
+        previewConnected = false;
+        previewSnapshot = null;
+        previewTelemetry = null;
+        status = "未连接";
+
         Go(2); Draw("rules");
         Go(3); Draw("browser");
         Go(4); Draw("components");
-        Go(5); Draw("server");
+        Go(5); Draw("server-tls");
+
 #if !XZ_LAB
+        // Switch back to a WG node so server WG/AWG deploy renders match existing preview coverage.
+        current = backupId;
+        nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
+        Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.2.0-preview.1", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.3.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -53,7 +147,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.2.0-preview.1-rc1",
+                Previous = "0.1.0-preview.3",
                 PreviousHash = new string('b', 64)
             }
         };

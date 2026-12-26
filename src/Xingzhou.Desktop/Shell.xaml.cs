@@ -13,21 +13,31 @@ public partial class Shell : Window
     readonly Dictionary<Guid, Node> nodes = new();
     readonly List<Button> nav = new();
     readonly BrowserBridge? bridge;
+    readonly DispatcherTimer? degradedAlertTimer;
     Forms.NotifyIcon? tray;
     Drawing.Icon? trayIcon;
     Forms.ToolStripMenuItem? trayDisconnectItem;
     Session? session;
     SessionSnapshot? currentSnapshot;
+    SessionSnapshot? lastDropSnapshot;
+    TelemetryView? currentTelemetry;
+    bool previewConnected;
+    SessionSnapshot? previewSnapshot;
+    TelemetryView? previewTelemetry;
     Guid current;
     Node? Selected => nodes.GetValueOrDefault(current);
     string status = "未连接";
-    bool sessionConnected, busy, closing, exit, sessionEnding, windowClosed, liveActionBusy, hasDiagnostics;
-    long warningFaultSince = long.MinValue, lastWarning = long.MinValue;
+    bool sessionConnected, busy, closing, exit, sessionEnding, windowClosed, liveActionBusy;
+    TrayAlertState trayAlertState = TrayAlertState.Initial;
     int page, pageToken;
     int damaged;
-    Border? homeStatusBadge, homeLaneBadge, homeLatencyBadge;
-    TextBlock? homeStatusText, homeLaneText, homeLatencyText, homeDetailText;
+    Border? homeStatusBadge, homeLaneBadge, homeLatencyBadge, homeFaultBanner;
+    TextBlock? homeStatusText, homeLaneText, homeLatencyText, homeDetailText, homeFaultTitle, homeFaultDetail;
     Button? homeProbeBtn, homeSwitchBtn;
+    Border? homeTelemCard, homeCompatBadge;
+    TextBlock? homeCompatText, homeTelemStateText, homeTelemUnavailableText, homeClientPoolText, homeCloudBbrText, homeTelemMetaText;
+    StackPanel? homeTelemMetricsPanel;
+    FrameworkElement? homeCloudRow;
     static readonly string[] Titles = ["连接", "节点设置", "分流规则", "浏览器", "协议组件", "服务器部署"];
     static readonly string[] Icons = ["\uE774", "\uE839", "\uE8AB", "\uE774", "\uE74C", "\uE968"];
     public Shell(Storage storage, Components parts, bool preview = false)
@@ -56,6 +66,13 @@ public partial class Shell : Window
 #if !XZ_LAB
             bridge.Start();
 #endif
+            // R7: Periodic check while degraded so a single degraded snapshot lasting >= 8s
+            // without further updates still fires the tray alert on time.
+            degradedAlertTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            degradedAlertTimer.Tick += (_, _) => OnDegradedAlertTick();
             AllowDrop = true;
             PreviewDragOver += (_, e) =>
             {
@@ -80,6 +97,7 @@ public partial class Shell : Window
             Closed += (_, _) =>
             {
                 windowClosed = true;
+                degradedAlertTimer?.Stop();
                 if (Application.Current is { } currentApp) currentApp.SessionEnding -= OnSessionEnding;
                 ClosePendingAsk();
                 DisposeTray();
@@ -98,6 +116,8 @@ public partial class Shell : Window
     };
     static bool IsBackupLane(string? lane) =>
         string.Equals(lane, "backup", StringComparison.OrdinalIgnoreCase) || lane == "备用通道";
+    static bool IsFaultDrop(SessionSnapshot? snap) =>
+        snap != null && (snap.UnexpectedDrop || (!snap.Connected && snap.State == "FAULT"));
     void CreateTray()
     {
         if (windowClosed || tray != null) return;
@@ -152,6 +172,7 @@ public partial class Shell : Window
     {
         sessionEnding = true;
         exit = true;
+        degradedAlertTimer?.Stop();
         ClosePendingAsk();
         session?.Stop();
         DisposeTray();
@@ -201,9 +222,13 @@ public partial class Shell : Window
     }
     void ClearHomeRefs()
     {
-        homeStatusBadge = homeLaneBadge = homeLatencyBadge = null;
-        homeStatusText = homeLaneText = homeLatencyText = homeDetailText = null;
+        homeStatusBadge = homeLaneBadge = homeLatencyBadge = homeFaultBanner = null;
+        homeStatusText = homeLaneText = homeLatencyText = homeDetailText = homeFaultTitle = homeFaultDetail = null;
         homeProbeBtn = homeSwitchBtn = null;
+        homeTelemCard = homeCompatBadge = null;
+        homeCompatText = homeTelemStateText = homeTelemUnavailableText = homeClientPoolText = homeCloudBbrText = homeTelemMetaText = null;
+        homeTelemMetricsPanel = null;
+        homeCloudRow = null;
     }
     void Go(int target)
     {
@@ -254,10 +279,58 @@ public partial class Shell : Window
         else
             Say(msg);
     }
+    static string UniqueNodeName(string desired, HashSet<string> used)
+    {
+        string baseName = string.IsNullOrWhiteSpace(desired) ? "AnyTLS 节点" : desired.Trim();
+        if (baseName.Length > 40) baseName = baseName[..40].TrimEnd();
+        if (used.Add(baseName)) return baseName;
+        for (int i = 2; i < 1000; i++)
+        {
+            string suffix = $" ({i})";
+            int maxBase = Math.Max(1, 40 - suffix.Length);
+            string candidate = (baseName.Length > maxBase ? baseName[..maxBase].TrimEnd() : baseName) + suffix;
+            if (used.Add(candidate)) return candidate;
+        }
+        return "AnyTLS-" + Guid.NewGuid().ToString("N")[..8];
+    }
+    async Task ImportTlsNodesAsync(string path)
+    {
+        if (!CanEdit()) return;
+        Say("正在解析并校验 tls-nodes.json…");
+        var imported = Import.TlsNodesFile(path);
+        var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
+        var prepared = new (Guid Id, Node Node)[imported.Nodes.Length];
+        for (int i = 0; i < imported.Nodes.Length; i++)
+        {
+            var raw = imported.Nodes[i];
+            var unique = raw with { Name = UniqueNodeName(raw.Name, usedNames) };
+            Validation.Check(unique);
+            prepared[i] = (Guid.NewGuid(), unique);
+        }
+        await Task.Run(async () =>
+        {
+            parts.Prepare("tls");
+            foreach (var (_, n) in prepared)
+                await engine.Check(n);
+            foreach (var (id, n) in prepared)
+                storage.Save(id, n);
+        });
+        foreach (var (id, n) in prepared)
+            nodes[id] = n;
+        var active = prepared[imported.ActiveIndex];
+        current = active.Id;
+        lastDropSnapshot = null;
+        Go(0);
+        Say(prepared.Length == 1
+            ? $"已导入并加密保存 AnyTLS 节点「{active.Node.Name}」，尚未连接。"
+            : $"已导入并加密保存 {prepared.Length} 个 AnyTLS 节点，当前选中「{active.Node.Name}」，尚未连接。");
+    }
     async Task ImportLocal(string path, string? expectedMode = null)
     {
         if (!CanEdit()) return;
-        if (Path.GetExtension(path).Equals(".conf", StringComparison.OrdinalIgnoreCase)) { OpenConfig(path); return; }
+        string ext = Path.GetExtension(path);
+        if (ext.Equals(".conf", StringComparison.OrdinalIgnoreCase)) { OpenConfig(path); return; }
+        if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) { await ImportTlsNodesAsync(path); return; }
         if (Components.VendorHint(path) is Protocol hint)
         {
             NewNode(hint);
@@ -279,7 +352,16 @@ public partial class Shell : Window
         if (!CanEdit()) return;
         current = Guid.Empty;
         Go(1);
-        if (protocol != Protocol.WireGuard) Editor(new Node { Protocol = protocol, Port = protocol == Protocol.Tcp ? 22 : 51820 });
+        if (protocol != Protocol.WireGuard)
+        {
+            int defaultPort = protocol switch
+            {
+                Protocol.Tcp => 22,
+                Protocol.AnyTls => 443,
+                _ => 51820
+            };
+            Editor(new Node { Protocol = protocol, Port = defaultPort });
+        }
     }
     void PickFile()
     {
@@ -289,6 +371,16 @@ public partial class Shell : Window
             var path = Choose("导入客户端配置", "客户端配置 (*.conf)|*.conf");
             if (path == null) return;
             OpenConfig(path);
+        });
+    }
+    void PickTlsNodes()
+    {
+        if (!CanEdit()) return;
+        _ = During(async () =>
+        {
+            var path = Choose("导入 AnyTLS 节点配置 (tls-nodes.json)", "TLS 节点配置 (*.json)|*.json");
+            if (path == null) return;
+            await ImportTlsNodesAsync(path);
         });
     }
     static (Border Badge, TextBlock Text) Pill(string text, string color = Green, string background = "#FFFFFF")
@@ -308,8 +400,9 @@ public partial class Shell : Window
     void Home()
     {
         var node = Selected;
-        AddActions(Tools, Btn("导入配置", PickFile), Btn("＋  添加节点", () => NewNode(), true));
-        var hero = new Grid { ClipToBounds = true, MinHeight = 174 };
+        bool isLive = session != null || (preview && previewConnected);
+        AddActions(Tools, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
+        var hero = new Grid { ClipToBounds = true, MinHeight = 152 };
         var art = new Viewbox { Width = 316, Height = 178, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Stretch = Stretch.Uniform };
         var scene = new Canvas { Width = 316, Height = 178 };
         void PathShape(string data, string color, double opacity = 1)
@@ -324,7 +417,7 @@ public partial class Shell : Window
         PathShape("M 50 63 Q 62 57 70 65 Q 74 56 86 55 Q 78 59 70 70 Z", "#5D9B94");
         PathShape("M 221 37 Q 230 30 239 38 Q 245 31 254 32 Q 244 36 239 43 Z", "#86B8B1");
         art.Child = scene; hero.Children.Add(art);
-        (homeStatusBadge, homeStatusText) = Pill(node == null ? "首次设置" : status, session != null ? Green : Muted, "#FFFFFF");
+        (homeStatusBadge, homeStatusText) = Pill(node == null ? "首次设置" : status, isLive ? Green : Muted, "#FFFFFF");
         (homeLaneBadge, homeLaneText) = Pill("", Green, "#DFF4F0");
         homeLaneBadge.Margin = new Thickness(8, 0, 0, 0);
         homeLaneBadge.Visibility = Visibility.Collapsed;
@@ -332,15 +425,29 @@ public partial class Shell : Window
         homeLatencyBadge.Margin = new Thickness(8, 0, 0, 0);
         homeLatencyBadge.Visibility = Visibility.Collapsed;
         var pills = Row(homeStatusBadge, homeLaneBadge, homeLatencyBadge);
-        var headline = Label(node?.Name ?? "添加第一个节点", 27, Ink, true);
-        headline.MaxWidth = 382; headline.HorizontalAlignment = HorizontalAlignment.Left;
+        var headline = Label(node?.Name ?? "添加第一个节点", 26, Ink, true);
+        headline.MaxWidth = 420; headline.HorizontalAlignment = HorizontalAlignment.Left;
         headline.TextWrapping = TextWrapping.NoWrap; headline.TextTrimming = TextTrimming.CharacterEllipsis;
-        homeDetailText = Label(node == null ? "导入已有配置，或为自己的服务器创建节点。" : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}", 14, Muted);
-        var heading = Stack(pills, Gap(0, 12), headline, Gap(0, 3), homeDetailText);
-        heading.Margin = new Thickness(26, 24, 230, 23); heading.VerticalAlignment = VerticalAlignment.Center;
+        string protoDesc = node == null
+            ? "导入 tls-nodes.json、.conf，或为自己的服务器创建节点。"
+            : node.Protocol == Protocol.AnyTls
+                ? $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
+        homeDetailText = Label(protoDesc, 14, Muted);
+        var heading = Stack(pills, Gap(0, 11), headline, Gap(0, 3), homeDetailText);
+        heading.Margin = new Thickness(26, 18, 230, 18); heading.VerticalAlignment = VerticalAlignment.Center;
         hero.Children.Add(heading);
         var panel = PanelCard(hero, 0, "#E6F5F1", 16); panel.BorderBrush = BrushOf("#CEE9DF");
         Body.Children.Add(panel);
+
+        // R1: Explicit FAULT / unexpected drop banner (visible during FAULT or right after an unexpected drop).
+        homeFaultTitle = Label("连接异常中断（FAULT · 0 存活通道）", 15, "#AA3B2C", true);
+        homeFaultDetail = Label("未能保持有效代理内核，当前状态为未连接（Connected = false）。请预览脱敏诊断或检查网络后重试。", 13, Muted);
+        homeFaultBanner = PanelCard(Apart(Stack(homeFaultTitle, Gap(0, 4), homeFaultDetail), Btn("查看脱敏诊断", ShowDiagnosticPreview)), 16, "#FFF2EE");
+        homeFaultBanner.BorderBrush = BrushOf("#F0B8AB");
+        homeFaultBanner.Visibility = !isLive && lastDropSnapshot != null ? Visibility.Visible : Visibility.Collapsed;
+        Body.Children.Add(homeFaultBanner);
+
         if (damaged > 0)
         {
             var note = Stack(
@@ -354,74 +461,137 @@ public partial class Shell : Window
         }
         if (node == null)
         {
-            var rows = Stack(Label("选择接入方式", 17, Ink, true), Gap(0, 16));
+            var rows = Stack(Label("选择接入方式", 16, Ink, true), Gap(0, 10));
             void Option(string code, string title, string subtitle, string action, Action select)
             {
-                var icon = PanelCard(Symbol(code, 19), 12, "#F0F8F6", 10);
+                var icon = PanelCard(Symbol(code, 18), 10, "#F0F8F6", 10);
                 icon.Margin = new Thickness(0); icon.BorderThickness = new Thickness(0);
-                rows.Children.Add(Apart(Row(icon, Gap(14), Stack(Label(title, 15, Ink, true), Label(subtitle, 13, Muted))), Btn(action, select)));
+                rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
+            Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.3.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点。", "一键导入", PickTlsNodes);
+            rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
-            rows.Children.Add(Divider());
-            Option("\uE8F1", "手动填写", "输入服务器地址、端口和密钥。", "手动配置", () => NewNode());
-            rows.Children.Add(Divider());
+            rows.Children.Add(SlimDivider());
+            Option("\uE8F1", "手动填写", "输入 AnyTLS、WireGuard、AmneziaWG 或 SSH TCP 参数。", "手动配置", () => NewNode(Protocol.AnyTls));
+            rows.Children.Add(SlimDivider());
             Option("\uE968", "从服务器开始", "通过 SSH 安装服务并加密保存配对节点。", "一键部署", () => Go(5));
-            Body.Children.Add(PanelCard(rows, 24));
+            Body.Children.Add(PanelCard(rows, 18));
         }
         else
         {
+            if (isLive)
+            {
+                (homeCompatBadge, homeCompatText) = Pill("服务端核对：未核实", Muted, "#EFF4F6");
+                homeCompatBadge.Margin = new Thickness(10, 0, 0, 0);
+                homeTelemStateText = Label("遥测等待采样", 12, Muted);
+                homeTelemUnavailableText = Label("遥测暂不可用（不影响代理通道）", 13, Muted);
+                homeClientPoolText = Label("", 13, Ink, true);
+                homeCloudBbrText = Label("", 13, Ink, true);
+                homeTelemMetaText = Label("", 12, Muted);
+                var clientRow = Stack(Label("端侧池", 12, Muted, true), Gap(0, 2), homeClientPoolText);
+                var cloudRow = Stack(Label("云侧 BBR", 12, Muted, true), Gap(0, 2), homeCloudBbrText);
+                homeCloudRow = cloudRow;
+                homeTelemMetricsPanel = Stack(Pair(clientRow, cloudRow, 1, 20), Gap(0, 8), homeTelemMetaText);
+                homeTelemMetricsPanel.Visibility = Visibility.Collapsed;
+                var telemHeader = Apart(Row(Label("端云分层遥测", 15, Ink, true), homeCompatBadge), homeTelemStateText);
+                var telemFoot = Label("出口探活仅校验代理通道可达性；遥测完全解耦，不可用时不中断转发或容灾。", 12, Muted);
+                homeTelemCard = PanelCard(Stack(telemHeader, Gap(0, 10), homeTelemUnavailableText, homeTelemMetricsPanel, Gap(0, 6), telemFoot), 18, "#FAFDFC");
+                homeTelemCard.BorderBrush = BrushOf("#D4E8E3");
+                Body.Children.Add(homeTelemCard);
+            }
+
             var ids = nodes.Keys.ToArray();
-            var list = Dropdown(ids.Select(i => nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)), Array.IndexOf(ids, current)); list.IsEnabled = session == null;
-            list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0 && session == null) { current = ids[list.SelectedIndex]; Go(0); } };
-            var summary = Stack(Apart(Label("当前节点", 16, Ink, true), Btn("编辑", () => Go(1))), Gap(0, 12), list,
-                Divider(), Pair(Stack(Label("默认出口", 13, Muted), Label(node.Default == "proxy" ? "节点" : "直连", 17, Ink, true)),
-                    Stack(Label("分流规则", 13, Muted), Label($"{node.Apps.Length} 个应用   ·   {node.Sites.Length} 个网站", 16, Ink, true))));
+            var list = Dropdown(ids.Select(i => nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)), Array.IndexOf(ids, current)); list.IsEnabled = !isLive;
+            list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0 && !isLive) { current = ids[list.SelectedIndex]; lastDropSnapshot = null; Go(0); } };
+            var summary = Stack(Apart(Label("当前节点", 16, Ink, true), Btn("编辑", () => Go(1))), Gap(0, 10), list,
+                Divider(), Pair(Stack(Label("默认出口", 13, Muted), Label(node.Default == "proxy" ? "节点" : "直连", 16, Ink, true)),
+                    Stack(Label("分流规则", 13, Muted), Label($"{node.Apps.Length} 个应用   ·   {node.Sites.Length} 个网站", 15, Ink, true))));
+            if (node.Protocol == Protocol.AnyTls)
+            {
+                summary.Children.Add(Gap(0, 8));
+                summary.Children.Add(Label($"AnyTLS · TD-TLS-1：支持 TCP + UDP 转发与隧道 TLS 853 DNS  ·  空闲会话池 {node.TlsMinIdle}–{node.TlsMaxIdle}（超时 {node.TlsIdleTimeoutSec}s）", 13, Muted));
+            }
+            if (Validation.PrivateDnsGatewayWarning(node) is { } dnsHint)
+            {
+                summary.Children.Add(Gap(0, 8));
+                summary.Children.Add(Label("DNS 提示：" + dnsHint, 13, Warning));
+            }
             if (node.BackupNodeId is { } bid && nodes.TryGetValue(bid, out var backupNode))
             {
-                summary.Children.Add(Gap(0, 10));
-                summary.Children.Add(Label($"备用容灾：{backupNode.Name} · {TitleOf(backupNode.Protocol)}" + (node.AutoFailover ? "（异常自动切换）" : "（手动切换）"), 13, Muted));
+                summary.Children.Add(Gap(0, 8));
+                string failoverText = node.AutoFailover
+                    ? "自动容灾：开启（异常自动切备，有界回切）"
+                    : "仅手动切换（自动容灾已关闭，绝不静默切回）";
+                summary.Children.Add(Label($"备用容灾：{backupNode.Name} · {TitleOf(backupNode.Protocol)}  ·  {failoverText}", 13, Muted));
+                summary.Children.Add(Gap(0, 3));
+                summary.Children.Add(Label("策略锁定：切换通道时严格沿用当前主节点的默认出口、应用规则与网站规则。", 12, Muted));
+                if (!node.PolicyEquals(backupNode))
+                {
+                    summary.Children.Add(Gap(0, 3));
+                    summary.Children.Add(Label("注意：备用节点已保存的独立分流规则与主节点不一致，会话切换后将保持主节点锁定策略。", 12, Warning));
+                }
             }
-            if (session != null)
+            Body.Children.Add(PanelCard(summary, 18));
+            if (!isLive)
             {
-                homeProbeBtn = ActionButton("立即复查", RunManualProbe);
-                homeSwitchBtn = ActionButton("切换备用", RunSwitchLane);
-                homeSwitchBtn.Margin = new Thickness(9, 0, 0, 0);
-                homeSwitchBtn.Visibility = Visibility.Collapsed;
-                var exportBtn = Btn("导出诊断摘要", ExportDiagnostics);
-                exportBtn.Margin = new Thickness(9, 0, 0, 0);
-                summary.Children.Add(Divider());
-                summary.Children.Add(Apart(Label("通道诊断与切换", 13, Muted), Row(homeProbeBtn, homeSwitchBtn, exportBtn)));
-            }
-            Body.Children.Add(PanelCard(summary));
-            if (session == null)
-            {
-                if (!preview && hasDiagnostics)
-                    AddActions(Buttons, Btn("导出诊断摘要", ExportDiagnostics));
+                AddActions(Buttons, Btn("脱敏诊断报告", ShowDiagnosticPreview));
                 AddActions(Buttons, ActionButton("测试出口", () => CheckEgress(node)), ActionButton("连接", () => Connect(node), true));
                 Body.Children.Add(Label("测试出口只建立测试通道。连接后将接管本机流量。", 13, Muted));
             }
-            else AddActions(Buttons, Btn("断开", () => session?.Stop(), true));
+            else
+            {
+                homeProbeBtn = ActionButton("立即复查", RunManualProbe);
+                homeSwitchBtn = ActionButton("切换备用", RunSwitchLane);
+                homeSwitchBtn.Visibility = Visibility.Collapsed;
+                AddActions(Buttons, Btn("脱敏诊断报告", ShowDiagnosticPreview), homeProbeBtn, homeSwitchBtn, Btn("断开", () => session?.Stop(), true));
+            }
         }
         UpdateHomeLive();
-        string text = damaged > 0 ? $"{damaged} 个节点无法解密，原文件已保留。" : session != null ?
-            status + "   ·   关闭窗口后继续在托盘运行。" : node != null ? "尚未接管本机网络。" : "可直接拖入 .conf 或同版组件。保存时自动准备内核。";
+        string text = damaged > 0 ? $"{damaged} 个节点无法解密，原文件已保留。" : isLive ?
+            status + "   ·   关闭窗口后继续在托盘运行。" : node != null ? "尚未接管本机网络。" : "可直接拖入 tls-nodes.json、.conf 或同版组件。保存时自动准备内核。";
         Say(text, damaged > 0);
     }
     void UpdateHomeLive()
     {
         if (page != 0 || homeStatusBadge == null || homeStatusText == null) return;
-        var snap = currentSnapshot;
-        bool active = session != null;
+        bool active = session != null || (preview && previewConnected);
+        var snap = session != null ? currentSnapshot : (preview ? previewSnapshot : null);
+        var telem = session != null ? currentTelemetry : (preview ? previewTelemetry : null);
+        bool faultDrop = IsFaultDrop(snap);
         bool alerting = active && TrayAlertGate.IsAlerting(snap);
-        string badgeColor = !active ? Muted : alerting ? Warning : Green;
-        string badgeBg = !active ? "#FFFFFF" : alerting ? "#FFF2DA" : "#FFFFFF";
-        homeStatusText.Text = Selected == null ? "首次设置" : status;
+
+        string badgeColor = !active ? Muted : faultDrop ? "#AA3B2C" : alerting ? Warning : Green;
+        string badgeBg = !active ? "#FFFFFF" : faultDrop ? "#FFE8E3" : alerting ? "#FFF2DA" : "#FFFFFF";
+        homeStatusText.Text = Selected == null ? "首次设置" : faultDrop ? "意外断连（0 存活通道）" : status;
         homeStatusText.Foreground = BrushOf(badgeColor);
         homeStatusBadge.Background = BrushOf(badgeBg);
 
+        if (homeFaultBanner != null && homeFaultTitle != null && homeFaultDetail != null)
+        {
+            if (faultDrop)
+            {
+                homeFaultTitle.Text = "连接异常中断（FAULT · 0 存活通道）";
+                homeFaultDetail.Text = string.IsNullOrWhiteSpace(snap?.Detail)
+                    ? "通道切换或恢复未能验证通过，当前已确认 0 个存活代理内核（Connected = false）。"
+                    : snap.Detail;
+                homeFaultBanner.Visibility = Visibility.Visible;
+            }
+            else if (!active && lastDropSnapshot != null)
+            {
+                homeFaultTitle.Text = "上次会话意外中断（FAULT · 0 存活通道）";
+                homeFaultDetail.Text = "上次连接已结束且确认无残留接管（Connected = false）。可点击右侧预览本地脱敏诊断报告。";
+                homeFaultBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                homeFaultBanner.Visibility = Visibility.Collapsed;
+            }
+        }
+
         if (homeLaneBadge != null && homeLaneText != null)
         {
-            string lane = active ? LaneLabel(snap?.Lane) : "";
+            string lane = active && !faultDrop ? LaneLabel(snap?.Lane) : "";
             if (lane != "")
             {
                 bool backup = IsBackupLane(snap?.Lane);
@@ -434,7 +604,7 @@ public partial class Shell : Window
         }
         if (homeLatencyBadge != null && homeLatencyText != null)
         {
-            if (active && snap != null && snap.LatencyMs >= 0)
+            if (active && !faultDrop && snap != null && snap.LatencyMs >= 0)
             {
                 homeLatencyText.Text = $"{snap.LatencyMs} ms";
                 homeLatencyBadge.Visibility = Visibility.Visible;
@@ -443,39 +613,153 @@ public partial class Shell : Window
         }
         if (homeDetailText != null && Selected is { } node)
         {
-            string baseLine = $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
+            string baseLine = node.Protocol == Protocol.AnyTls
+                ? $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
             homeDetailText.Text = active && snap != null && !string.IsNullOrWhiteSpace(snap.Detail)
                 ? $"{baseLine}    ·    {snap.Detail}"
                 : baseLine;
         }
         if (homeProbeBtn != null)
-            homeProbeBtn.IsEnabled = active && !liveActionBusy && !closing;
+            homeProbeBtn.IsEnabled = active && !faultDrop && !liveActionBusy && !closing;
         if (homeSwitchBtn != null)
         {
-            bool canSwitch = active && snap?.CanSwitchLane == true;
+            bool canSwitch = active && !faultDrop && snap?.CanSwitchLane == true;
             homeSwitchBtn.Visibility = canSwitch ? Visibility.Visible : Visibility.Collapsed;
             homeSwitchBtn.IsEnabled = canSwitch && !liveActionBusy && !closing;
             homeSwitchBtn.Content = IsBackupLane(snap?.Lane) ? "切回主通道" : "切换备用";
         }
+
+        // In-place layered telemetry strip update (zero visual tree rebuild / zero flicker).
+        if (homeTelemCard != null && homeCompatBadge != null && homeCompatText != null &&
+            homeTelemStateText != null && homeTelemUnavailableText != null && homeTelemMetricsPanel != null &&
+            homeClientPoolText != null && homeCloudBbrText != null && homeTelemMetaText != null && homeCloudRow != null)
+        {
+            var effectiveTelem = telem ?? snap?.Telemetry;
+            var compat = effectiveTelem?.CompatState ?? snap?.ServerCompat ?? ServerCompatState.Unverified;
+            string compatColor = compat switch
+            {
+                ServerCompatState.Matched => Green,
+                ServerCompatState.Mismatch => Warning,
+                _ => Muted
+            };
+            string compatBg = compat switch
+            {
+                ServerCompatState.Matched => "#E2F4EE",
+                ServerCompatState.Mismatch => "#FFF2DA",
+                _ => "#EFF4F6"
+            };
+            homeCompatText.Text = "服务端核对：" + XingzhouContract.CompatLabel(compat);
+            homeCompatText.Foreground = BrushOf(compatColor);
+            homeCompatBadge.Background = BrushOf(compatBg);
+            homeCompatBadge.ToolTip = compat switch
+            {
+                ServerCompatState.Matched => "服务端版本满足最低要求。",
+                ServerCompatState.Mismatch => "服务端版本低于最低要求，请按需升级，不会自动覆盖现有部署。",
+                _ => "未核实（Unverified）：尚未收到服务端版本信息，绝不触发卸载或重装。"
+            };
+
+            if (effectiveTelem is { Available: true, Snapshot: { } tsnap })
+            {
+                homeTelemStateText.Text = string.IsNullOrWhiteSpace(effectiveTelem.LastSuccessAt)
+                    ? $"遥测在线 · 运行 {tsnap.UptimeS}s"
+                    : $"已采样 {effectiveTelem.LastSuccessAt} · 运行 {tsnap.UptimeS}s";
+                homeTelemStateText.Foreground = BrushOf(Green);
+                homeTelemUnavailableText.Visibility = Visibility.Collapsed;
+                homeTelemMetricsPanel.Visibility = Visibility.Visible;
+
+                if (tsnap.Tls is { Configured: true } tls)
+                {
+                    homeClientPoolText.Text = FormattableString.Invariant(
+                        $"活跃流 {tls.ActiveStreams}  ·  空闲 {tls.IdleSessions}  ·  命中 {tls.PoolHits}  ·  RTT {tls.LastRttMs:F1} ms");
+                    homeCloudRow.Visibility = Visibility.Visible;
+                    if (tls.ServerTelemOk)
+                    {
+                        string cc = string.IsNullOrWhiteSpace(tls.SrvCc) ? "—" : tls.SrvCc;
+                        homeCloudBbrText.Text = FormattableString.Invariant(
+                            $"{cc}  ·  RTT {tls.SrvRttMs:F1}/{tls.SrvMinRttMs:F1} ms  ·  cwnd {tls.SrvCwnd}  ·  重传 {tls.SrvRetransPct:F1}%");
+                    }
+                    else
+                    {
+                        homeCloudBbrText.Text = "等待云侧 BBR 遥测回传（不影响数据转发）";
+                    }
+                    string rev = string.IsNullOrWhiteSpace(tls.ServerRev) ? "未上报" : tls.ServerRev;
+                    homeTelemMetaText.Text = $"服务端版本 {rev}   ·   活跃连接 {tsnap.ActiveConns}   ·   上行 {FormatBytesShort(tsnap.TotalUpBytes)}   ·   下行 {FormatBytesShort(tsnap.TotalDownBytes)}";
+                }
+                else
+                {
+                    homeClientPoolText.Text = $"活跃连接 {tsnap.ActiveConns}  ·  已关闭 {tsnap.ClosedConns}  ·  上行 {FormatBytesShort(tsnap.TotalUpBytes)}  ·  下行 {FormatBytesShort(tsnap.TotalDownBytes)}";
+                    homeCloudRow.Visibility = Visibility.Collapsed;
+                    homeTelemMetaText.Text = "当前协议无云侧 BBR 遥测；端侧计数与代理转发完全解耦。";
+                }
+            }
+            else
+            {
+                homeTelemStateText.Text = "遥测暂不可用";
+                homeTelemStateText.Foreground = BrushOf(Muted);
+                homeTelemUnavailableText.Text = "遥测暂不可用（不影响代理通道）";
+                homeTelemUnavailableText.Visibility = Visibility.Visible;
+                homeTelemMetricsPanel.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+    void CheckAndShowTrayAlert(SessionSnapshot snap)
+    {
+        if (preview || tray == null) return;
+        if (!TrayAlertGate.ShouldShow(snap, Environment.TickCount64, ref trayAlertState)) return;
+        string tip = IsFaultDrop(snap)
+            ? (string.IsNullOrWhiteSpace(snap.Detail) ? "连接意外中断（FAULT · 0 存活通道），请检查网络或重新连接。" : snap.Detail)
+            : (string.IsNullOrWhiteSpace(snap.Detail) ? $"{status}，请检查网络出口或切换备用通道。" : $"{status}：{snap.Detail}");
+        tray.ShowBalloonTip(5000, IsFaultDrop(snap) ? "行舟 Connect · 意外断连" : "行舟 Connect · 连接异常", tip, Forms.ToolTipIcon.Warning);
+    }
+    void OnDegradedAlertTick()
+    {
+        if (windowClosed || preview || session == null || currentSnapshot == null)
+        {
+            degradedAlertTimer?.Stop();
+            return;
+        }
+        if (!TrayAlertGate.IsAlerting(currentSnapshot))
+        {
+            degradedAlertTimer?.Stop();
+            return;
+        }
+        CheckAndShowTrayAlert(currentSnapshot);
     }
     void ApplySnapshot(Session active, SessionSnapshot snap)
     {
         if (windowClosed || session != active) return;
         currentSnapshot = snap;
-        status = string.IsNullOrWhiteSpace(snap.DisplayText) ? "已连接" : snap.DisplayText;
-        sessionConnected = snap.Connected;
-        hasDiagnostics = true;
-        if (!snap.Connected) ClosePendingAsk();
-        if (!preview && tray != null && TrayAlertGate.ShouldShow(snap, Environment.TickCount64, ref warningFaultSince, ref lastWarning))
+        if (snap.Telemetry != null && (currentTelemetry == null || snap.Telemetry.Available))
+            currentTelemetry = snap.Telemetry;
+        bool dropped = IsFaultDrop(snap);
+        if (dropped)
         {
-            string tip = snap.UnexpectedDrop
-                ? (string.IsNullOrWhiteSpace(snap.Detail) ? "连接意外中断，请检查网络或切换通道。" : snap.Detail)
-                : (string.IsNullOrWhiteSpace(snap.Detail) ? $"{status}，请检查网络出口或切换备用通道。" : $"{status}：{snap.Detail}");
-            tray.ShowBalloonTip(5000, "行舟 Connect · 连接异常", tip, Forms.ToolTipIcon.Warning);
+            lastDropSnapshot = snap;
+            status = "意外断连（0 存活通道）";
+            sessionConnected = false;
+        }
+        else
+        {
+            status = string.IsNullOrWhiteSpace(snap.DisplayText) ? "已连接" : snap.DisplayText;
+            sessionConnected = snap.Connected;
+        }
+        if (!sessionConnected) ClosePendingAsk();
+        CheckAndShowTrayAlert(snap);
+        if (degradedAlertTimer != null)
+        {
+            if (TrayAlertGate.IsAlerting(snap)) degradedAlertTimer.Start();
+            else degradedAlertTimer.Stop();
         }
         UpdateTray();
         if (page == 0) UpdateHomeLive();
         _ = bridge?.Sync();
+    }
+    void ApplyTelemetry(Session active, TelemetryView view)
+    {
+        if (windowClosed || session != active) return;
+        currentTelemetry = view;
+        if (page == 0) UpdateHomeLive();
     }
     async Task RunManualProbe()
     {
@@ -508,7 +792,7 @@ public partial class Shell : Window
         try
         {
             await active.SwitchLane(target);
-            Say(target == "backup" ? "已请求切换到备用通道。" : "已请求切回主通道。");
+            Say(target == "backup" ? "已请求切换到备用通道（沿用主节点锁定策略）。" : "已请求切回主通道。");
         }
         catch (Exception ex) { Say(Message(ex), true); }
         finally
@@ -517,10 +801,87 @@ public partial class Shell : Window
             UpdateHomeLive();
         }
     }
-    void ExportDiagnostics() => Try(() =>
+    string BuildVerifiedDiagnosticReport()
     {
-        string saved = journal.ExportSummary();
-        Say("诊断摘要已导出：" + saved);
+        Node? primary = Selected;
+        Node? backup = primary?.BackupNodeId is { } bid && nodes.TryGetValue(bid, out var b) ? b : null;
+        var snap = session != null ? currentSnapshot : (preview ? previewSnapshot : lastDropSnapshot);
+        var telem = session != null ? currentTelemetry : (preview ? previewTelemetry : null);
+        string report = DiagnosticReport.BuildRedactedReport(primary, backup, snap, telem, journal);
+        DiagnosticReport.AssertRedacted(report, primary, backup);
+        return report;
+    }
+    static UIElement BuildDiagnosticPreviewPanel(string report, Action? onCopy, Action? onSave, Action? onExportJournal, Action? onClose)
+    {
+        var notice = PanelCard(Stack(
+            Row(Badge("仅本地预览 · 绝不自动上传"), Gap(10), Label("已通过零敏感信息自检", 13, Green, true)),
+            Gap(0, 8),
+            Label("已脱敏移除全部 IPv4、域名、SNI、私钥、PSK、证书指纹、可执行文件名与本地路径，仅保留版本、三态核对、规则计数、分层遥测与白名单日志。", 13, Muted)),
+            16, "#F0F8F6", 12);
+        notice.BorderBrush = BrushOf("#CEE9DF");
+        var box = new TextBox
+        {
+            Text = report,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            FontFamily = new FontFamily("Consolas, Microsoft YaHei UI"),
+            FontSize = 12.5,
+            Padding = new Thickness(12, 10, 12, 10),
+            Background = BrushOf("#F7FAFB"),
+            Height = onClose == null ? 365 : 370
+        };
+        if (onClose == null)
+        {
+            return Stack(notice, PanelCard(box, 12));
+        }
+        var actions = Row();
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        if (onExportJournal != null) AddActions(actions, Btn("导出健康日志", onExportJournal));
+        if (onSave != null) AddActions(actions, Btn("保存到本地…", onSave));
+        if (onCopy != null) AddActions(actions, Btn("复制报告", onCopy, true));
+        AddActions(actions, Btn("关闭", onClose));
+        return Stack(notice, PanelCard(box, 12), actions);
+    }
+    void ShowDiagnosticPreview() => Try(() =>
+    {
+        string report = BuildVerifiedDiagnosticReport();
+        var dlg = new Window
+        {
+            Title = "脱敏诊断报告预览 · 行舟 Connect",
+            Owner = this,
+            Width = 760,
+            Height = 610,
+            MinWidth = 640,
+            MinHeight = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = BrushOf("#F5F8F9"),
+            FontFamily = FontFamily,
+            Icon = Icon
+        };
+        var content = BuildDiagnosticPreviewPanel(
+            report,
+            onCopy: () => Try(() => { Clipboard.SetText(report); Say("已复制脱敏诊断报告到剪贴板。"); }),
+            onSave: () => Try(() =>
+            {
+                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                string? dest = SaveFile("保存脱敏诊断报告", "Markdown 报告 (*.md)|*.md|文本文件 (*.txt)|*.txt", $"xingzhou-diagnostic-{stamp}.md", storage.LogsFolder);
+                if (dest == null) return;
+                File.WriteAllText(dest, report, new UTF8Encoding(false));
+                Say("脱敏诊断报告已保存：" + dest);
+            }),
+            onExportJournal: () => Try(() =>
+            {
+                string saved = journal.ExportSummary();
+                Say("白名单健康摘要已导出：" + saved);
+            }),
+            onClose: () => dlg.Close());
+        var root = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(20) };
+        dlg.Content = root;
+        dlg.ShowDialog();
     });
     async Task CheckEgress(Node n) => await During(async () =>
     {
@@ -532,8 +893,8 @@ public partial class Shell : Window
             try { journal.Record("probe", "primary", n.Mode, probe.State, probe.LatencyMs, probe.Verified ? "egress_ok" : "egress_fail"); } catch { }
             return probe;
         });
-        hasDiagnostics = true;
-        Say(result.Summary, !result.Verified);
+        string summary = Engine.SummarizeProbe(result.State, result.LatencyMs, n);
+        Say(summary, !result.Verified);
     });
     async Task Connect(Node n)
     {
@@ -550,15 +911,22 @@ public partial class Shell : Window
         session = active;
         sessionConnected = false;
         currentSnapshot = null;
+        lastDropSnapshot = null;
+        currentTelemetry = null;
         status = "等待授权";
-        warningFaultSince = long.MinValue;
-        lastWarning = long.MinValue;
+        trayAlertState = TrayAlertState.Initial;
         liveActionBusy = false;
-        hasDiagnostics = true;
         UpdateTray();
         Go(0);
         string message = "连接已结束。"; bool error = false;
         bool receivedSnapshot = false;
+        Action<TelemetryView> telemetryHandler = view =>
+        {
+            if (windowClosed) return;
+            if (Dispatcher.CheckAccess()) ApplyTelemetry(active, view);
+            else Dispatcher.BeginInvoke(() => ApplyTelemetry(active, view));
+        };
+        active.TelemetryUpdated += telemetryHandler;
         try
         {
             await Task.Run(() =>
@@ -567,13 +935,20 @@ public partial class Shell : Window
                 if (backup != null && backup.Mode != n.Mode)
                     parts.Prepare(backup.Mode);
             });
-            await active.Connect(current, n, backup, snap =>
-            {
-                receivedSnapshot = true;
-                if (windowClosed) return;
-                if (Dispatcher.CheckAccess()) ApplySnapshot(active, snap);
-                else Dispatcher.BeginInvoke(() => ApplySnapshot(active, snap));
-            }, CancellationToken.None);
+            await active.Connect(
+                current,
+                n,
+                backup != null ? n.BackupNodeId : null,
+                backup,
+                snap =>
+                {
+                    receivedSnapshot = true;
+                    if (windowClosed) return;
+                    if (Dispatcher.CheckAccess()) ApplySnapshot(active, snap);
+                    else Dispatcher.BeginInvoke(() => ApplySnapshot(active, snap));
+                },
+                onTelemetry: null,
+                CancellationToken.None);
         }
         catch (OperationCanceledException) { message = "连接已取消。"; }
         catch (Exception e) {
@@ -586,14 +961,16 @@ public partial class Shell : Window
         }
         finally
         {
+            active.TelemetryUpdated -= telemetryHandler;
+            degradedAlertTimer?.Stop();
             ClosePendingAsk();
             try { await active.DisposeAsync(); } catch (Exception e) { message = Message(e); error = true; }
             session = null;
             sessionConnected = false;
             currentSnapshot = null;
+            currentTelemetry = null;
             status = "未连接";
-            warningFaultSince = long.MinValue;
-            lastWarning = long.MinValue;
+            trayAlertState = TrayAlertState.Initial;
             liveActionBusy = false;
             UpdateTray();
             _ = bridge?.Sync();
@@ -605,7 +982,7 @@ public partial class Shell : Window
             else if (!windowClosed)
             {
                 Go(0);
-                Say(message, error);
+                Say(lastDropSnapshot != null ? "连接异常中断（FAULT · 0 存活通道），请查看脱敏诊断。" : message, error || lastDropSnapshot != null);
             }
         }
     }

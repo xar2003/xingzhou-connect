@@ -112,8 +112,43 @@ internal static class Widgets
         if (initial != null && Directory.Exists(initial)) pick.InitialDirectory = initial;
         return pick.ShowDialog() == true ? pick.FileName : null;
     }
-    public static string TitleOf(Protocol protocol) => protocol switch { Protocol.WireGuard => "WireGuard", Protocol.AmneziaWG => "AmneziaWG", _ => "TCP · SSH" };
-    public static string ModeOf(Protocol protocol) => protocol switch { Protocol.WireGuard => "wg", Protocol.AmneziaWG => "awg", _ => "tcp" };
+    public static string? SaveFile(string title, string filter, string fileName, string? initial = null)
+    {
+        SaveFileDialog save = new() { Title = title, Filter = filter, FileName = fileName, AddExtension = true, OverwritePrompt = true, AddToRecent = false };
+        if (initial != null && Directory.Exists(initial)) save.InitialDirectory = initial;
+        return save.ShowDialog() == true ? save.FileName : null;
+    }
+    public static string TitleOf(Protocol protocol) => protocol switch
+    {
+        Protocol.WireGuard => "WireGuard",
+        Protocol.AmneziaWG => "AmneziaWG",
+        Protocol.Tcp => "TCP · SSH",
+        Protocol.AnyTls => "AnyTLS · TD-TLS-1",
+        _ => "未知协议"
+    };
+    public static string ModeOf(Protocol protocol) => protocol switch
+    {
+        Protocol.WireGuard => "wg",
+        Protocol.AmneziaWG => "awg",
+        Protocol.Tcp => "tcp",
+        Protocol.AnyTls => "tls",
+        _ => throw new InputError("未知协议。")
+    };
+    public static string FormatBytesShort(long bytes)
+    {
+        if (bytes < 0) return "0 B";
+        string[] units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        double value = bytes;
+        int idx = 0;
+        while (value >= 1024.0 && idx < units.Length - 1)
+        {
+            value /= 1024.0;
+            idx++;
+        }
+        return idx == 0
+            ? FormattableString.Invariant($"{bytes} B")
+            : FormattableString.Invariant($"{value:F1} {units[idx]}");
+    }
     public static void OpenFolder(string path)
     {
         if (!Directory.Exists(path)) throw new InputError("目录不存在。");

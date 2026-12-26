@@ -40,7 +40,7 @@ public partial class Shell
     async Task<bool> AskSite(BrowserPeer peer, string host)
     {
         var node = Selected; var active = session; var id = current;
-        if (node == null || active == null || !peer.Enabled(node) || !BrowserBridge.ValidAsk(host, new string('a', 24))) return false;
+        if (node == null || active == null || !sessionConnected || !peer.Enabled(node) || !BrowserBridge.ValidAsk(host, new string('a', 24))) return false;
         if (node.Sites.Any(r => host == r.Match || r.Suffix && host.EndsWith("." + r.Match, StringComparison.Ordinal))) return true;
         string via = "";
         var dialog = new Window
@@ -65,21 +65,29 @@ public partial class Shell
         bool? accepted;
         try { accepted = dialog.ShowDialog(); }
         finally { if (ReferenceEquals(pendingAsk, dialog)) pendingAsk = null; }
-        if (accepted != true || session != active || Selected != node) return false;
+        if (accepted != true || session != active || !sessionConnected || Selected != node) return false;
         if (via == "once") return true;
         var next = node with { Sites = [.. node.Sites, new Rule(host, via)] };
         try
         {
             Validation.Check(next);
+            // R8: Require live kernel APPLIED receipt BEFORE saving to profile storage.
+            // Any REJECTED (conflict/full/no_engine/timeout) throws InputError and NEVER saves silently.
             await active.ApplySite(host, via);
-            if (active != session || current != id) return false;
+            if (active != session || !sessionConnected || current != id) return false;
             storage.Save(id, next); nodes[id] = next;
             await bridge!.Sync();
             return true;
         }
+        catch (InputError e)
+        {
+            Say("网站规则已被内核拒绝，未保存到节点：" + e.Message, true);
+            return false;
+        }
         catch (Exception e)
         {
-            Say("网站选择未能确认保存。" + Message(e), true); return false;
+            Say("网站选择未能确认，未保存到节点：" + Message(e), true);
+            return false;
         }
     }
 }

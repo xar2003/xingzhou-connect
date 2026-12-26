@@ -62,7 +62,7 @@ func runLab(real bool, r io.Reader, w io.Writer) error {
 	}
 	p, e := readProfile(b)
 	clear(b)
-	if e != nil || p.verifyUplink() != nil || p.Default != "proxy" || p.Mode == "tcp" {
+	if e != nil || p.verifyUplink() != nil || p.Default != "proxy" || p.Mode == "tcp" || p.Mode == "tls" {
 		return invalid
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)

@@ -8,24 +8,50 @@ public partial class Shell
         if (!CanEdit()) { Body.Children.Add(PanelCard(Label("连接期间不能重写节点。"))); return; }
         bool adding = current == Guid.Empty;
         TitleBlock.Text = adding ? "添加节点" : "节点设置";
-        AddActions(Tools, Btn("导入 .conf", PickFile), Btn("协议组件", () => Go(4)));
+        AddActions(Tools, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("协议组件", () => Go(4)));
         var name = Input(template.Name, 40);
         var host = Input(template.Host, 15);
-        var port = Input(template.Port.ToString(), 5);
-        var cards = new List<Button>();
+        var port = Input(template.Port.ToString(CultureInfo.InvariantCulture), 5);
+        var cards = new List<(Protocol Type, Button Button)>();
         var section = Stack();
         var info = Label("", 13, Muted);
         Protocol mode = template.Protocol;
+
+        // WireGuard / AmneziaWG controls
         var address = Input(template.Address, 15);
         var dns = Input(template.DNS, 15);
-        var mtu = Input(template.MTU.ToString(), 4);
-        var keep = Input(template.Keepalive.ToString(), 5);
+        var mtu = Input(template.MTU.ToString(CultureInfo.InvariantCulture), 4);
+        var keep = Input(template.Keepalive.ToString(CultureInfo.InvariantCulture), 5);
         var secret = Password(template.PrivateKey);
         var pub = Input(template.PublicKey, 44);
         var shared = Password(template.PresharedKey);
         var extra = Input(string.Join(Environment.NewLine, template.Parameters.Select(kv => kv.Key + " = " + kv.Value)), 6000);
         extra.AcceptsReturn = true; extra.Height = 112; extra.VerticalContentAlignment = VerticalAlignment.Top;
         extra.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        var privateDnsWarning = Label("", 13, Warning);
+        privateDnsWarning.Visibility = Visibility.Collapsed;
+        void RefreshPrivateDnsWarning()
+        {
+            string? warn = mode is Protocol.WireGuard or Protocol.AmneziaWG && Validation.IsPrivateV4(dns.Text.Trim())
+                ? Validation.PrivateDnsGatewayWarning(new Node { Protocol = mode, DNS = dns.Text.Trim() })
+                : null;
+            privateDnsWarning.Text = warn ?? "";
+            privateDnsWarning.Visibility = string.IsNullOrEmpty(warn) ? Visibility.Collapsed : Visibility.Visible;
+        }
+        dns.TextChanged += (_, _) => RefreshPrivateDnsWarning();
+
+        // AnyTLS (TD-TLS-1 · BBR) controls — PSK uses PasswordBox and is never logged.
+        var tlsSni = Input(template.TlsSni, 253);
+        var tlsCertSha256 = Input(template.TlsCertSha256, 64);
+        var tlsPsk = new PasswordBox { Password = template.TlsPskHex, MaxLength = 64 };
+        var tlsMinIdle = Input(template.TlsMinIdle.ToString(CultureInfo.InvariantCulture), 2);
+        var tlsMaxIdle = Input(template.TlsMaxIdle.ToString(CultureInfo.InvariantCulture), 2);
+        var tlsIdleTimeout = Input(template.TlsIdleTimeoutSec.ToString(CultureInfo.InvariantCulture), 3);
+        var tlsPadMin = Input(template.TlsPaddingMin.ToString(CultureInfo.InvariantCulture), 4);
+        var tlsPadMax = Input(template.TlsPaddingMax.ToString(CultureInfo.InvariantCulture), 4);
+        var tlsMinServerRev = Input(string.IsNullOrWhiteSpace(template.TlsMinServerRev) ? XingzhouContract.DefaultMinServerRev : template.TlsMinServerRev, 32);
+
+        // SSH TCP controls
         string ssh = template.SSHKey;
         var user = Input(template.User, 32); var fingerprint = Input(template.HostKey, 512);
         var keyLabel = Label(ssh == "" ? "尚未导入" : "已加密保存", 13, Muted);
@@ -49,6 +75,8 @@ public partial class Shell
             RefreshSshWarning(ssh, true);
         }
         var allow = new CheckBox { Content = "我了解此模式不能转发 UDP，仍使用纯 TCP", IsChecked = template.TcpConfirmed, VerticalContentAlignment = VerticalAlignment.Center };
+
+        // Uplink selection
         var interfaces = preview ? Array.Empty<Adapter>() : Adapter.List();
         var uplink = Dropdown(new[] { "自动选择唯一上网网卡" }.Concat(interfaces.Select(x => x.ToString())),
             Array.FindIndex(interfaces, x => x.Selection(interfaces) == template.InterfaceId || x.Id + "|" + x.Source == template.InterfaceId) + 1);
@@ -59,11 +87,34 @@ public partial class Shell
         uplink.SelectionChanged += (_, _) => UpdateUplinkWarning();
         UpdateUplinkWarning();
 
+        // Failover backup selection + R10 policy lock notice
         Guid? preferredBackupId = template.BackupNodeId;
         Guid? selectedBackupId = template.BackupNodeId;
         List<Guid?> backupIds = [null];
         var backupBox = Dropdown(["不启用备用"], 0);
-        var autoFailover = new CheckBox { Content = "主通道异常时自动切换备用", IsChecked = template.AutoFailover, VerticalContentAlignment = VerticalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var autoFailover = new CheckBox
+        {
+            Content = "主通道异常时自动切换备用（关闭则仅手动切换）",
+            IsChecked = template.AutoFailover,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var backupPolicyNote = Label("策略锁定：切换通道时严格沿用当前主节点的默认出口、应用、网站与阻止规则。", 12, Muted);
+        var backupPolicyDiff = Label("", 12, Warning);
+        backupPolicyDiff.Visibility = Visibility.Collapsed;
+        void RefreshBackupPolicyWarning()
+        {
+            if (selectedBackupId is { } bid && nodes.TryGetValue(bid, out var bnode) && !template.PolicyEquals(bnode))
+            {
+                backupPolicyDiff.Text = $"提示：备用节点「{bnode.Name}」单独保存的分流规则与当前节点不同；连接后切换将忽略备用节点规则，统一沿用主节点锁定策略。";
+                backupPolicyDiff.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                backupPolicyDiff.Text = "";
+                backupPolicyDiff.Visibility = Visibility.Collapsed;
+            }
+        }
         bool updatingBackup = false;
         void RefreshBackupChoices()
         {
@@ -84,6 +135,7 @@ public partial class Shell
                 selectedBackupId = idx > 0 ? backupIds[idx] : null;
                 autoFailover.IsEnabled = selectedBackupId != null;
                 if (selectedBackupId == null) autoFailover.IsChecked = false;
+                RefreshBackupPolicyWarning();
             }
             finally { updatingBackup = false; }
         }
@@ -95,28 +147,53 @@ public partial class Shell
             preferredBackupId = selectedBackupId;
             autoFailover.IsEnabled = selectedBackupId != null;
             if (selectedBackupId == null) autoFailover.IsChecked = false;
+            RefreshBackupPolicyWarning();
         };
 
         void Switch(Protocol selected)
         {
             if (mode != selected)
             {
-                if (selected == Protocol.Tcp && port.Text == "51820") port.Text = "22";
-                if (mode == Protocol.Tcp && port.Text == "22") port.Text = "51820";
+                if (selected == Protocol.Tcp && port.Text is "51820" or "443") port.Text = "22";
+                else if (selected == Protocol.AnyTls && port.Text is "51820" or "22") port.Text = "443";
+                else if (selected is Protocol.WireGuard or Protocol.AmneziaWG && port.Text is "22" or "443") port.Text = "51820";
             }
             mode = selected;
-            for (int i = 0; i < cards.Count; i++)
+            foreach (var (type, b) in cards)
             {
-                bool on = (int)mode == i;
-                var b = cards[i];
+                bool on = mode == type;
                 b.Background = BrushOf(on ? "#E8F7F2" : "#FFFFFF");
                 b.BorderBrush = BrushOf(on ? Green : Light);
             }
             section.Children.Clear();
             bool tcp = mode == Protocol.Tcp;
-            info.Text = mode switch { Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端。", Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 参数。", _ => "仅在 UDP 不可用时使用，游戏、通话等可能受影响。" };
+            bool tls = mode == Protocol.AnyTls;
+            info.Text = mode switch
+            {
+                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发与隧道 TLS 853 DNS，可一键导入 1.8.0 服务端 tls-nodes.json。",
+                Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端，隧道内走 TCP 53 解析。",
+                Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 混淆参数，支持 i1–i5 CPS 参数。",
+                _ => "仅在 UDP 不可用时使用，游戏、通话等 UDP 流量将被阻断。"
+            };
             info.Foreground = BrushOf(tcp ? Warning : Muted);
-            if (tcp)
+            if (tls)
+            {
+                section.Children.Add(Pair(Field("SNI 域名", tlsSni), Field("预共享密钥（64 位十六进制）", tlsPsk)));
+                section.Children.Add(Gap(0, 14));
+                section.Children.Add(Field("证书 SHA-256 钉扎（64 位大写十六进制）", tlsCertSha256));
+                section.Children.Add(Gap(0, 14));
+                var tlsOpt = Stack(
+                    Pair(Field("最小空闲会话 (0–16)", tlsMinIdle), Field("最大空闲会话 (1–32)", tlsMaxIdle)),
+                    Gap(0, 12),
+                    Pair(Field("会话空闲超时（秒，15–600）", tlsIdleTimeout), Field("最低服务端版本", tlsMinServerRev)),
+                    Gap(0, 12),
+                    Pair(Field("最小填充字节 (0–1024)", tlsPadMin), Field("最大填充字节 (0–1024)", tlsPadMax)),
+                    Gap(0, 8),
+                    Label("AnyTLS 自动使用隧道内加密 TLS 853 DNS，支持 TCP 与 UDP 转发，密钥仅经 Windows DPAPI 加密保存且绝不写入日志。", 12, Muted));
+                tlsOpt.Margin = new Thickness(0, 12, 0, 0);
+                section.Children.Add(new Expander { Header = "会话池与填充参数（默认推荐值）", Content = tlsOpt, IsExpanded = false });
+            }
+            else if (tcp)
             {
                 var selectKey = Btn("选择私钥", () => Try(() =>
                 {
@@ -139,6 +216,7 @@ public partial class Shell
             else
             {
                 section.Children.Add(Pair(Field("隧道内 IPv4", address), Field("首选 DNS", dns)));
+                section.Children.Add(privateDnsWarning);
                 section.Children.Add(Gap(0, 15));
                 section.Children.Add(Pair(Field("客户端私钥", secret), Field("服务器公钥", pub)));
                 section.Children.Add(Gap(0, 15));
@@ -159,19 +237,32 @@ public partial class Shell
             section.Children.Add(Gap(0, 16));
             section.Children.Add(Field("上网网卡", uplink));
             section.Children.Add(uplinkWarning);
+            RefreshPrivateDnsWarning();
             RefreshBackupChoices();
         }
-        for (int k = 0; k < 3; k++)
+
+        Protocol[] cardOrder = [Protocol.AnyTls, Protocol.WireGuard, Protocol.AmneziaWG, Protocol.Tcp];
+        foreach (var type in cardOrder)
         {
-            var type = (Protocol)k;
-            var button = Btn("", () => Switch(type));
-            button.Content = Row(Label(TitleOf(type), 14, Ink, true), Gap(8),
-                k == 0 ? Badge("推荐") : k == 1 ? Badge("UDP", Muted, "#F1F5F7") : Badge("不推荐", Warning, "#FFF2DA"));
-            AutomationProperties.SetName(button, TitleOf(type));
-            button.MinHeight = 54; button.Padding = new Thickness(6);
-            cards.Add(button);
+            var chosen = type;
+            var badge = chosen switch
+            {
+                Protocol.AnyTls => Badge("BBR 会话池"),
+                Protocol.WireGuard => Badge("推荐"),
+                Protocol.AmneziaWG => Badge("UDP", Muted, "#F1F5F7"),
+                _ => Badge("不推荐", Warning, "#FFF2DA")
+            };
+            var button = Btn("", () => Switch(chosen));
+            button.Content = Row(Label(TitleOf(chosen), 14, Ink, true), Gap(8), badge);
+            AutomationProperties.SetName(button, TitleOf(chosen));
+            button.MinHeight = 50; button.Padding = new Thickness(10, 6, 10, 6);
+            cards.Add((chosen, button));
         }
-        Body.Children.Add(PanelCard(Stack(Label("连接协议", 15, Ink, true), Gap(0, 12), Pair(cards[0], Pair(cards[1], cards[2], 1, 12), 0.49, 12), Gap(0, 9), info), 20));
+        var protoGrid = Stack(
+            Pair(cards[0].Button, cards[1].Button, 1, 12),
+            Gap(0, 10),
+            Pair(cards[2].Button, cards[3].Button, 1, 12));
+        Body.Children.Add(PanelCard(Stack(Label("连接协议", 15, Ink, true), Gap(0, 12), protoGrid, Gap(0, 10), info), 20));
         var mainFields = Stack(Pair(Field("节点名称", name), Pair(Field("服务器 IPv4", host), Field("端口", port), 1.9), 0.65),
             Divider(), section);
         if (!string.IsNullOrWhiteSpace(importNotice))
@@ -184,12 +275,18 @@ public partial class Shell
         Body.Children.Add(PanelCard(Stack(
             Apart(Label("容灾备用", 15, Ink, true), Label("可选 · 需选择不同协议的已保存节点", 13, Muted)),
             Gap(0, 12),
-            Pair(Field("备用容灾节点", backupBox), Stack(Gap(0, 29), autoFailover), 1.25, 22)), 20));
+            Pair(Field("备用容灾节点", backupBox), Stack(Gap(0, 29), autoFailover), 1.05, 20),
+            Gap(0, 8),
+            backupPolicyNote,
+            backupPolicyDiff), 20));
         Switch(mode);
+
         Node Collect()
         {
             if (uplink.SelectedIndex < 0) throw new InputError("之前的网卡不可用，请选择上网网卡。");
             bool tcp = mode == Protocol.Tcp;
+            bool tls = mode == Protocol.AnyTls;
+            bool udp = mode is Protocol.WireGuard or Protocol.AmneziaWG;
             var options = new Dictionary<string, string>();
             if (mode == Protocol.AmneziaWG)
             {
@@ -213,18 +310,29 @@ public partial class Shell
                 Port = number,
                 Parameters = options,
                 InterfaceId = uplink.SelectedIndex == 0 ? "" : interfaces[uplink.SelectedIndex - 1].Selection(interfaces),
-                Address = tcp ? "" : address.Text.Trim(),
-                DNS = tcp ? "" : dns.Text.Trim(),
-                SecondaryDNS = tcp ? "" : template.SecondaryDNS,
-                MTU = tcp ? 1380 : Validation.Number(mtu.Text, 1280, 1420, "MTU"),
-                Keepalive = tcp ? 0 : Validation.Number(keep.Text, 0, 65535, "保活间隔"),
-                PrivateKey = tcp ? "" : secret.Password.Trim(),
-                PublicKey = tcp ? "" : pub.Text.Trim(),
-                PresharedKey = tcp ? "" : shared.Password.Trim(),
+                Address = udp ? address.Text.Trim() : "",
+                DNS = udp ? dns.Text.Trim() : (tls ? "1.1.1.1" : ""),
+                SecondaryDNS = udp ? template.SecondaryDNS : "",
+                MTU = udp ? Validation.Number(mtu.Text, 1280, 1420, "MTU") : 1380,
+                Keepalive = udp ? Validation.Number(keep.Text, 0, 65535, "保活间隔") : 0,
+                PrivateKey = udp ? secret.Password.Trim() : "",
+                PublicKey = udp ? pub.Text.Trim() : "",
+                PresharedKey = udp ? shared.Password.Trim() : "",
                 User = tcp ? user.Text.Trim() : "",
                 HostKey = tcp ? Import.HostPublicKey(fingerprint.Text, host.Text.Trim(), number) : "",
                 SSHKey = tcp ? ssh : "",
                 TcpConfirmed = tcp && allow.IsChecked == true,
+                TlsSni = tls ? tlsSni.Text.Trim().ToLowerInvariant() : "",
+                TlsCertSha256 = tls ? tlsCertSha256.Text.Trim().ToUpperInvariant() : "",
+                TlsPskHex = tls ? tlsPsk.Password.Trim() : "",
+                TlsMinIdle = tls ? Validation.Number(tlsMinIdle.Text.Trim(), 0, 16, "最小空闲会话") : 3,
+                TlsMaxIdle = tls ? Validation.Number(tlsMaxIdle.Text.Trim(), 1, 32, "最大空闲会话") : 8,
+                TlsIdleTimeoutSec = tls ? Validation.Number(tlsIdleTimeout.Text.Trim(), 15, 600, "会话空闲超时") : 90,
+                TlsPaddingMin = tls ? Validation.Number(tlsPadMin.Text.Trim(), 0, 1024, "最小填充字节") : 16,
+                TlsPaddingMax = tls ? Validation.Number(tlsPadMax.Text.Trim(), 0, 1024, "最大填充字节") : 256,
+                TlsMinServerRev = tls
+                    ? (string.IsNullOrWhiteSpace(tlsMinServerRev.Text) ? XingzhouContract.DefaultMinServerRev : tlsMinServerRev.Text.Trim())
+                    : XingzhouContract.DefaultMinServerRev,
                 BackupNodeId = backupNode != null ? backupId : null,
                 AutoFailover = backupNode != null && autoFailover.IsChecked == true
             };
@@ -318,11 +426,18 @@ public partial class Shell
         var table = Stack(Label("按需安装", 17, Ink, true), Gap(0, 5),
             Label("选择协议后自动解压本版本的内核，也可以从本地文件安装。", 13, Muted), Gap(0, 20));
         var pendingChecks = new List<(string Mode, Border Badge, TextBlock Text, Button Auto)>();
-        foreach (var p in Enum.GetValues<Protocol>())
+#if XZ_LAB
+        Protocol[] protocols = [Protocol.WireGuard, Protocol.AmneziaWG];
+#else
+        Protocol[] protocols = [Protocol.AnyTls, Protocol.WireGuard, Protocol.AmneziaWG, Protocol.Tcp];
+#endif
+        bool first = true;
+        foreach (var p in protocols)
         {
             string mode = ModeOf(p);
             var entry = parts.Describe(mode);
-            if (p != Protocol.WireGuard) table.Children.Add(Divider());
+            if (!first) table.Children.Add(Divider());
+            first = false;
             var badgeText = Label(preview ? "未安装" : "检查中…", 12, Muted, true);
             var badge = new Border
             {
@@ -346,24 +461,25 @@ public partial class Shell
             var auto = ActionButton("自动准备", () => During(() => Prepare(null)), true);
             var local = ActionButton("本地文件", () => During(async () =>
             {
-                string? file = Choose("选择组件、程序或配置", "组件、程序与配置|*.zip;*.exe;*.msi;*.conf|所有文件|*.*", storage.Folder("inbox"));
+                string? file = Choose("选择组件、程序或配置", "组件、程序与配置|*.zip;*.exe;*.msi;*.conf;*.json|所有文件|*.*", storage.Folder("inbox"));
                 if (file != null) await ImportLocal(file, mode);
             }));
             table.Children.Add(Apart(main, Row(local, Gap(9), auto)));
             if (!preview) pendingChecks.Add((mode, badge, badgeText, auto));
         }
         Body.Children.Add(PanelCard(table));
-        var installed = Stack(Label("已有其他客户端", 16, Ink, true), Gap(0, 8), Label("原厂程序用于识别协议。导入其导出的 .conf 后，仍由行舟连接。", 13, Muted));
+        var installed = Stack(Label("已有其他客户端或配置", 16, Ink, true), Gap(0, 8), Label("原厂程序用于识别协议。导入 .conf 或 tls-nodes.json 后，仍由行舟连接。", 13, Muted));
         if (!preview) foreach (var (hint, path) in Components.Detect())
         {
             installed.Children.Add(Gap(0, 12));
             installed.Children.Add(Apart(Label(path, 13, Muted), Btn("使用 " + TitleOf(hint), () => NewNode(hint))));
         }
         installed.Children.Add(Gap(0, 15));
-        var import = Btn("从 .conf 导入", PickFile);
-        import.HorizontalAlignment = HorizontalAlignment.Left; installed.Children.Add(import);
+        var actions = Row(Btn("导入 tls-nodes.json", PickTlsNodes), Gap(10), Btn("从 .conf 导入", PickFile));
+        actions.HorizontalAlignment = HorizontalAlignment.Left;
+        installed.Children.Add(actions);
         Body.Children.Add(PanelCard(installed));
-        Say("支持拖入同版行舟 ZIP、内核 EXE 和客户端 .conf。原厂安装包仅用于识别协议。");
+        Say("支持拖入同版行舟 ZIP、内核 EXE、tls-nodes.json 和客户端 .conf。原厂安装包仅用于识别协议。");
         if (!preview && pendingChecks.Count > 0)
             _ = RefreshComponentBadgesAsync(token, pendingChecks);
     }

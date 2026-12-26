@@ -68,3 +68,31 @@ func TestTrial(t *testing.T) {
 		t.Fatal("trial profile")
 	}
 }
+
+func TestGenTLSConfigCommand(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	key := filepath.Join(dir, "key.pem")
+	psk := filepath.Join(dir, "psk.hex")
+	nodes := filepath.Join(dir, "tls-nodes.json")
+
+	if err := command([]string{
+		"gen-tls-config",
+		"--out-cert", cert,
+		"--out-key", key,
+		"--out-psk", psk,
+		"--out-client-json", nodes,
+		"--sni", "node-01.xingzhou.internal",
+		"--server", "198.51.100.42",
+		"--port", "443",
+	}); err != nil {
+		t.Fatalf("gen-tls-config failed: %v", err)
+	}
+	raw, err := os.ReadFile(nodes)
+	if err != nil {
+		t.Fatalf("read tls-nodes.json: %v", err)
+	}
+	if !strings.Contains(string(raw), `"xingzhou-contract/v1"`) || !strings.Contains(string(raw), `"198.51.100.42"`) || !strings.Contains(string(raw), `"1.8.0"`) {
+		t.Fatalf("unexpected tls-nodes.json: %s", string(raw))
+	}
+}

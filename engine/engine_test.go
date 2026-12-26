@@ -6,9 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/dialer"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
 	"io"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -142,7 +148,7 @@ func TestAdapterSelection(t *testing.T) {
 		t.Fatalf("unexpected tun exclude CIDRs")
 	}
 	wantMTU := 1320
-	if flavor == "tcp" {
+	if flavor == "tcp" || flavor == "tls" {
 		wantMTU = 1380
 	}
 	if inb["mtu"] != wantMTU {
@@ -150,6 +156,12 @@ func TestAdapterSelection(t *testing.T) {
 	}
 	if inb["udp_timeout"] != "60s" {
 		t.Fatalf("unexpected tun udp_timeout=%v", inb["udp_timeout"])
+	}
+
+	// Verify R9: route.default_interface must be omitted so lan-direct stays unbound.
+	routeCfg := active["route"].(obj)
+	if _, hasDefaultIf := routeCfg["default_interface"]; hasDefaultIf {
+		t.Fatalf("route.default_interface must not be set: %#v", routeCfg["default_interface"])
 	}
 
 	// Verify MTU cap at 1380 when profile MTU is 1420.
@@ -162,9 +174,9 @@ func TestAdapterSelection(t *testing.T) {
 	// Verify DNS transport & single-label intranet rule.
 	dnsCfg := active["dns"].(obj)
 	privDNS := dnsCfg["servers"].([]obj)[0]
-	if flavor == "tcp" {
+	if flavor == "tcp" || flavor == "tls" {
 		if privDNS["type"] != "tls" || privDNS["server_port"] != 853 {
-			t.Fatalf("unexpected tcp private-dns: %#v", privDNS)
+			t.Fatalf("unexpected %s private-dns: %#v", flavor, privDNS)
 		}
 	} else {
 		if privDNS["type"] != "tcp" || privDNS["server_port"] != 53 || privDNS["detour"] != "proxy" {
@@ -278,17 +290,169 @@ func TestControlLoopCadenceAndProbeCommand(t *testing.T) {
 		t.Fatalf("on-demand PROBE was not immediate: %v", elapsed)
 	}
 
-	// Verify SITE commands still work alongside PROBE.
+	// Verify SITE commands still work alongside PROBE, and R8 rejections do not kill the engine.
 	id := "0123456789abcdef0123456789abcdef"
 	_, err = io.WriteString(inW, "SITE "+id+" direct example.org\n")
 	labOK(t, err)
 	if got := nextLine(2 * time.Second); got != "APPLIED "+id {
 		t.Fatalf("got %q want APPLIED", got)
 	}
+	// Idempotent re-add -> APPLIED.
+	id2 := "1123456789abcdef0123456789abcdef"
+	_, err = io.WriteString(inW, "SITE "+id2+" direct example.org\n")
+	labOK(t, err)
+	if got := nextLine(2 * time.Second); got != "APPLIED "+id2 {
+		t.Fatalf("got %q want idempotent APPLIED", got)
+	}
+	// Opposite via -> REJECTED conflict, engine stays alive!
+	id3 := "2123456789abcdef0123456789abcdef"
+	_, err = io.WriteString(inW, "SITE "+id3+" proxy example.org\n")
+	labOK(t, err)
+	if got := nextLine(2 * time.Second); got != "REJECTED "+id3+" conflict" {
+		t.Fatalf("got %q want REJECTED conflict", got)
+	}
+	// Subsequent new SITE after rejection still works!
+	id4 := "3123456789abcdef0123456789abcdef"
+	_, err = io.WriteString(inW, "SITE "+id4+" proxy another.example.org\n")
+	labOK(t, err)
+	if got := nextLine(2 * time.Second); got != "APPLIED "+id4 {
+		t.Fatalf("got %q want APPLIED after rejection", got)
+	}
 
 	_ = inW.Close()
 	if err := <-errCh; err != nil {
 		t.Fatalf("controlLoop error: %v", err)
+	}
+}
+
+type stubNetworkManager struct {
+	adapter.NetworkManager
+	defaultInterface string
+}
+
+func (*stubNetworkManager) InterfaceFinder() control.InterfaceFinder { return nil }
+func (*stubNetworkManager) AutoDetectInterface() bool                { return false }
+func (*stubNetworkManager) AutoRedirectOutputMarkFunc() control.Func { return nil }
+func (n *stubNetworkManager) DefaultOptions() adapter.NetworkOptions {
+	return adapter.NetworkOptions{BindInterface: n.defaultInterface}
+}
+
+// Verify R9: sing-box dialer.NewDefault constructs an genuinely unbound dialer
+// for lan-direct while direct explicitly pins to p.Uplink.
+func TestLanDirectUnboundAndDirectBound(t *testing.T) {
+	p := profile{Mode: flavor, Default: "proxy", Source: "198.51.100.27", Uplink: "fixture-main", DNS: "1.1.1.1", MTU: 1320}
+	cfg := p.config(true)
+	route := cfg["route"].(obj)
+	defIf, _ := route["default_interface"].(string)
+	if defIf != "" {
+		t.Fatalf("route.default_interface must be empty, got %q", defIf)
+	}
+
+	extractBind := func(tag string) string {
+		t.Helper()
+		var rawOut obj
+		for _, o := range cfg["outbounds"].([]obj) {
+			if o["tag"] == tag {
+				rawOut = o
+				break
+			}
+		}
+		if rawOut == nil {
+			t.Fatalf("missing outbound %s", tag)
+		}
+		dMap := obj{}
+		for k, v := range rawOut {
+			if k != "tag" && k != "type" {
+				dMap[k] = v
+			}
+		}
+		b, err := json.Marshal(dMap)
+		labOK(t, err)
+		var dOpts option.DialerOptions
+		labOK(t, json.Unmarshal(b, &dOpts))
+		dOpts.UDPFragmentDefault = true
+		ctx := service.ContextWith[adapter.NetworkManager](context.Background(), &stubNetworkManager{defaultInterface: defIf})
+		d, err := dialer.NewDefault(ctx, dOpts)
+		labOK(t, err)
+		v := reflect.ValueOf(d).Elem().FieldByName("bindInterface")
+		if !v.IsValid() || v.Kind() != reflect.String {
+			t.Fatal("sing-box DefaultDialer missing bindInterface field")
+		}
+		return v.String()
+	}
+
+	if got := extractBind("lan-direct"); got != "" {
+		t.Fatalf("lan-direct bound to %q, want empty", got)
+	}
+	if got := extractBind("direct"); got != p.Uplink {
+		t.Fatalf("direct bound to %q, want %q", got, p.Uplink)
+	}
+}
+
+func TestTelemetryTrackerAggregateAndPipeValidation(t *testing.T) {
+	tr := newConnTrackerManager()
+	c1, c2 := net.Pipe()
+	wrapped := tr.RoutedConnection(context.Background(), c1, adapter.InboundContext{
+		Inbound:     "desktop",
+		Network:     "tcp",
+		Domain:      "sensitive.example.internal",
+		Destination: M.Socksaddr{Fqdn: "sensitive.example.internal", Port: 443},
+		ProcessInfo: &adapter.ConnectionOwner{ProcessPath: `C:\Apps\secret-browser.exe`},
+	}, nil, nil)
+	go func() {
+		_, _ = c2.Write(make([]byte, 120))
+		buf := make([]byte, 240)
+		_, _ = io.ReadFull(c2, buf)
+	}()
+	buf := make([]byte, 120)
+	_, err := io.ReadFull(wrapped, buf)
+	labOK(t, err)
+	_, err = wrapped.Write(make([]byte, 240))
+	labOK(t, err)
+
+	prov := newTelemetryProvider(time.Now().Add(-2*time.Second), tr, nil)
+	line1, err := prov.snapshotLine()
+	labOK(t, err)
+	if len(line1) > telemetryMaxPayloadBytes {
+		t.Fatalf("snapshot exceeded 60 KiB: %d", len(line1))
+	}
+	rawStr := string(line1)
+	if strings.Contains(rawStr, "sensitive.example.internal") || strings.Contains(rawStr, "secret-browser.exe") || strings.Contains(rawStr, `"connections"`) {
+		t.Fatalf("telemetry leaked per-connection metadata: %s", rawStr)
+	}
+	var snap TelemetrySnapshot
+	labOK(t, json.Unmarshal(line1, &snap))
+	if snap.Schema != telemetrySchema || snap.Mode != flavor || snap.ActiveConns != 1 || snap.ClosedConns != 0 || snap.TotalUpBytes != 120 || snap.TotalDownBytes != 240 {
+		t.Fatalf("unexpected active snapshot: %+v", snap)
+	}
+
+	// Close connection and verify rate-limit returns cached line within 400ms, then fresh line after.
+	_ = wrapped.Close()
+	_ = c2.Close()
+	cached, err := prov.snapshotLine()
+	labOK(t, err)
+	if !bytes.Equal(cached, line1) {
+		t.Fatal("rate limit did not cache snapshot within 400ms")
+	}
+	prov.minInterval = 0
+	line2, err := prov.snapshotLine()
+	labOK(t, err)
+	var snap2 TelemetrySnapshot
+	labOK(t, json.Unmarshal(line2, &snap2))
+	if snap2.ActiveConns != 0 || snap2.ClosedConns != 1 || snap2.TotalUpBytes != 120 || snap2.TotalDownBytes != 240 {
+		t.Fatalf("unexpected closed snapshot: %+v", snap2)
+	}
+
+	// Verify strict XINGZHOU_TELEM_PIPE validation.
+	for _, good := range []string{"XingzhouConnect-Telem-01234567", "XingzhouConnect-Telem-aB_9-xyz1234567890"} {
+		if !validTelemetryPipeName(good) {
+			t.Fatalf("valid pipe name rejected: %q", good)
+		}
+	}
+	for _, bad := range []string{"", "XingzhouConnect-Telem-short", "XingzhouConnect-Telem-..bad12345", "XingzhouConnect-Telem-a\\b1234567", "OtherPrefix-0123456789", "XingzhouConnect-Telem-" + strings.Repeat("a", 49)} {
+		if validTelemetryPipeName(bad) {
+			t.Fatalf("invalid pipe name accepted: %q", bad)
+		}
 	}
 }
 

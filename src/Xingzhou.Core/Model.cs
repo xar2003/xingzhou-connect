@@ -1,7 +1,7 @@
 namespace Xingzhou;
 
 public sealed class InputError(string message) : Exception(message);
-public enum Protocol { WireGuard, AmneziaWG, Tcp }
+public enum Protocol { WireGuard, AmneziaWG, Tcp, AnyTls }
 public sealed record Rule(string Match, string Via, bool Suffix = false);
 public sealed record Adapter(string Name, string Source, int Index, string Id)
 {
@@ -69,6 +69,15 @@ public sealed record Node
     public string User { get; init; } = "";
     public string HostKey { get; init; } = "";
     public string SSHKey { get; init; } = "";
+    public string TlsSni { get; init; } = "";
+    public string TlsCertSha256 { get; init; } = "";
+    public string TlsPskHex { get; init; } = "";
+    public int TlsMinIdle { get; init; } = 3;
+    public int TlsMaxIdle { get; init; } = 8;
+    public int TlsIdleTimeoutSec { get; init; } = 90;
+    public int TlsPaddingMin { get; init; } = 16;
+    public int TlsPaddingMax { get; init; } = 256;
+    public string TlsMinServerRev { get; init; } = "1.8.0-M1";
     public string InterfaceId { get; init; } = "";
     public string Default { get; init; } = "proxy";
     public Rule[] Apps { get; init; } = [];
@@ -83,9 +92,32 @@ public sealed record Node
         Protocol.WireGuard => "wg",
         Protocol.AmneziaWG => "awg",
         Protocol.Tcp => "tcp",
+        Protocol.AnyTls => "tls",
         _ => throw new InputError("未知协议。")
     };
     public override string ToString() => Name;
+
+    // R10: Project a single locked session routing policy onto another transport node,
+    // keeping transport/identity fields from `this` while copying Default, Apps, Sites, AskBrowser.
+    public Node WithPolicyFrom(Node policySource)
+    {
+        ArgumentNullException.ThrowIfNull(policySource);
+        return this with
+        {
+            Default = policySource.Default,
+            Apps = [.. policySource.Apps],
+            Sites = [.. policySource.Sites],
+            AskBrowser = policySource.AskBrowser
+        };
+    }
+
+    public bool PolicyEquals(Node? other) =>
+        other != null &&
+        Default == other.Default &&
+        AskBrowser == other.AskBrowser &&
+        Apps.SequenceEqual(other.Apps) &&
+        Sites.SequenceEqual(other.Sites);
+
     public byte[] Request(Adapter? nic = null)
     {
         Validation.Check(this);
@@ -105,6 +137,14 @@ public sealed record Node
             User,
             HostKey,
             SSHKey,
+            TlsSni,
+            TlsCertSha256,
+            TlsPskHex,
+            TlsMinIdle,
+            TlsMaxIdle,
+            TlsIdleTimeoutSec,
+            TlsPaddingMin,
+            TlsPaddingMax,
             Default,
             Apps,
             Sites,
@@ -128,6 +168,26 @@ public static class Validation
         var octets = ip.GetAddressBytes();
         return octets[0] is > 0 and < 224 and not 127 && !(octets[0] == 169 && octets[1] == 254);
     }
+    public static bool IsPrivateV4(string address)
+    {
+        if (!IsV4(address)) return false;
+        var b = IPAddress.Parse(address).GetAddressBytes();
+        return b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168);
+    }
+    public static string? PrivateDnsGatewayWarning(Node node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        if (node.Protocol is Protocol.WireGuard or Protocol.AmneziaWG && IsPrivateV4(node.DNS))
+            return "首选 DNS 为私网地址；行舟内置服务端网关仅转发公网目标，可能导致 DNS 解析失败。如使用自建服务端允许私网解析，可忽略此提示。";
+        return null;
+    }
+    static bool IsHex64Upper(string? value) =>
+        value is { Length: 64 } &&
+        value.All(static c => c is (>= '0' and <= '9') or (>= 'A' and <= 'F'));
+    static bool IsHex64NonZero(string? value) =>
+        value is { Length: 64 } &&
+        value.All(char.IsAsciiHexDigit) &&
+        value.Any(static c => c != '0');
     public static string Domain(string raw)
     {
         var h = raw.Trim().TrimEnd('.');
@@ -201,6 +261,33 @@ public static class Validation
         if (n.Port is < 1 or > 65535) throw new InputError("端口应在 1 到 65535 之间。");
         if (!Enum.IsDefined(n.Protocol)) throw new InputError("未知协议。");
         Rules(n);
+        if (n.Protocol == Protocol.AnyTls)
+        {
+            if (n.Address != "" || n.PrivateKey != "" || n.PublicKey != "" || n.PresharedKey != "" || n.Parameters.Count != 0 ||
+                n.User != "" || n.HostKey != "" || n.SSHKey != "")
+                throw new InputError("AnyTLS 配置不应包含 WireGuard、AmneziaWG 或 SSH 身份字段。");
+            if (string.IsNullOrWhiteSpace(n.TlsSni) || Domain(n.TlsSni) != n.TlsSni.ToLowerInvariant())
+                throw new InputError("AnyTLS SNI 域名格式无效。");
+            if (!IsHex64Upper(n.TlsCertSha256))
+                throw new InputError("AnyTLS 证书 SHA-256 指纹必须为 64 位大写十六进制。");
+            if (!IsHex64NonZero(n.TlsPskHex))
+                throw new InputError("AnyTLS 预共享密钥必须为非全零的 64 位十六进制。");
+            if (n.TlsMinIdle is < 0 or > 16 || n.TlsMaxIdle is < 1 or > 32 || n.TlsMinIdle > n.TlsMaxIdle)
+                throw new InputError("AnyTLS 空闲会话池参数超出范围。");
+            if (n.TlsIdleTimeoutSec is < 15 or > 600)
+                throw new InputError("AnyTLS 会话空闲超时必须在 15–600 秒之间。");
+            if (n.TlsPaddingMin is < 0 or > 1024 || n.TlsPaddingMax is < 0 or > 1024 || n.TlsPaddingMin > n.TlsPaddingMax)
+                throw new InputError("AnyTLS 填充长度范围必须在 0–1024 字节之间且最小值不大于最大值。");
+            if (!string.IsNullOrEmpty(n.TlsMinServerRev) && !XingzhouContract.IsValidServerRev(n.TlsMinServerRev))
+                throw new InputError("AnyTLS 最低服务端版本号格式无效。");
+            if (n.DNS != "" && !IsV4(n.DNS))
+                throw new InputError("请检查首选 DNS IPv4 地址。");
+            if (n.SecondaryDNS != "" && !IsV4(n.SecondaryDNS))
+                throw new InputError("请检查备用 DNS IPv4 地址。");
+            return;
+        }
+        if (n.TlsSni != "" || n.TlsCertSha256 != "" || n.TlsPskHex != "")
+            throw new InputError("非 AnyTLS 协议不应包含 TLS 身份参数。");
         if (n.Protocol == Protocol.Tcp)
         {
             if (!n.TcpConfirmed) throw new InputError("请先确认纯 TCP 模式的限制。");

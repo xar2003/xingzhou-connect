@@ -46,24 +46,31 @@ func registerChoices(o *outbound.Registry, p profile) {
 
 var ticket = regexp.MustCompile("^[0-9a-f]{32}$")
 
-func (c *choices) add(line string) (string, error) {
+func (c *choices) add(line string) (string, string, error) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 4 || parts[0] != "SITE" || !ticket.MatchString(parts[1]) ||
 		(parts[2] != "proxy" && parts[2] != "direct") || len(parts[3]) > 253 || !domain.MatchString(parts[3]) {
-		return "", invalid
+		return "", "", invalid
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, r := range c.saved {
-		if r.Match == parts[3] || r.Suffix && strings.HasSuffix(parts[3], "."+r.Match) {
-			return "", invalid
+		savedMatch := strings.ToLower(r.Match)
+		if savedMatch == parts[3] || r.Suffix && strings.HasSuffix(parts[3], "."+savedMatch) {
+			return parts[1], "conflict", nil
 		}
 	}
-	if len(c.added)+len(c.saved) >= 512 || c.added[parts[3]] != "" {
-		return "", invalid
+	if existing, ok := c.added[parts[3]]; ok {
+		if existing == parts[2] {
+			return parts[1], "", nil
+		}
+		return parts[1], "conflict", nil
+	}
+	if len(c.added)+len(c.saved) >= 512 {
+		return parts[1], "full", nil
 	}
 	c.added[parts[3]] = parts[2]
-	return parts[1], nil
+	return parts[1], "", nil
 }
 func (c *choices) selectTag(ctx context.Context, dst M.Socksaddr) string {
 	host := dst.Fqdn
