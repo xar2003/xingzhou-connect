@@ -24,6 +24,9 @@ public sealed record ServerState
     public string CertSHA256 { get; init; } = "";
     public string WanDev { get; init; } = "";
     public bool BbrEnabled { get; init; }
+    public bool SupportsMembers { get; init; }
+    public int ActiveMembers { get; init; }
+    public int MaxMembers { get; init; }
     public override string ToString() => State;
     [JsonIgnore] public bool Running => State == "ready" && Active && Enabled && PID > 1;
     public void Validate(DeployTarget target, string source)
@@ -49,7 +52,13 @@ public sealed record ServerState
             if (State == "planned")
             {
                 if (Release(Version) && SNI == target.EffectiveSni &&
-                    this == new ServerState { State = "planned", Mode = "tls", Host = Host, Port = Port, SNI = SNI, WanDev = WanDev, Version = Version, BbrEnabled = BbrEnabled })
+                    ActiveMembers == 0 && MaxMembers is 0 or Deployment.MaxTlsMembers &&
+                    this == new ServerState
+                    {
+                        State = "planned", Mode = "tls", Host = Host, Port = Port,
+                        SNI = SNI, WanDev = WanDev, Version = Version, BbrEnabled = BbrEnabled,
+                        SupportsMembers = SupportsMembers, MaxMembers = MaxMembers
+                    })
                     return;
                 throw new InputError("服务器记录不完整，未继续操作。");
             }
@@ -57,6 +66,8 @@ public sealed record ServerState
                (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
                !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
                !HexUpper(CertSHA256, 64) ||
+               ActiveMembers < 0 || MaxMembers is not (0 or Deployment.MaxTlsMembers) ||
+               (SupportsMembers ? (MaxMembers != Deployment.MaxTlsMembers || ActiveMembers > MaxMembers) : (ActiveMembers != 0 || MaxMembers != 0)) ||
                (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
                 throw new InputError("服务器记录不完整，未继续操作。");
             return;
@@ -75,10 +86,52 @@ public sealed record ServerState
            (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
            !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
            SNI != "" || CertSHA256 != "" || WanDev != "" || BbrEnabled ||
+           SupportsMembers || ActiveMembers != 0 || MaxMembers != 0 ||
            (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
             throw new InputError("服务器记录不完整，未继续操作。");
     }
 }
+public sealed record TlsMemberRecord(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("is_owner")] bool IsOwner,
+    [property: JsonPropertyName("created_utc")] string CreatedUtc,
+    [property: JsonPropertyName("revoked_utc")] string RevokedUtc,
+    [property: JsonPropertyName("active_sessions")] int ActiveSessions,
+    [property: JsonPropertyName("last_seen_utc")] string LastSeenUtc,
+    [property: JsonPropertyName("rx_bytes")] long RxBytes,
+    [property: JsonPropertyName("tx_bytes")] long TxBytes)
+{
+    [JsonIgnore] public bool IsActive => Status == "active";
+    [JsonIgnore] public bool IsRevoked => Status == "revoked";
+}
+
+public sealed record TlsMemberListResult(
+    [property: JsonPropertyName("stamp")] string Stamp,
+    [property: JsonPropertyName("max_members")] int MaxMembers,
+    [property: JsonPropertyName("live_stats")] bool LiveStats,
+    [property: JsonPropertyName("members")] TlsMemberRecord[] Members);
+
+public sealed record IssuedTlsMemberResult(
+    [property: JsonPropertyName("stamp")] string Stamp,
+    [property: JsonPropertyName("hot_reloaded")] bool HotReloaded,
+    [property: JsonPropertyName("member")] TlsMemberRecord Member,
+    [property: JsonPropertyName("client_json")] string ClientJson)
+{
+    public override string ToString() => $"IssuedTlsMember({Member.Id}, {Member.Label}, HotReloaded={HotReloaded})";
+}
+
+public sealed record RevokedTlsMemberResult(
+    [property: JsonPropertyName("stamp")] string Stamp,
+    [property: JsonPropertyName("member_id")] string MemberId,
+    [property: JsonPropertyName("hot_reloaded")] bool HotReloaded,
+    [property: JsonPropertyName("dropped_connections")] int DroppedConnections);
+
+public sealed record PrunedTlsMemberResult(
+    [property: JsonPropertyName("stamp")] string Stamp,
+    [property: JsonPropertyName("member_id")] string MemberId);
+
 public sealed record DeploymentPlan(DeployTarget Target, string Name, string Architecture, string ImageHash, ServerState Remote)
 {
     public bool CanInstall => Remote.State == "planned";
@@ -89,6 +142,42 @@ public sealed record DeploymentPlan(DeployTarget Target, string Name, string Arc
 
 public sealed class Deployment
 {
+    public const int MaxTlsMembers = 16;
+    static readonly Regex MemberIdRx = new(@"\Am_[0-9a-f]{12}\z", RegexOptions.Compiled);
+    static readonly Regex StampRx = new(@"\A[0-9a-f]{32}\z", RegexOptions.Compiled);
+    static readonly JsonDocumentOptions StrictMemberJsonOptions = new()
+    {
+        MaxDepth = 16,
+        CommentHandling = JsonCommentHandling.Disallow,
+        AllowTrailingCommas = false
+    };
+
+    public static string NormalizeMemberLabel(string? raw)
+    {
+        if (raw == null || raw.Any(char.IsControl))
+            throw new InputError("成员备注格式无效（请使用 1–40 个可见字符，勿含换行或控制符）。");
+        string trimmed = raw.Trim();
+        if (trimmed.Length is < 1 or > 40 || trimmed.EnumerateRunes().Count() > 40)
+            throw new InputError("成员备注格式无效（请使用 1–40 个可见字符，勿含换行或控制符）。");
+        return trimmed;
+    }
+
+    public static string EncodeMemberLabelBase64Url(string label)
+    {
+        string normalized = NormalizeMemberLabel(label);
+        byte[] utf8 = new UTF8Encoding(false).GetBytes(normalized);
+        try
+        {
+            return Convert.ToBase64String(utf8).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    }
+
+    public static bool IsValidMemberId(string? id) => id != null && MemberIdRx.IsMatch(id);
+
     readonly Storage storage;
     readonly Components parts;
     readonly Func<string, Stream> imageSource;
@@ -311,5 +400,297 @@ public sealed class Deployment
             }
         }
         return s;
+    }
+
+    async Task<(IRemoteServerLink Link, byte[] Image)> PrepareMemberLink(DeploymentPlan plan, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Target.Mode != "tls" || !plan.Remote.Running || plan.Remote.CanClaim)
+            throw new InputError("请先检查并确认 AnyTLS 服务端处于运行且已完成交付状态。");
+        if (!plan.Remote.SupportsMembers)
+            throw new InputError("当前服务端尚未升级至 0.7.0 成员管理单元，请先点击「更新服务」升级后再使用。");
+        plan.Remote.Validate(plan.Target, "");
+
+        var link = linkFactory(plan.Target);
+        var (host, arch) = await link.Identify(ct);
+        if (host != plan.Name || arch != plan.Architecture)
+            throw new InputError("主机身份或架构发生变化，未执行。");
+        var image = ReadImage(imageSource(arch), arch);
+        if (Convert.ToHexStringLower(SHA256.HashData(image)) != plan.ImageHash)
+            throw new InputError("安装镜像已改变，未执行。");
+        return (link, image);
+    }
+
+    static void ValidateNonOwnerMemberId(string? memberId)
+    {
+        if (memberId == "owner")
+            throw new InputError("主机所有者主凭据不可吊销或删除。");
+        if (!IsValidMemberId(memberId))
+            throw new InputError("成员标识格式无效。");
+    }
+
+    static JsonDocument ParseMemberEnvelope(byte[] data, out string stamp)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse((ReadOnlyMemory<byte>)data, StrictMemberJsonOptions);
+        }
+        catch (JsonException)
+        {
+            throw new InputError("远端返回的成员响应 JSON 格式无效。");
+        }
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            doc.Dispose();
+            throw new InputError("远端返回的成员响应格式无效。");
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in root.EnumerateObject())
+        {
+            if (!seen.Add(prop.Name))
+            {
+                doc.Dispose();
+                throw new InputError("远端返回的成员响应包含重复字段。");
+            }
+        }
+        if (!root.TryGetProperty("schema", out var schemaEl) ||
+            schemaEl.ValueKind != JsonValueKind.Number ||
+            !schemaEl.TryGetInt32(out int schema) ||
+            schema != 1)
+        {
+            doc.Dispose();
+            throw new InputError("远端返回的成员响应版本不匹配。");
+        }
+        stamp = ReadRequiredMemberString(root, "stamp", doc);
+        if (!StampRx.IsMatch(stamp))
+        {
+            doc.Dispose();
+            throw new InputError("远端返回的成员状态印记无效。");
+        }
+        return doc;
+    }
+
+    static string ReadRequiredMemberString(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.String)
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应缺少有效字段：{name}。");
+        }
+        return el.GetString() ?? "";
+    }
+
+    static string ReadOptionalMemberString(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el)) return "";
+        if (el.ValueKind != JsonValueKind.String)
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应字段类型无效：{name}。");
+        }
+        return el.GetString() ?? "";
+    }
+
+    static bool ReadRequiredMemberBool(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el) || el.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应缺少有效字段：{name}。");
+        }
+        return el.GetBoolean();
+    }
+
+    static int ReadRequiredMemberInt(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out int val))
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应缺少有效字段：{name}。");
+        }
+        return val;
+    }
+
+    static int ReadOptionalMemberInt(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el)) return 0;
+        if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out int val))
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应字段类型无效：{name}。");
+        }
+        return val;
+    }
+
+    static long ReadOptionalMemberLong(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el)) return 0;
+        if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt64(out long val))
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应字段类型无效：{name}。");
+        }
+        return val;
+    }
+
+    static TlsMemberRecord ParseMemberRecord(JsonElement el, JsonDocument doc, bool requireStats)
+    {
+        if (el.ValueKind != JsonValueKind.Object)
+            throw new InputError("远端返回的成员记录格式无效。");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in el.EnumerateObject())
+        {
+            if (!seen.Add(prop.Name))
+                throw new InputError("远端返回的成员记录包含重复字段。");
+        }
+
+        string id = ReadRequiredMemberString(el, "id", doc);
+        string rawLabel = ReadRequiredMemberString(el, "label", doc);
+        string label = NormalizeMemberLabel(rawLabel);
+        string status = ReadRequiredMemberString(el, "status", doc);
+        bool isOwner = ReadRequiredMemberBool(el, "is_owner", doc);
+        string createdUtc = ReadRequiredMemberString(el, "created_utc", doc);
+        string revokedUtc = ReadOptionalMemberString(el, "revoked_utc", doc);
+        int activeSessions = requireStats ? ReadRequiredMemberInt(el, "active_sessions", doc) : ReadOptionalMemberInt(el, "active_sessions", doc);
+        string lastSeenUtc = ReadOptionalMemberString(el, "last_seen_utc", doc);
+        long rxBytes = requireStats
+            ? (el.TryGetProperty("rx_bytes", out var rxEl) && rxEl.ValueKind == JsonValueKind.Number && rxEl.TryGetInt64(out long rxv) ? rxv : throw new InputError("远端返回的成员响应缺少有效字段：rx_bytes。"))
+            : ReadOptionalMemberLong(el, "rx_bytes", doc);
+        long txBytes = requireStats
+            ? (el.TryGetProperty("tx_bytes", out var txEl) && txEl.ValueKind == JsonValueKind.Number && txEl.TryGetInt64(out long txv) ? txv : throw new InputError("远端返回的成员响应缺少有效字段：tx_bytes。"))
+            : ReadOptionalMemberLong(el, "tx_bytes", doc);
+
+        if (isOwner ? (id != "owner" || status != "active") : (!IsValidMemberId(id) || status is not ("active" or "revoked")))
+            throw new InputError("远端返回的成员标识或状态无效。");
+        if (createdUtc.Any(char.IsControl) || revokedUtc.Any(char.IsControl) || lastSeenUtc.Any(char.IsControl))
+            throw new InputError("远端返回的成员时间戳包含控制字符。");
+        if (activeSessions < 0 || rxBytes < 0 || txBytes < 0)
+            throw new InputError("远端返回的成员统计数据无效。");
+
+        return new TlsMemberRecord(id, label, status, isOwner, createdUtc, revokedUtc, activeSessions, lastSeenUtc, rxBytes, txBytes);
+    }
+
+    public async Task<TlsMemberListResult> ListTlsMembers(DeploymentPlan plan, CancellationToken ct = default)
+    {
+        var (link, image) = await PrepareMemberLink(plan, ct);
+        byte[] data = await link.Invoke(image, ["list-tls-members", "--expect", plan.Remote.Stamp], ct);
+        try
+        {
+            using var doc = ParseMemberEnvelope(data, out string stamp);
+            var root = doc.RootElement;
+            int maxMembers = ReadRequiredMemberInt(root, "max_members", doc);
+            if (maxMembers != MaxTlsMembers)
+                throw new InputError("远端返回的成员数量上限无效。");
+            bool liveStats = ReadRequiredMemberBool(root, "live_stats", doc);
+            if (!root.TryGetProperty("members", out var membersEl) || membersEl.ValueKind != JsonValueKind.Array)
+                throw new InputError("远端返回的成员列表格式无效。");
+            int count = membersEl.GetArrayLength();
+            if (count > 256)
+                throw new InputError("远端返回的成员列表超出安全上限。");
+
+            var members = new TlsMemberRecord[count];
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            int idx = 0, activeNonOwner = 0;
+            foreach (var item in membersEl.EnumerateArray())
+            {
+                var record = ParseMemberRecord(item, doc, requireStats: true);
+                if (!seenIds.Add(record.Id))
+                    throw new InputError("远端返回的成员列表包含重复 ID。");
+                if (!record.IsOwner && record.IsActive) activeNonOwner++;
+                members[idx++] = record;
+            }
+            if (activeNonOwner > maxMembers)
+                throw new InputError("远端返回的活跃成员数量超出上限。");
+            return new TlsMemberListResult(stamp, maxMembers, liveStats, members);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+    }
+
+    public async Task<IssuedTlsMemberResult> IssueTlsMember(DeploymentPlan plan, string label, CancellationToken ct = default)
+    {
+        string labelB64 = EncodeMemberLabelBase64Url(label);
+        var (link, image) = await PrepareMemberLink(plan, ct);
+        byte[] data = await link.Invoke(image, ["issue-tls-member", "--expect", plan.Remote.Stamp, "--label-b64", labelB64], ct);
+        try
+        {
+            using var doc = ParseMemberEnvelope(data, out string stamp);
+            var root = doc.RootElement;
+            bool hotReloaded = ReadRequiredMemberBool(root, "hot_reloaded", doc);
+            if (!root.TryGetProperty("member", out var memberEl))
+                throw new InputError("远端未返回新建成员信息。");
+            var member = ParseMemberRecord(memberEl, doc, requireStats: false);
+            if (member.IsOwner || !member.IsActive)
+                throw new InputError("远端返回的新建成员状态无效。");
+            string clientJson = ReadRequiredMemberString(root, "client_json", doc);
+
+            var imported = Import.TlsNodesJson(clientJson);
+            if (imported.Nodes.Length != 1)
+                throw new InputError("签发的成员凭据格式无效，已中止回传。");
+            var node = imported.ActiveNode;
+            if (node.Protocol != Protocol.AnyTls ||
+                node.Host != plan.Remote.Host ||
+                node.Port != plan.Remote.Port ||
+                node.TlsSni != plan.Remote.SNI ||
+                node.TlsCertSha256 != plan.Remote.CertSHA256 ||
+                node.TlsPskHex.Length != 64 ||
+                !node.TlsPskHex.All(char.IsAsciiHexDigit) ||
+                !node.TlsPskHex.Any(static c => c != '0'))
+                throw new InputError("签发的成员凭据与当前服务器身份不一致，已中止回传。");
+
+            return new IssuedTlsMemberResult(stamp, hotReloaded, member, clientJson);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+    }
+
+    public async Task<RevokedTlsMemberResult> RevokeTlsMember(DeploymentPlan plan, string memberId, CancellationToken ct = default)
+    {
+        ValidateNonOwnerMemberId(memberId);
+        var (link, image) = await PrepareMemberLink(plan, ct);
+        byte[] data = await link.Invoke(image, ["revoke-tls-member", "--expect", plan.Remote.Stamp, "--member", memberId], ct);
+        try
+        {
+            using var doc = ParseMemberEnvelope(data, out string stamp);
+            var root = doc.RootElement;
+            string returnedId = ReadRequiredMemberString(root, "member_id", doc);
+            string status = ReadRequiredMemberString(root, "status", doc);
+            bool hotReloaded = ReadRequiredMemberBool(root, "hot_reloaded", doc);
+            int dropped = ReadRequiredMemberInt(root, "dropped_connections", doc);
+            if (returnedId != memberId || status != "revoked" || dropped < 0)
+                throw new InputError("远端返回的成员吊销结果与请求不一致。");
+            return new RevokedTlsMemberResult(stamp, returnedId, hotReloaded, dropped);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+    }
+
+    public async Task<PrunedTlsMemberResult> PruneTlsMember(DeploymentPlan plan, string memberId, CancellationToken ct = default)
+    {
+        ValidateNonOwnerMemberId(memberId);
+        var (link, image) = await PrepareMemberLink(plan, ct);
+        byte[] data = await link.Invoke(image, ["prune-tls-member", "--expect", plan.Remote.Stamp, "--member", memberId], ct);
+        try
+        {
+            using var doc = ParseMemberEnvelope(data, out string stamp);
+            var root = doc.RootElement;
+            string returnedId = ReadRequiredMemberString(root, "member_id", doc);
+            bool pruned = ReadRequiredMemberBool(root, "pruned", doc);
+            if (returnedId != memberId || !pruned)
+                throw new InputError("远端返回的成员清理结果与请求不一致。");
+            return new PrunedTlsMemberResult(stamp, returnedId);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
     }
 }

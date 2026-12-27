@@ -179,6 +179,8 @@ await CoreV050Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.5.0 AnyTLS one-click server deployment, claim/ack handover, lifecycle ({assertions})");
 await CoreV060Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.6.0 zero-trust updater, connection-aware dual-source, signing, staging & rollback ({assertions})");
+await CoreV070Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.7.0 multi-member TLS SSH orchestration, allowlist, label encoding & validation ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

@@ -1,7 +1,7 @@
 namespace Xingzhou;
 
 // Mullvad-style local-preview redacted diagnostic report.
-// Contains client version (0.6.0), 3-state server compat, transport/failover state,
+// Contains client version (0.7.0), 3-state server compat, transport/failover state,
 // rule COUNTS ONLY, layered telemetry (BBR/RTT/cwnd/retrans%/AWG), and sanitized
 // HealthJournal entries.
 // ZERO domains, ZERO exe paths, ZERO IPs, ZERO keys/64-hex secrets, ZERO usernames.

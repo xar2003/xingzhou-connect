@@ -31,6 +31,7 @@
 | **出口纯净度与主机兼容** | 多人混用出口，IP 不可控 | **100% 独享可控**：内置静态二进制 `xz-server`（`amd64` / `arm64`），兼容常规干净 Linux VPS、静态住宅 ISP 主机、以及家庭/海外 ARM64 树莓派与 Linux 盒子 |
 | **实际使用成本** | 单人按月持续付费，出口依然共享 | 1 台普通纯净 Linux 主机（约 ￥30–￥40/月）即可跑出数百 Mbps 级吞吐；**2–4 位亲友或同事自建合用，人均成本反而低于常见共享订阅**，且出口完全独立干净 |
 | **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | 客户端 GUI **1 分钟一键 SSH 部署 / 升级 / 回滚 / 卸载**，凭据经加密通道在内存直拉并写入本机 **Windows DPAPI**，服务端副本立即清除，全程零明文落盘 |
+| **多设备与熟人合租** | 全员共用一把钥匙，泄露只能全员重配 | **独立 32B PSK 成员签发与零中断一键吊销**：最多支持 16 个活跃副机/亲友独立凭据，通过本地控制套接字毫秒级热更新，仅统计连接数与总流量，**零域名/IP 隐私日志** |
 | **Windows 分流体验** | 全局一刀切，或手写复杂 YAML 规则 | **无需写 YAML**：原生应用图标三标签分流 + 浏览器新网站即时弹窗一键选出口 + 连接中**零 UAC 规则热重载** |
 | **多网卡与调试口保护** | 接管后常致本地调试口/mDNS 异常 | 首页直观展示主上网口与次级/调试网卡**原生直通**状态，私有网段自动直通，长时运行零句柄泄漏 |
 | **故障定位与软件更新** | 卡顿全靠猜；更新需手动重下覆盖 | 端侧会话池 + 云端内核 **BBR 分层遥测** + 本地脱敏诊断报告；**ECDSA P-256 离线验签**双源智能更新与失败自动回滚 |
@@ -39,12 +40,15 @@
 
 ---
 
-## 核心特性（当前版本 `0.6.0`）
+## 核心特性（当前版本 `0.7.0`）
 
-- **ECDSA P-256 离线签名双源智能更新（`0.6.0` 新增）**：左下角版本号旁内置「检查更新」入口。后台**每天静默检查一次**（绝不自动下载、不弹打扰窗、不中断已建立隧道），发现经程序内嵌 ECDSA P-256 公钥验签通过的新版时仅在侧栏点亮绿色 `发现新版 x.y.z` 徽标。支持**连接感知智能路由**：已连接行舟时优先走 **GitHub Releases**、失败自动回退国内/自定义镜像；未连接行舟时优先走**国内镜像**（默认 `https://dl.xiao.uno/xingzhou/`）、失败自动回退 GitHub Releases。支持自由替换为任意社区 HTTPS 镜像或一键**「恢复默认」**——所有源均强制验签 + ZIP SHA-256 + `SHA256SUMS` + 新版 `--verify-packages` 自检，确认升级后原子替换、保留全部 DPAPI 节点与分流规则，异常自动回滚。
-- **AnyTLS (`TD-TLS-1 · BBR`) 图形化一键部署与托管生命周期**：打开「服务器部署」，填写服务器 IPv4、SSH 账号、免密私钥与 `known_hosts`，点「检查服务器」自动识别 ARM64 / x86-64 与内核 BBR 状态，点「部署并导入」即全自动上传 `xz-server`、签发独立 ECDSA 证书与 PSK、配置受限 `xingzhou-tls.service` 并内存直拉加密入库；同页支持测试出口、原地升级（保留原证书与 PSK，客户端免重配）、重启、回滚与隔离卸载（绝不触碰 SSH 22 或既有 WireGuard 网关）。
+- **多设备 / 熟人合租独立凭据签发与零中断一键吊销（`0.7.0` 新增）**：在「服务器部署」页管理运行中的 `0.7.0` AnyTLS 服务端时，可为自己的多台设备或信得过的亲友一键签发最多 **16 个独立 32B PSK 成员凭据**（标准 `tls-nodes.json`，兼容 `0.5.0` / `0.6.0` / `0.7.0` 客户端）。签发与吊销均通过本地控制套接字**零中断热加载**，不影响主机所有者或其他活跃成员。交付弹窗**仅展示一次**（服务端不留明文副本），支持导出文件、复制并 **60 秒 SHA-256 校验自动清空剪贴板**（绝不误清用户新复制内容）或直接加密导入本机 DPAPI；成员列表仅呈现**活跃连接数与累计上下行字节数**，**绝不记录任何访问域名或目标 IP**。已有 `0.5.0` / `0.6.0` AnyTLS 服务端点击「更新服务」即可原地升级至 `0.7.0`（保留原证书与主密钥，现有客户端零重配）。
+- **ECDSA P-256 离线签名双源智能更新（`0.6.0+`）**：左下角版本号旁内置「检查更新」入口。后台**每天静默检查一次**（绝不自动下载、不弹打扰窗、不中断已建立隧道），发现经程序内嵌 ECDSA P-256 公钥验签通过的新版时仅在侧栏点亮绿色 `发现新版 x.y.z` 徽标。支持**连接感知智能路由**：已连接行舟时优先走 **GitHub Releases**、失败自动回退国内/自定义镜像；未连接行舟时优先走**国内镜像**（默认 `https://dl.xiao.uno/xingzhou/`）、失败自动回退 GitHub Releases。支持自由替换为任意社区 HTTPS 镜像或一键**「恢复默认」**——所有源均强制验签 + ZIP SHA-256 + `SHA256SUMS` + 新版 `--verify-packages` 自检，确认升级后原子替换、保留全部 DPAPI 节点与分流规则，异常自动回滚。
+- **AnyTLS (`TD-TLS-1 · BBR`) 图形化一键部署与托管生命周期**：打开「服务器部署」，填写服务器 IPv4、SSH 账号、免密私钥与 `known_hosts`，点「检查服务器」自动识别 ARM64 / x86-64 与内核 BBR 状态，点「部署并导入」即全自动上传 `xz-server`、签发独立 ECDSA 证书与 PSK、配置受限 `xingzhou-tls.service` 并内存直拉加密入库；同页支持测试出口、原地升级（保留原证书与主密钥，客户端免重配）、重启、回滚与隔离卸载（绝不触碰 SSH 22 或既有 WireGuard 网关）。
 - **零 YAML 极简分流与热更新**：三标签清晰管理（「应用分流」「网站分流」「运行中应用」），原生提取 Windows `.exe` 图标与友好名称，支持扫描「包含本机已安装应用」（`F5`）、实时搜索（`Ctrl+F`）、快速添加（`Ctrl+N`）、多步撤销（`Ctrl+Z`）、纯通用版规则包导出/导入（`xingzhou-rules/v1`，绝不含节点地址与密钥）以及连接中**零 UAC 热重载**。
 - **跨协议主备容灾与端云分层遥测**：支持将不同协议节点（AnyTLS / WireGuard / AmneziaWG / SSH TCP）绑定为主备通道，30s/5s 五态探活、无 TUN 预检、切后回执核验与有界应急重试；通过独立只读命名管道 `XINGZHOU_TELEM_PIPE` 在首页原位展示端侧会话池与云端内核 BBR 指标（`RTT`、`minRTT`、`cwnd`、重传率、`fq_dropped`），并提供本地脱敏诊断报告预览。
+
+![多设备成员凭据签发与零中断吊销示例](docs/images/server-tls-members.png)
 
 ![签名双源智能更新示例](docs/images/update.png)
 
@@ -76,12 +80,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.6.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。
+离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.7.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。
 
 维护者离线签发更新清单（首次通过 `-GenerateKey` 在 `%LOCALAPPDATA%\XingzhouReleaseKeys\` 生成 Windows DPAPI 密封私钥，绝不落盘明文、绝不进仓库）：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.6.0.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.7.0.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
 ```
 
 ---
@@ -90,7 +94,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/Xingzhou.Desktop/` | WPF 桌面端、签名双源智能更新弹窗（`UpdateDialog.cs`）与每日静默查新、AnyTLS/WG/AWG 一键 SSH 部署页、三标签热更新规则页、原生应用图标与已安装应用扫描、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
+| `src/Xingzhou.Desktop/` | WPF 桌面端、多成员独立凭据与一次性交付弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）与每日静默查新、AnyTLS/WG/AWG 一键 SSH 部署页、三标签热更新规则页、原生应用图标与已安装应用扫描、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
 | `src/Xingzhou.Core/` | 零信任签名更新器（`Updater.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与零明文入库编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
 | `engine/` | 四协议 Go 内核（`wg` / `awg` / `tcp` / `tls`）、精确上/下行流量计数、五态探活与 `XINGZHOU_TELEM_PIPE` 只读遥测 IPC |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、uTLS 预热会话池、服务端中继、ECDSA 凭据生成与零子进程 BBR/fq 遥测 |

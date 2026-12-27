@@ -34,8 +34,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-const release = "0.6.0"
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls --expect STAMP | version")
+const release = "0.7.0"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|prune-tls-member --expect STAMP | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -81,7 +81,8 @@ func command(args []string) error {
 		return runGenTLSConfig(args[1:])
 	case "serve-tls":
 		return runServeTLS(args[1:])
-	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls":
+	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls",
+		"list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
 		return manageTLS(args)
 	}
 	if args[0] == "trial" && len(args) >= 3 {
@@ -213,6 +214,7 @@ func runServeTLS(args []string) error {
 		maxSessions  int
 		idleSec      int
 		wanDev       string
+		ctrlSock     string
 		allowPrivate bool
 	)
 	fs.StringVar(&listenAddr, "listen", ":443", "TCP listen address")
@@ -222,6 +224,7 @@ func runServeTLS(args []string) error {
 	fs.IntVar(&maxSessions, "max-sessions", tdtls.DefaultMaxSessions, "maximum concurrent TLS sessions")
 	fs.IntVar(&idleSec, "idle-timeout-sec", 180, "session idle timeout in seconds")
 	fs.StringVar(&wanDev, "wan-dev", "enp1s0", "WAN interface name for fq telemetry")
+	fs.StringVar(&ctrlSock, "ctrl-sock", "", "optional root-only Unix control socket path for live member reload and stats")
 	fs.BoolVar(&allowPrivate, "allow-private", false, "allow private/loopback targets (for local loopback tests only)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -257,6 +260,10 @@ func runServeTLS(args []string) error {
 	}
 	defer clear(psk)
 
+	members, err := loadStartupMembers()
+	if err != nil {
+		return err
+	}
 	idle := time.Duration(idleSec) * time.Second
 	if idle <= 0 {
 		idle = tdtls.DefaultIdleTimeout
@@ -264,11 +271,13 @@ func runServeTLS(args []string) error {
 	srv, err := tdtls.NewServer(tdtls.ServerConfig{
 		Cert:         cert,
 		PSK:          psk,
+		Members:      members,
 		MaxSessions:  maxSessions,
 		IdleTimeout:  idle,
 		WanDev:       wanDev,
 		AllowPrivate: allowPrivate,
 	})
+	clearKeyEntries(members)
 	if err != nil {
 		return err
 	}
@@ -277,6 +286,14 @@ func runServeTLS(args []string) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	stopCtrl, err := startTLSCtrlSock(ctx, ctrlSock, srv)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	defer stopCtrl()
 	if notify := os.Getenv("NOTIFY_SOCKET"); notify != "" {
 		sock, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: notify, Net: "unixgram"})
 		if err != nil {
@@ -290,8 +307,6 @@ func runServeTLS(args []string) error {
 			return errors.New("startup notification failed")
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	fmt.Fprintf(os.Stderr, "%s %s listening on %s (GOMAXPROCS=%d, max_sessions=%d)\n",
 		tdtls.ProtocolVersion, tdtls.ServerRev, ln.Addr().String(), runtime.GOMAXPROCS(0), maxSessions)
 	return srv.Serve(ctx, ln)

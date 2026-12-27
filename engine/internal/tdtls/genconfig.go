@@ -207,3 +207,51 @@ func GenerateConfig(p GenConfigParams) (GenConfigResult, error) {
 		ClientJSON: clientJSON,
 	}, nil
 }
+
+// BuildMemberClientJSON produces a deterministic single-node xingzhou-contract/v1
+// client document for an issued managed member without touching disk.
+func BuildMemberClientJSON(host string, port int, sni, certSHA256, memberID, label, pskHex string) ([]byte, error) {
+	if host == "" || port < 1 || port > 65535 || sni == "" || certSHA256 == "" || memberID == "" || label == "" {
+		return nil, fmt.Errorf("invalid member client config arguments")
+	}
+	rawPSK, err := hex.DecodeString(strings.ToLower(strings.TrimSpace(pskHex)))
+	if err != nil || len(rawPSK) != 32 {
+		clear(rawPSK)
+		return nil, fmt.Errorf("invalid member psk")
+	}
+	var pskArr [32]byte
+	copy(pskArr[:], rawPSK)
+	clear(rawPSK)
+	if isZeroPSK(pskArr) {
+		return nil, fmt.Errorf("invalid zero member psk")
+	}
+	cleanPSKHex := hex.EncodeToString(pskArr[:])
+	clear(pskArr[:])
+
+	doc := ClientNodesFile{
+		Schema:     "xingzhou-contract/v1",
+		ActiveNode: memberID,
+		Nodes: []ClientNode{
+			{
+				ID:             memberID,
+				Label:          label,
+				Server:         host,
+				Port:           port,
+				SNI:            strings.ToLower(strings.TrimSpace(sni)),
+				CertSHA256:     strings.ToUpper(strings.TrimSpace(certSHA256)),
+				PSKHex:         cleanPSKHex,
+				MinIdle:        3,
+				MaxIdle:        8,
+				IdleTimeoutSec: 90,
+				PaddingMin:     16,
+				PaddingMax:     256,
+				MinServerRev:   ServerRev,
+			},
+		},
+	}
+	clientJSON, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(clientJSON, '\n'), nil
+}

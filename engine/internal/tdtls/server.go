@@ -2,7 +2,6 @@ package tdtls
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
@@ -28,6 +27,7 @@ const (
 type ServerConfig struct {
 	Cert         tls.Certificate
 	PSK          []byte
+	Members      []KeyEntry
 	MaxSessions  int
 	IdleTimeout  time.Duration
 	WanDev       string
@@ -39,6 +39,11 @@ type ServerConfig struct {
 type Server struct {
 	cfg            ServerConfig
 	tlsCfg         *tls.Config
+	ownerPSK       [32]byte
+	keyRing        atomic.Pointer[KeyRing]
+	membersMu      sync.Mutex
+	memberStats    map[string]*memberCounter
+	memberConns    map[string]map[*activeMemberConn]struct{}
 	sem            chan struct{}
 	telem          *telemCollector
 	startedAt      time.Time
@@ -58,18 +63,30 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = DefaultIdleTimeout
 	}
+	var ownerPSK [32]byte
+	copy(ownerPSK[:], cfg.PSK)
+	ring := newKeyRing(ownerPSK, cfg.Members)
+	stats := make(map[string]*memberCounter, len(ring.entries))
+	for i := range ring.entries {
+		stats[ring.entries[i].MemberID] = &memberCounter{}
+	}
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		NextProtos:   []string{"h2", "http/1.1"},
 		Certificates: []tls.Certificate{cfg.Cert},
 	}
-	return &Server{
-		cfg:       cfg,
-		tlsCfg:    tlsCfg,
-		sem:       make(chan struct{}, cfg.MaxSessions),
-		telem:     newTelemCollector(cfg.WanDev),
-		startedAt: time.Now(),
-	}, nil
+	srv := &Server{
+		cfg:         cfg,
+		tlsCfg:      tlsCfg,
+		ownerPSK:    ownerPSK,
+		memberStats: stats,
+		memberConns: make(map[string]map[*activeMemberConn]struct{}),
+		sem:         make(chan struct{}, cfg.MaxSessions),
+		telem:       newTelemCollector(cfg.WanDev),
+		startedAt:   time.Now(),
+	}
+	srv.keyRing.Store(ring)
+	return srv, nil
 }
 
 func (s *Server) ActiveSessions() int64 { return s.activeSessions.Load() }
@@ -138,7 +155,6 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	if err != nil {
 		return
 	}
-	expectedMAC := computeAuthHMAC(s.cfg.PSK, ekm)
 
 	// Read and verify TD-TLS-1 auth header; any mismatch or active probe gets a
 	// realistic nginx HTTP/1.1 200 OK decoy page and clean close.
@@ -167,10 +183,19 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 		serveDecoyHTTPS(tlsConn)
 		return
 	}
-	if !hmac.Equal(gotMAC, expectedMAC) {
+	memberID, ok := s.keyRing.Load().Verify(ekm, gotMAC)
+	if !ok {
 		serveDecoyHTTPS(tlsConn)
 		return
 	}
+
+	sessCtx, sessCancel := context.WithCancel(ctx)
+	defer sessCancel()
+	ac, counter := s.registerMemberConn(memberID, rawConn, sessCancel)
+	if ac == nil {
+		return
+	}
+	defer s.unregisterMemberConn(ac, counter)
 
 	// Send auth success response with random padding in a single write.
 	respPad := randomPadLen(RespPadMin, RespPadMax)
@@ -188,10 +213,10 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	s.totalSessions.Add(1)
 	defer s.activeSessions.Add(-1)
 
-	s.sessionLoop(ctx, tlsConn, tcpConn)
+	s.sessionLoop(sessCtx, tlsConn, tcpConn, counter)
 }
 
-func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *net.TCPConn) {
+func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *net.TCPConn, counter *memberCounter) {
 	var cmdHdr [3]byte
 	var padDiscard [CmdPadMax]byte
 
@@ -217,14 +242,15 @@ func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *ne
 
 		switch cmd {
 		case CmdTCP:
-			if !s.handleTCP(ctx, tlsConn) {
+			if !s.handleTCP(ctx, tlsConn, counter) {
 				return
 			}
 		case CmdUDP:
-			if !s.handleUDP(ctx, tlsConn) {
+			if !s.handleUDP(ctx, tlsConn, counter) {
 				return
 			}
 		case CmdPing:
+			counter.touchNow()
 			_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_, err := tlsConn.Write([]byte{StatusOK})
 			_ = tlsConn.SetWriteDeadline(time.Time{})
@@ -317,7 +343,7 @@ func closeWriteConn(c net.Conn) {
 	_ = c.Close()
 }
 
-func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn) bool {
+func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn, counter *memberCounter) bool {
 	_ = tlsConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	host, port, ip, err := readTargetAddr(tlsConn)
 	_ = tlsConn.SetReadDeadline(time.Time{})
@@ -332,6 +358,8 @@ func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn) bool {
 		_ = tlsConn.SetWriteDeadline(time.Time{})
 		return werr == nil
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = target.Close() })
+	defer stopCancel()
 	defer target.Close()
 
 	_ = tlsConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -361,6 +389,7 @@ func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn) bool {
 					_ = target.Close()
 					return
 				}
+				counter.addTx(uint64(n))
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
@@ -401,6 +430,7 @@ func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn) bool {
 					_ = target.Close()
 					goto doneC2T
 				}
+				counter.addRx(uint64(n))
 			}
 		case FramePad:
 			// Ignore random padding frames.
@@ -464,12 +494,14 @@ func (s *Server) resolveUDPTarget(ctx context.Context, host string, port uint16,
 	return nil, errors.New("disallowed resolved target")
 }
 
-func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn) bool {
+func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn, counter *memberCounter) bool {
 	pc, err := s.openUDPSocket(ctx)
 	if err != nil {
 		_ = writeFrame(tlsConn, FrameRst, nil)
 		return false
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	defer stopCancel()
 	defer pc.Close()
 	s.totalStreams.Add(1)
 
@@ -521,6 +553,7 @@ func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn) bool {
 								_ = pc.Close()
 								return
 							}
+							counter.addTx(uint64(n))
 						}
 					}
 				}
@@ -560,7 +593,9 @@ func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn) bool {
 			if rerr != nil {
 				continue
 			}
-			_, _ = pc.WriteTo(payload, targetAddr)
+			if wn, werr := pc.WriteTo(payload, targetAddr); werr == nil && wn > 0 {
+				counter.addRx(uint64(wn))
+			}
 		case FramePad:
 			// Ignore padding frame.
 		case FrameFin:

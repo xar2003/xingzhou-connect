@@ -31,6 +31,7 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 | **Dedicated Exit & Host Compatibility** | Shared public IPs, unpredictable reputation | **100% dedicated & self-controlled**: single static `xz-server` binary (`amd64` & `arm64`) runs on clean Linux VPS hosts, static residential ISP servers, or home ARM64 SBCs (e.g., Raspberry Pi) |
 | **Cost Efficiency** | Per-person recurring fees on crowded exits | A single clean Linux host paired with AnyTLS (`TD-TLS-1 · BBR`) delivers hundreds of Mbps; **2–4 trusted friends or teammates sharing one self-hosted server often costs less per person than shared subscriptions** while keeping the exit strictly clean |
 | **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **1-minute GUI SSH deploy / upgrade / rollback / uninstall**: credentials flow over SSH directly into **Windows DPAPI** memory storage and the temporary server staging copy is deleted immediately — zero plaintext keys on disk |
+| **Multi-Device & Trusted-Circle Sharing** | Everyone shares one key; rotation breaks all clients | **Per-member 32B PSK issuance & zero-downtime 1-click revoke**: up to 16 active isolated credentials hot-reloaded via local control socket, showing only session counts & aggregate bytes with **zero domain/IP logging** |
 | **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML required**: native Windows app icons across 3 clean tabs, interactive browser per-site prompt, and **zero-UAC hot policy reload** while connected |
 | **Local LAN & Debugging NIC Protection** | Frequently disrupts secondary NICs / mDNS | Native passthrough for private subnets and secondary Ethernet/debugging adapters shown directly on the home screen; verified zero Win32 handle leaks during long sessions |
 | **Observability & Signed Updates** | Guesswork debugging; manual re-downloads | Decoupled client-pool + server-kernel **BBR telemetry** and local redacted diagnostic reports; **ECDSA P-256 offline-signed** dual-source smart updater with atomic rollback |
@@ -39,19 +40,26 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.6.0`)
+## Key Capabilities (`v0.7.0`)
 
-- **Zero-Trust ECDSA P-256 Signed Dual-Source Smart Updater (`0.6.0`)**:
+- **Multi-Device / Trusted-Circle Independent Credential Issuance & Zero-Downtime One-Click Revocation (`0.7.0`)**:
+  - Manage up to **16 active independent 32B PSK member credentials** right from **Server Deployment (服务器部署)** on any `0.7.0` AnyTLS server (standard `tls-nodes.json`, compatible with `0.5.0` / `0.6.0` / `0.7.0` clients).
+  - Both issuance and revocation hot-reload over the server's local control socket with **zero downtime** — active connections for the server owner and other members are completely unaffected.
+  - **One-time secure handover dialog**: servers never retain plaintext handover copies. Export as `tls-nodes.json`, copy with **60-second SHA-256-guarded auto-clear clipboard** (never wipes unrelated clipboard contents), or import straight into local Windows DPAPI without writing plaintext to disk.
+  - **Zero-privacy-logging stats**: the member panel displays only active session counts and cumulative Tx/Rx bytes — never visited domains or destination IPs. Existing `0.5.0` / `0.6.0` AnyTLS servers upgrade in place with certificates and owner keys preserved.
+- **Zero-Trust ECDSA P-256 Signed Dual-Source Smart Updater (`0.6.0+`)**:
   - Silently checks once every **24 hours** (never auto-downloads, never interrupts active tunnels, never forces a restart), surfacing a subtle emerald `发现新版 x.y.z` badge in the sidebar until the user explicitly clicks **Download & Update**.
   - **Connection-aware smart source routing**: prefers **GitHub Releases** when connected (falling back to the mirror) and prefers the **domestic/custom HTTPS mirror** (`https://dl.xiao.uno/xingzhou/` by default) when disconnected (falling back to GitHub Releases). Users can switch to any community HTTPS mirror or click **Restore Default** at any time.
   - Every manifest (`latest.json` + `latest.json.sig`) is verified against the embedded **ECDSA P-256** public key (`"xingzhou-update/v1\n"` domain separation) before JSON parsing, followed by streaming ZIP SHA-256, full `SHA256SUMS`, and staged `--verify-packages` self-checks. Applies atomically with automatic rollback on failure while preserving all DPAPI profiles and routing rules.
-- **1-Click GUI Server Lifecycle (`xz-server 0.6.0`)**:
-  - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover, in-place upgrade (preserving certificates and PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
+- **1-Click GUI Server Lifecycle (`xz-server 0.7.0`)**:
+  - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover, in-place upgrade (preserving certificates and owner PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
 - **Modern Windows Split-Tunneling**:
   - Three clean tabs (Apps / Websites / Running Apps), native Windows `.exe` icon extraction, optional installed-app scanning (`F5`), instant search (`Ctrl+F`), quick add (`Ctrl+N`), multi-step undo (`Ctrl+Z`), clean portable rule export/import (`xingzhou-rules/v1` with zero server/key fields), Chromium Manifest V3 per-site interactive ask prompt, and zero-UAC hot policy reload.
 - **Cross-Protocol Primary/Backup Failover & Client/Cloud Telemetry**:
   - Pair any primary protocol with a different backup protocol (e.g., AnyTLS + WireGuard/AWG/SSH TCP) with 5-state health probing, TUN-free pre-flight checks, and session-locked policy consistency.
   - Read-only `XINGZHOU_TELEM_PIPE` displays live client TLS session pool metrics alongside server Linux kernel BBR metrics (`RTT`, `minRTT`, `cwnd`, retransmit rate, `fq_dropped`) directly on the dashboard, plus local redacted diagnostic report export.
+
+![Multi-Member Credential Issuance & Zero-Downtime Revocation](docs/images/server-tls-members.png)
 
 ![Signed Dual-Source Smart Updater](docs/images/update.png)
 
@@ -82,12 +90,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.6.0.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.7.0.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.6.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.7.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---
@@ -96,7 +104,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 | Path | Responsibility |
 | --- | --- |
-| `src/Xingzhou.Desktop/` | WPF desktop UI, signed dual-source updater UI (`UpdateDialog.cs`), 1-click SSH deployment page, 3-tab hot-reload rules page, native app icons, live throughput charts, LAN passthrough strip, and redacted diagnostics |
+| `src/Xingzhou.Desktop/` | WPF desktop UI, per-member credential & one-time handover dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 1-click SSH deployment page, 3-tab hot-reload rules page, native app icons, live throughput charts, LAN passthrough strip, and redacted diagnostics |
 | `src/Xingzhou.Core/` | Zero-trust updater (`Updater.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment orchestration, Broker hot-reload & failover supervisor, telemetry client |
 | `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |

@@ -30,6 +30,8 @@ const (
 	tlsKeyPath      = tlsConfigDir + "/key.pem"
 	tlsPSKPath      = tlsConfigDir + "/psk.hex"
 	tlsClientPath   = tlsConfigDir + "/tls-nodes.json"
+	tlsMembersPath  = tlsConfigDir + "/members.json"
+	tlsCtrlSockPath = "/run/" + tlsTitle + "/ctrl.sock"
 )
 
 var (
@@ -128,9 +130,9 @@ func parseTLSChange(a []string) (string, string, error) {
 	return "", "", usage
 }
 
-// renderTLSUnit generates the hardened systemd unit for xingzhou-tls.service.
-// It is strictly isolated from SSH (port 22) and xingzhou-connect.service (WG/AWG).
-func renderTLSUnit(port uint16, wanDev string) string {
+// renderTLSUnitV1 preserves the exact 0.5.0/0.6.0 systemd unit template byte-for-byte
+// so existing deployments pass verification and upgrade or roll back cleanly.
+func renderTLSUnitV1(port uint16, wanDev string) string {
 	caps := ""
 	if port < 1024 {
 		caps = "CAP_NET_BIND_SERVICE"
@@ -177,6 +179,60 @@ LimitCORE=0
 [Install]
 WantedBy=multi-user.target
 `, tlsCertPath, tlsKeyPath, tlsPSKPath, tlsServiceBin, port, wanDev, caps, caps)
+}
+
+// renderTLSUnit generates the hardened v2 (0.7.0) systemd unit for xingzhou-tls.service.
+// It is strictly isolated from SSH (port 22) and xingzhou-connect.service (WG/AWG).
+func renderTLSUnit(port uint16, wanDev string) string {
+	caps := ""
+	if port < 1024 {
+		caps = "CAP_NET_BIND_SERVICE"
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Xingzhou Connect AnyTLS (TD-TLS-1) gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+DynamicUser=yes
+LoadCredential=cert.pem:%s
+LoadCredential=key.pem:%s
+LoadCredential=psk.hex:%s
+LoadCredential=members.json:%s
+RuntimeDirectory=xingzhou-tls
+RuntimeDirectoryMode=0700
+ExecStart=%s serve-tls --listen :%d --wan-dev %s --ctrl-sock %s
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=12s
+IPAccounting=yes
+TimeoutStartSec=18s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=%s
+AmbientCapabilities=%s
+UMask=0077
+LimitNOFILE=16384
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+`, tlsCertPath, tlsKeyPath, tlsPSKPath, tlsMembersPath, tlsServiceBin, port, wanDev, tlsCtrlSockPath, caps, caps)
 }
 
 // Verify live process privilege restrictions for xingzhou-tls.service.
@@ -264,6 +320,7 @@ type tlsRegistry struct {
 	PSKHash           string
 	UnitHash          string
 	ClientHash        string `json:",omitempty"`
+	MembersHash       string `json:",omitempty"`
 	PreviousUnitHash  string `json:",omitempty"`
 	PendingUnitHash   string `json:",omitempty"`
 }
@@ -277,8 +334,29 @@ func (m tlsRegistry) expectedUnitHash() string {
 	return digest([]byte(renderTLSUnit(m.Port, m.WanDev)))
 }
 
+func (m tlsRegistry) unitBodyForHash(hash string) (string, bool) {
+	v2 := renderTLSUnit(m.Port, m.WanDev)
+	if digest([]byte(v2)) == hash {
+		return v2, true
+	}
+	v1 := renderTLSUnitV1(m.Port, m.WanDev)
+	if digest([]byte(v1)) == hash {
+		return v1, true
+	}
+	return "", false
+}
+
+func (m tlsRegistry) isV1UnitHash(hash string) bool {
+	return hash == digest([]byte(renderTLSUnitV1(m.Port, m.WanDev)))
+}
+
+func (m tlsRegistry) isV2UnitHash(hash string) bool {
+	return hash == digest([]byte(renderTLSUnit(m.Port, m.WanDev)))
+}
+
 func (m tlsRegistry) isKnownUnitHash(hash string) bool {
-	return hash == m.expectedUnitHash()
+	_, ok := m.unitBodyForHash(hash)
+	return ok
 }
 
 func (m tlsRegistry) effectivePreviousUnitHash() string {
@@ -314,7 +392,8 @@ func parseTLSRegistry(data []byte) (tlsRegistry, error) {
 		len(m.SNI) == 0 || len(m.SNI) > 253 || !tlsHostRE.MatchString(m.SNI) ||
 		!tlsWanDevRE.MatchString(m.WanDev) || m.WanDev == "auto" || m.WanDev[0] == '-' ||
 		!hexHash.MatchString(m.CertHash) || !hexHash.MatchString(m.KeyHash) || !hexHash.MatchString(m.PSKHash) ||
-		(m.ClientHash != "" && !hexHash.MatchString(m.ClientHash)) {
+		(m.ClientHash != "" && !hexHash.MatchString(m.ClientHash)) ||
+		(m.MembersHash != "" && !hexHash.MatchString(m.MembersHash)) {
 		return tlsRegistry{}, unsafeState
 	}
 	ip, err := netip.ParseAddr(m.Host)
@@ -322,6 +401,9 @@ func parseTLSRegistry(data []byte) (tlsRegistry, error) {
 		return tlsRegistry{}, unsafeState
 	}
 	if !m.isKnownUnitHash(m.UnitHash) {
+		return tlsRegistry{}, unsafeState
+	}
+	if m.isV1UnitHash(m.UnitHash) && m.Pending == nil && m.MembersHash != "" {
 		return tlsRegistry{}, unsafeState
 	}
 	if m.Previous == nil && m.PreviousUnitHash != "" || m.Pending == nil && m.PendingUnitHash != "" {
@@ -428,9 +510,12 @@ type tlsReport struct {
 	PID          int    `json:",omitempty"`
 	Active       bool   `json:",omitempty"`
 	Enabled      bool   `json:",omitempty"`
-	CanClaim     bool   `json:",omitempty"`
-	Recoverable  bool   `json:",omitempty"`
-	BbrEnabled   bool   `json:",omitempty"`
+	CanClaim        bool   `json:",omitempty"`
+	Recoverable     bool   `json:",omitempty"`
+	BbrEnabled      bool   `json:",omitempty"`
+	SupportsMembers bool   `json:",omitempty"`
+	ActiveMembers   int    `json:",omitempty"`
+	MaxMembers      int    `json:",omitempty"`
 }
 
 func printTLSReport(r tlsReport) error { return json.NewEncoder(os.Stdout).Encode(r) }

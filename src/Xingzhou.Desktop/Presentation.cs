@@ -6,10 +6,15 @@ public partial class Shell
     {
         if (!preview) throw new InvalidOperationException();
         Directory.CreateDirectory(directory);
-        void Draw(string file)
+        void Draw(string file, bool scrollBottom = false)
         {
             Surface.Width = 1090; Surface.Height = 715; Surface.Background = BrushOf("#F5F8F9");
             Surface.Measure(new Size(1090, 715)); Surface.Arrange(new Rect(0, 0, 1090, 715)); Surface.UpdateLayout();
+            if (scrollBottom)
+                Scroll.ScrollToBottom();
+            else
+                Scroll.ScrollToTop();
+            Surface.UpdateLayout();
             var bmp = new RenderTargetBitmap(1090, 715, 96, 96, PixelFormats.Pbgra32);
             bmp.Render(Surface);
             var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
@@ -74,22 +79,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.6.1",
+            Version: "0.7.1",
             PublishedUtc: "2026-12-28T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.6.1.zip",
+            AssetName: "Xingzhou-Connect-0.7.1.zip",
             AssetSize: 54_630_809,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
-            MinClientVersion: "0.6.0",
+            MinClientVersion: "0.7.0",
             Notes:
             [
-                "优化高延迟链路下的 AnyTLS 会话池预热与复用效率",
+                "优化多成员热更新场景下的 AnyTLS 会话池预热与复用效率",
                 "增强国内加速镜像不可达时自动回退 GitHub Releases 的连接稳定性",
                 "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.6.0",
+            CurrentVersion: "0.7.0",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -98,7 +103,7 @@ public partial class Shell
         ApplyUpdateCheckResult(sampleUpdateCheck);
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.6.0 -> 0.6.1).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.7.0 -> 0.7.1).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -215,7 +220,7 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.6.0",
+            Version = "0.7.0",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -226,22 +231,123 @@ public partial class Shell
         previewDeployment = new DeploymentPlan(tlsTarget, "example-gateway", "arm64", new string('a', 64), tlsPlanned);
         Go(5); Draw("server-tls");
 
-        previewDeployment = previewDeployment with
+        var tlsActiveState = tlsPlanned with
         {
-            Remote = tlsPlanned with
-            {
-                State = "ready",
-                ID = current.ToString("N"),
-                PID = 2431,
-                Active = true,
-                Enabled = true,
-                SHA256 = new string('a', 64),
-                CertSHA256 = new string('C', 64),
-                Previous = "0.5.1",
-                PreviousHash = new string('b', 64)
-            }
+            State = "ready",
+            ID = current.ToString("N"),
+            PID = 2431,
+            Active = true,
+            Enabled = true,
+            SHA256 = new string('a', 64),
+            CertSHA256 = new string('C', 64),
+            Previous = "0.6.0",
+            PreviousHash = new string('b', 64),
+            SupportsMembers = true,
+            ActiveMembers = 2,
+            MaxMembers = Deployment.MaxTlsMembers
         };
-        Go(5); Draw("server-tls-active");
+        previewDeployment = previewDeployment with { Remote = tlsActiveState };
+        previewMemberList = new TlsMemberListResult(
+            Stamp: new string('d', 32),
+            MaxMembers: Deployment.MaxTlsMembers,
+            LiveStats: true,
+            Members:
+            [
+                new TlsMemberRecord(
+                    Id: "owner",
+                    Label: "主机所有者（主凭据）",
+                    Status: "active",
+                    IsOwner: true,
+                    CreatedUtc: "2026-11-12T08:30:00Z",
+                    RevokedUtc: "",
+                    ActiveSessions: 4,
+                    LastSeenUtc: "2026-12-27T03:09:42Z",
+                    RxBytes: 8_420_196_352,
+                    TxBytes: 1_245_184_000),
+                new TlsMemberRecord(
+                    Id: "m_7a9c4e1b203f",
+                    Label: "同学-笔记本",
+                    Status: "active",
+                    IsOwner: false,
+                    CreatedUtc: "2026-12-18T14:22:00Z",
+                    RevokedUtc: "",
+                    ActiveSessions: 2,
+                    LastSeenUtc: "2026-12-27T03:08:10Z",
+                    RxBytes: 2_382_364_672,
+                    TxBytes: 312_475_648),
+                new TlsMemberRecord(
+                    Id: "m_3f10b8d4c912",
+                    Label: "家里台式机",
+                    Status: "active",
+                    IsOwner: false,
+                    CreatedUtc: "2026-12-21T09:15:00Z",
+                    RevokedUtc: "",
+                    ActiveSessions: 1,
+                    LastSeenUtc: "2026-12-27T02:55:00Z",
+                    RxBytes: 1_048_576_000,
+                    TxBytes: 198_180_864),
+                new TlsMemberRecord(
+                    Id: "m_9e4421aa057c",
+                    Label: "旧测试机",
+                    Status: "revoked",
+                    IsOwner: false,
+                    CreatedUtc: "2026-12-01T10:00:00Z",
+                    RevokedUtc: "2026-12-24T16:40:00Z",
+                    ActiveSessions: 0,
+                    LastSeenUtc: "2026-12-24T16:38:00Z",
+                    RxBytes: 0,
+                    TxBytes: 0)
+            ]);
+        Go(5); Draw("server-tls-members", scrollBottom: true);
+        Draw("server-tls-active");
+
+        // Offline render of the one-time member credential handover panel (strictly synthetic RFC 5737 data).
+        string syntheticMemberJson =
+            "{\n" +
+            "  \"schema\": \"xingzhou-contract/v1\",\n" +
+            "  \"active_node\": \"m_7a9c4e1b203f\",\n" +
+            "  \"nodes\": [{\n" +
+            "    \"id\": \"m_7a9c4e1b203f\",\n" +
+            "    \"label\": \"同学-笔记本\",\n" +
+            "    \"server\": \"192.0.2.45\",\n" +
+            "    \"port\": 443,\n" +
+            "    \"sni\": \"" + DeployTarget.DefaultTlsSni + "\",\n" +
+            "    \"cert_sha256\": \"" + new string('C', 64) + "\",\n" +
+            "    \"psk_hex\": \"" + string.Concat(Enumerable.Repeat("a1b2", 16)) + "\"\n" +
+            "  }]\n" +
+            "}";
+        var sampleIssued = new IssuedTlsMemberResult(
+            Stamp: new string('e', 32),
+            HotReloaded: true,
+            Member: new TlsMemberRecord(
+                Id: "m_7a9c4e1b203f",
+                Label: "同学-笔记本",
+                Status: "active",
+                IsOwner: false,
+                CreatedUtc: "2026-12-27T03:05:12Z",
+                RevokedUtc: "",
+                ActiveSessions: 0,
+                LastSeenUtc: "",
+                RxBytes: 0,
+                TxBytes: 0),
+            ClientJson: syntheticMemberJson);
+        TitleBlock.Text = "一次性交付凭据";
+        Tools.Children.Clear();
+        Buttons.Children.Clear();
+        Body.Children.Clear();
+        var issuedPanel = MemberDialogs.BuildMemberIssuedPanel(
+            sampleIssued,
+            "192.0.2.45",
+            443,
+            onExport: () => { },
+            onCopy: () => { },
+            onImportLocal: () => { },
+            onClose: () => { });
+        Body.Children.Add(issuedPanel);
+        Say("服务端不保留明文交付副本；关闭本窗口后无法再次查看该密钥（如遗失，吊销后 3 秒重新签发即可）。");
+        Draw("member-issued");
+
+        previewMemberList = null;
         previewDeployment = null;
 
         // Switch back to a WG node so server WG/AWG deploy renders match existing preview coverage.
@@ -249,7 +355,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.6.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.7.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -262,7 +368,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.5.1",
+                Previous = "0.6.0",
                 PreviousHash = new string('b', 64)
             }
         };

@@ -209,6 +209,18 @@ func readTLSDeployment() (tlsRegistry, string, error) {
 		clear(v)
 		cfgFiles["tls-nodes.json"] = true
 	}
+	if m.MembersHash != "" {
+		cfgFiles["members.json"] = true
+		memRaw, err := trustedFile(tlsMembersPath, 0600, maxMembersFileSize, m.MembersHash)
+		if err != nil {
+			return fail()
+		}
+		if _, err := parseMembersFile(memRaw); err != nil {
+			clear(memRaw)
+			return fail()
+		}
+		clear(memRaw)
+	}
 	if !exact(tlsConfigDir, cfgFiles) {
 		return fail()
 	}
@@ -312,24 +324,33 @@ func showTLSReport() error {
 		return unsafeState
 	}
 	pid, ok := tlsRunning(u, m.Current, m.Port)
+	supportsMembers := m.isV2UnitHash(m.UnitHash) && m.MembersHash != ""
 	r := tlsReport{
-		State:       "stopped",
-		ID:          m.ID,
-		Stamp:       m.stamp(),
-		Mode:        "tls",
-		Host:        m.Host,
-		Port:        m.Port,
-		SNI:         m.SNI,
-		CertSHA256:  certSHA256,
-		WanDev:      m.WanDev,
-		Version:     m.Current.Version,
-		SHA256:      m.Current.SHA256,
-		PID:         pid,
-		Active:      ok,
-		Enabled:     tlsBootOwned() && u["UnitFileState"] == "enabled",
-		CanClaim:    m.ClientHash != "",
-		Recoverable: m.Pending != nil,
-		BbrEnabled:  detectBbrEnabled(),
+		State:           "stopped",
+		ID:              m.ID,
+		Stamp:           m.stamp(),
+		Mode:            "tls",
+		Host:            m.Host,
+		Port:            m.Port,
+		SNI:             m.SNI,
+		CertSHA256:      certSHA256,
+		WanDev:          m.WanDev,
+		Version:         m.Current.Version,
+		SHA256:          m.Current.SHA256,
+		PID:             pid,
+		Active:          ok,
+		Enabled:         tlsBootOwned() && u["UnitFileState"] == "enabled",
+		CanClaim:        m.ClientHash != "",
+		Recoverable:     m.Pending != nil,
+		BbrEnabled:      detectBbrEnabled(),
+		SupportsMembers: supportsMembers,
+	}
+	if supportsMembers {
+		r.MaxMembers = tlsMaxMembers
+		if store, raw, err := readMembersFile(m.MembersHash); err == nil {
+			clear(raw)
+			r.ActiveMembers = store.activeCount()
+		}
 	}
 	if m.Previous != nil {
 		r.Previous = m.Previous.Version
@@ -380,8 +401,8 @@ func selectTLSImage(i image) error {
 }
 
 func writeTLSUnitFile(m tlsRegistry, unitHash string) error {
-	body := renderTLSUnit(m.Port, m.WanDev)
-	if digest([]byte(body)) != unitHash {
+	body, ok := m.unitBodyForHash(unitHash)
+	if !ok {
 		return unsafeState
 	}
 	dir := filepath.Dir(tlsUnitPath)
@@ -478,7 +499,26 @@ func resumeTLSCurrent(m tlsRegistry) error {
 	}
 	candidate := *m.Pending
 	aborted, err := m.abortPending()
-	if err != nil || saveTLSRegistry(aborted) != nil {
+	if err != nil {
+		return recovery
+	}
+	if aborted.isV1UnitHash(aborted.UnitHash) && aborted.MembersHash != "" {
+		store, raw, rerr := readMembersFile(aborted.MembersHash)
+		if rerr != nil {
+			return recovery
+		}
+		clear(raw)
+		if len(store.Members) != 0 {
+			return recovery
+		}
+		aborted.MembersHash = ""
+		if saveTLSRegistry(aborted) != nil {
+			return recovery
+		}
+		if os.Remove(tlsMembersPath) != nil || syncDir(tlsConfigDir) != nil {
+			return recovery
+		}
+	} else if saveTLSRegistry(aborted) != nil {
 		return recovery
 	}
 	if (aborted.Previous == nil || candidate != *aborted.Previous) && removeTLSImage(candidate) != nil {
@@ -507,6 +547,7 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 	}
 	var pending tlsRegistry
 	var err error
+	var stagedTx *staged
 	if rollback {
 		if m.Previous == nil {
 			return errors.New("NO_ROLLBACK: no previous image")
@@ -514,6 +555,17 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 		pending, err = m.beginRollback()
 		if err != nil {
 			return err
+		}
+		targetUnit := pending.effectivePendingUnitHash()
+		if pending.isV1UnitHash(targetUnit) && pending.MembersHash != "" {
+			store, raw, rerr := readMembersFile(pending.MembersHash)
+			if rerr != nil {
+				return rerr
+			}
+			clear(raw)
+			if len(store.Members) > 0 {
+				return errors.New("MEMBERS_PRESENT: revoke and prune members before rolling back to pre-0.7.0")
+			}
 		}
 	} else {
 		info, src, e := installerImage()
@@ -538,8 +590,28 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 			tx.rollback()
 			return err
 		}
+		if pending.MembersHash == "" {
+			if !absent(tlsMembersPath) {
+				tx.rollback()
+				return unsafeState
+			}
+			emptyMembers, e := encodeEmptyMembersFile()
+			if e != nil {
+				tx.rollback()
+				return e
+			}
+			if tx.put(tlsMembersPath, bytes.NewReader(emptyMembers), 0600) != nil || syncDir(tlsConfigDir) != nil {
+				tx.rollback()
+				return errors.New("STAGING: could not initialize members.json")
+			}
+			pending.MembersHash = digest(emptyMembers)
+		}
+		stagedTx = tx
 	}
 	if saveTLSRegistry(pending) != nil {
+		if stagedTx != nil {
+			stagedTx.rollback()
+		}
 		return recovery
 	}
 	if pending.PendingUnitHash != "" {
@@ -558,7 +630,18 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 		return errors.New("UPDATE_ROLLED_BACK: startup failed; previous image verified and restored")
 	}
 	next, e := pending.commit()
-	if e != nil || saveTLSRegistry(next) != nil {
+	if e != nil {
+		return recovery
+	}
+	if next.isV1UnitHash(next.UnitHash) && next.MembersHash != "" {
+		next.MembersHash = ""
+		if saveTLSRegistry(next) != nil {
+			return recovery
+		}
+		if os.Remove(tlsMembersPath) != nil || syncDir(tlsConfigDir) != nil {
+			return recovery
+		}
+	} else if saveTLSRegistry(next) != nil {
 		return recovery
 	}
 	if m.Previous != nil && *m.Previous != next.Current && removeTLSImage(*m.Previous) != nil {
@@ -609,6 +692,11 @@ func uninstallTLS(expected tlsRegistry) error {
 			return recovery
 		}
 	}
+	if m.MembersHash != "" || !absent(tlsMembersPath) {
+		if os.Remove(tlsMembersPath) != nil {
+			return recovery
+		}
+	}
 	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsRegistryPath, tlsConfigDir} {
 		if os.Remove(p) != nil {
 			return recovery
@@ -638,7 +726,7 @@ func removeTLSDeployment(m tlsRegistry) error {
 		_ = os.Remove(tlsImagePath(i))
 	}
 	_ = os.Remove(tlsImagesDir)
-	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsClientPath, tlsRegistryPath, tlsConfigDir} {
+	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsClientPath, tlsMembersPath, tlsRegistryPath, tlsConfigDir} {
 		_ = os.Remove(p)
 	}
 	_ = syncDir(filepath.Dir(tlsImagesDir))
@@ -674,19 +762,24 @@ func installTLS(opts tlsInstallOpts) (err error) {
 	unitBody := renderTLSUnit(opts.Port, wanDev)
 	pskBody := []byte(gen.PSKHex + "\n")
 	defer clear(pskBody)
+	membersBody, err := encodeEmptyMembersFile()
+	if err != nil {
+		return err
+	}
 	m := tlsRegistry{
-		Schema:     1,
-		ID:         newID(),
-		Host:       opts.Host.String(),
-		Port:       opts.Port,
-		SNI:        opts.SNI,
-		WanDev:     wanDev,
-		Current:    info,
-		CertHash:   digest(gen.CertPEM),
-		KeyHash:    digest(gen.KeyPEM),
-		PSKHash:    digest(pskBody),
-		UnitHash:   digest([]byte(unitBody)),
-		ClientHash: digest(gen.ClientJSON),
+		Schema:      1,
+		ID:          newID(),
+		Host:        opts.Host.String(),
+		Port:        opts.Port,
+		SNI:         opts.SNI,
+		WanDev:      wanDev,
+		Current:     info,
+		CertHash:    digest(gen.CertPEM),
+		KeyHash:     digest(gen.KeyPEM),
+		PSKHash:     digest(pskBody),
+		UnitHash:    digest([]byte(unitBody)),
+		ClientHash:  digest(gen.ClientJSON),
+		MembersHash: digest(membersBody),
 	}
 	regBytes, err := encode(m)
 	if err != nil {
@@ -723,6 +816,7 @@ func installTLS(opts tlsInstallOpts) (err error) {
 		{tlsKeyPath, bytes.NewReader(gen.KeyPEM), 0600},
 		{tlsPSKPath, bytes.NewReader(pskBody), 0600},
 		{tlsClientPath, bytes.NewReader(gen.ClientJSON), 0600},
+		{tlsMembersPath, bytes.NewReader(membersBody), 0600},
 		{tlsRegistryPath, bytes.NewReader(regBytes), 0600},
 		{tlsImagePath(info), self, 0755},
 		{tlsUnitPath, strings.NewReader(unitBody), 0644},
@@ -767,10 +861,11 @@ func manageTLS(args []string) error {
 	}
 	action := args[0]
 	var (
-		opts    tlsInstallOpts
-		expect  string
-		receipt string
-		err     error
+		opts      tlsInstallOpts
+		expect    string
+		receipt   string
+		memberCmd tlsMemberCmd
+		err       error
 	)
 	switch action {
 	case "status-tls", "verify-tls":
@@ -785,6 +880,11 @@ func manageTLS(args []string) error {
 		if expect, receipt, err = parseTLSChange(args); err != nil {
 			return err
 		}
+	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
+		if memberCmd, err = parseTLSMemberCmd(args); err != nil {
+			return err
+		}
+		expect = memberCmd.Expect
 	default:
 		return usage
 	}
@@ -821,14 +921,16 @@ func manageTLS(args []string) error {
 		}
 		wanDev := resolveWanDev(opts.WanDev)
 		return printTLSReport(tlsReport{
-			State:      "planned",
-			Mode:       "tls",
-			Host:       opts.Host.String(),
-			Port:       opts.Port,
-			SNI:        opts.SNI,
-			WanDev:     wanDev,
-			Version:    release,
-			BbrEnabled: detectBbrEnabled(),
+			State:           "planned",
+			Mode:            "tls",
+			Host:            opts.Host.String(),
+			Port:            opts.Port,
+			SNI:             opts.SNI,
+			WanDev:          wanDev,
+			Version:         release,
+			BbrEnabled:      detectBbrEnabled(),
+			SupportsMembers: true,
+			MaxMembers:      tlsMaxMembers,
 		})
 
 	case "install-tls":
@@ -838,7 +940,7 @@ func manageTLS(args []string) error {
 		return showTLSReport()
 	}
 
-	m, _, err := readTLSDeployment()
+	m, certSHA256, err := readTLSDeployment()
 	if err != nil {
 		return err
 	}
@@ -924,6 +1026,9 @@ func manageTLS(args []string) error {
 			}
 		}
 		return showTLSReport()
+
+	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
+		return handleTLSMemberAction(memberCmd, m, certSHA256)
 
 	case "uninstall-tls":
 		if err = uninstallTLS(m); err != nil {

@@ -93,5 +93,7 @@ jobs:
             artifacts/preview/home.png
             artifacts/preview/update.png
             artifacts/preview/server-tls.png
+            artifacts/preview/server-tls-members.png
+            artifacts/preview/member-issued.png
           if-no-files-found: error
           retention-days: 14
