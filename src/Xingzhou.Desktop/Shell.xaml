@@ -23,10 +23,17 @@
             <TextBlock Text="CONNECT" Foreground="#57747B" FontFamily="Segoe UI" FontWeight="SemiBold" FontSize="11"/>
           </StackPanel>
         </StackPanel>
-        <StackPanel DockPanel.Dock="Bottom" Margin="8,0">
-          <Border Height="1" Background="#DFE8EA" Margin="0,0,0,16"/>
-          <TextBlock x:Name="FootName" FontWeight="SemiBold" Text="本机配置" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-          <TextBlock x:Name="Version" Text="0.5.1" Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="12"/>
+        <StackPanel DockPanel.Dock="Bottom" Margin="4,0">
+          <Border Height="1" Background="#DFE8EA" Margin="0,0,0,14"/>
+          <TextBlock x:Name="FootName" FontWeight="SemiBold" Text="本机配置" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="4,0"/>
+          <DockPanel Margin="4,6,0,0" LastChildFill="True">
+            <Button x:Name="UpdateChip" DockPanel.Dock="Right" Content="检查更新"
+                    AutomationProperties.Name="检查更新"
+                    MinHeight="24" Padding="8,2" FontSize="11.5"
+                    Background="#F2F6F7" BorderBrush="#D8E3E6" Foreground="#4A656E"
+                    VerticalAlignment="Center" Margin="6,0,0,0"/>
+            <TextBlock x:Name="Version" Text="0.6.0" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" TextWrapping="NoWrap"/>
+          </DockPanel>
         </StackPanel>
         <StackPanel x:Name="Nav"/>
       </DockPanel>

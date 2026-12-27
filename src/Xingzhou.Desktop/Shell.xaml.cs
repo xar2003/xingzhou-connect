@@ -9,12 +9,19 @@ public partial class Shell : Window
     readonly Components parts;
     readonly Engine engine;
     readonly HealthJournal journal;
+    readonly Updater updater;
     readonly ThroughputSeries throughput = new();
     readonly bool preview;
     readonly Dictionary<Guid, Node> nodes = new();
     readonly List<Button> nav = new();
     readonly BrowserBridge? bridge;
     readonly DispatcherTimer? degradedAlertTimer;
+#if !XZ_LAB
+    readonly DispatcherTimer? autoUpdateTimer;
+    readonly CancellationTokenSource? autoUpdateCts;
+    int autoUpdateCheckRunning;
+#endif
+    UpdateCheckResult? latestUpdateCheck;
     Forms.NotifyIcon? tray;
     Drawing.Icon? trayIcon;
     Forms.ToolStripMenuItem? trayDisconnectItem;
@@ -52,12 +59,16 @@ public partial class Shell : Window
     readonly Dictionary<string, string> knownExeNames = new(StringComparer.OrdinalIgnoreCase);
     static readonly string[] Titles = ["连接", "节点设置", "分流规则", "浏览器", "协议组件", "服务器部署"];
     static readonly string[] Icons = ["\uE774", "\uE839", "\uE8AB", "\uE774", "\uE74C", "\uE968"];
-    public Shell(Storage storage, Components parts, bool preview = false)
+    public Shell(Storage storage, Components parts, bool preview = false, string? postUpdateNotice = null)
     {
         InitializeComponent();
         this.storage = storage; this.parts = parts; this.preview = preview;
         engine = new Engine(parts);
         journal = new HealthJournal(storage);
+        updater = new Updater(storage);
+        Version.Text = XingzhouContract.ClientVersion;
+        UpdateChip.Click += (_, _) => OpenUpdateDialog();
+        RefreshUpdateChip();
         for (int i = 0; i < Titles.Length; i++)
         {
             int index = i;
@@ -77,6 +88,23 @@ public partial class Shell : Window
                 () => { if (page == 3 && !busy) Go(3); });
 #if !XZ_LAB
             bridge.Start();
+            autoUpdateCts = new CancellationTokenSource();
+            var startupUpdateToken = autoUpdateCts.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(3000, startupUpdateToken);
+                    await TriggerAutoUpdateCheckIfDueAsync(startupUpdateToken);
+                }
+                catch { }
+            });
+            autoUpdateTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+            {
+                Interval = TimeSpan.FromHours(1)
+            };
+            autoUpdateTimer.Tick += (_, _) => _ = TriggerAutoUpdateCheckIfDueAsync(autoUpdateCts.Token);
+            autoUpdateTimer.Start();
 #endif
             // R7: Periodic check while degraded so a single degraded snapshot lasting >= 8s
             // without further updates still fires the tray alert on time.
@@ -111,13 +139,113 @@ public partial class Shell : Window
             {
                 windowClosed = true;
                 degradedAlertTimer?.Stop();
+#if !XZ_LAB
+                autoUpdateTimer?.Stop();
+                try { autoUpdateCts?.Cancel(); } catch { }
+                autoUpdateCts?.Dispose();
+#endif
                 if (Application.Current is { } currentApp) currentApp.SessionEnding -= OnSessionEnding;
                 ClosePendingAsk();
                 DisposeTray();
                 bridge?.Dispose();
+                updater.Dispose();
             };
         }
         Go(0);
+        if (!string.IsNullOrWhiteSpace(postUpdateNotice))
+            Say(postUpdateNotice);
+    }
+    bool IsTunnelConnected => (session != null && sessionConnected) || (preview && previewConnected);
+    internal void ApplyUpdateCheckResult(UpdateCheckResult result)
+    {
+        latestUpdateCheck = result;
+        RefreshUpdateChip();
+    }
+    void RefreshUpdateChip()
+    {
+        if (latestUpdateCheck is { UpdateAvailable: true, Manifest: { } m })
+        {
+            UpdateChip.Content = "发现新版 " + m.Version;
+            UpdateChip.Background = BrushOf("#E2F4EE");
+            UpdateChip.Foreground = BrushOf("#0E6F5E");
+            UpdateChip.BorderBrush = BrushOf("#B8E1D3");
+            UpdateChip.FontWeight = FontWeights.SemiBold;
+            UpdateChip.ToolTip = $"发现已验签的新版本 {m.Version}（来源：{latestUpdateCheck.SourceLabel}），点击查看详情与更新";
+        }
+        else
+        {
+            UpdateChip.Content = "检查更新";
+            UpdateChip.Background = BrushOf("#F2F6F7");
+            UpdateChip.Foreground = BrushOf("#4A656E");
+            UpdateChip.BorderBrush = BrushOf("#D8E3E6");
+            UpdateChip.FontWeight = FontWeights.Normal;
+            UpdateChip.ToolTip = "检查软件更新与更新源设置（每天自动检查一次，绝不自动下载）";
+        }
+    }
+#if !XZ_LAB
+    async Task TriggerAutoUpdateCheckIfDueAsync(CancellationToken ct)
+    {
+        if (windowClosed || preview || ct.IsCancellationRequested) return;
+        if (Interlocked.CompareExchange(ref autoUpdateCheckRunning, 1, 0) != 0) return;
+        try
+        {
+            var settings = await Task.Run(() => updater.LoadSettings(), ct);
+            if (!Updater.ShouldAutoCheck(settings, DateTimeOffset.UtcNow)) return;
+            bool isConnected = session != null && sessionConnected;
+            var result = await updater.CheckForUpdateAsync(settingsOverride: settings, recordLastChecked: true, isConnected: isConnected, ct: ct);
+            if (windowClosed || ct.IsCancellationRequested) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (windowClosed) return;
+                ApplyUpdateCheckResult(result);
+            }, DispatcherPriority.Background);
+        }
+        catch
+        {
+            // Background auto-check fails silently when offline or unreachable.
+        }
+        finally
+        {
+            Interlocked.Exchange(ref autoUpdateCheckRunning, 0);
+        }
+    }
+#endif
+    internal async Task<bool> ApplyVerifiedUpdateAsync(StagedUpdate staged)
+    {
+        if (!staged.TargetWritable)
+        {
+            Try(() => OpenFolder(staged.PackageDir));
+            return false;
+        }
+        if (session != null)
+        {
+            session.Stop();
+            var sw = Stopwatch.StartNew();
+            while (session != null && sw.Elapsed < TimeSpan.FromSeconds(8))
+                await Task.Delay(100);
+            if (session != null)
+            {
+                Say("当前连接仍在断开中，请稍候手动断开后再重试更新。", true);
+                return false;
+            }
+        }
+        string targetDir = AppContext.BaseDirectory.TrimEnd('\\', '/');
+        var psi = new ProcessStartInfo
+        {
+            FileName = staged.StagedExePath,
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add("--apply-update");
+        psi.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        psi.ArgumentList.Add(staged.PackageDir);
+        psi.ArgumentList.Add(targetDir);
+        using var helper = Process.Start(psi)
+            ?? throw new InputError("无法启动更新程序，请手动从已验签目录更新。");
+        exit = true;
+        foreach (Window owned in OwnedWindows.Cast<Window>().ToArray())
+            owned.Close();
+        Close();
+        return true;
     }
     static string ClampTrayText(string text) => text.Length <= 63 ? text : text[..62] + "…";
     static string LaneLabel(string? lane) => lane switch
@@ -186,6 +314,10 @@ public partial class Shell : Window
         sessionEnding = true;
         exit = true;
         degradedAlertTimer?.Stop();
+#if !XZ_LAB
+        autoUpdateTimer?.Stop();
+        try { autoUpdateCts?.Cancel(); } catch { }
+#endif
         ClosePendingAsk();
         session?.Stop();
         DisposeTray();
@@ -537,7 +669,7 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.5.1 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.6.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());

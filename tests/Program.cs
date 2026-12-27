@@ -177,6 +177,8 @@ await CoreV041Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.4.1 RulesBundle export/import (xingzhou-rules/v1), Win32 handle leak regression ({assertions})");
 await CoreV050Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.5.0 AnyTLS one-click server deployment, claim/ack handover, lifecycle ({assertions})");
+await CoreV060Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.6.0 zero-trust updater, connection-aware dual-source, signing, staging & rollback ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.
@@ -249,7 +251,7 @@ try
         }
         finally
         {
-            foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "" })
+            foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "" })
             {
                 string folder = Path.Combine(repairRoot, leaf);
                 if (!Directory.Exists(folder)) continue;
@@ -268,7 +270,7 @@ try
 finally
 {
     // Remove only our synthetic files and the directories created by this run.
-    foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "" })
+    foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "" })
     {
         string folder = Path.Combine(root, leaf);
         if (!Directory.Exists(folder)) continue;

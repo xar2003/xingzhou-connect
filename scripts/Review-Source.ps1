@@ -35,7 +35,7 @@ try{
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
         'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs','src/Xingzhou.Desktop/AppCatalog.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
-        'src/Xingzhou.Core/RulePresets.cs','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs',
+        'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Desktop/UpdateDialog.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }
