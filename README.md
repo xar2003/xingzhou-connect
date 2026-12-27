@@ -102,8 +102,9 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 ---
 
-## 开源许可与社区支持
+## 开源许可、隐私与代码签名
 
 - **开源协议**：本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 全面开源，第三方组件声明与 Wintun 许可见 [组件与许可](docs/DEPENDENCIES.md)。
+- **隐私政策与代码签名声明**：详见 [隐私政策与代码签名说明](docs/PRIVACY.md)。本程序不会向任何其他网络系统传输任何信息，除非由用户明确请求。Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 - **安全与隐私边界**：反馈问题时请优先使用软件首页「脱敏诊断报告」并核对无敏感信息后再提交；请勿将个人 `.conf`、`tls-nodes.json`、私钥或完整抓包提交至 Issue/PR。
 - **支持项目**：行舟 Connect 坚持完全免费、开源、无广告、无遥测上报。如果这个工具帮你省下了大量折腾时间、保住了重要账号或调试环境，欢迎点一颗 **Star**、提交 Issue/PR，或将它分享给身边同样需要纯净自建工具的朋友！

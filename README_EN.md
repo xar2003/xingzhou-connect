@@ -108,8 +108,10 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 ---
 
-## License & Community
+## License, Privacy & Code Signing
 
 - **License**: Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**. Third-party module notices and Wintun license details are documented in [DEPENDENCIES.md](docs/DEPENDENCIES.md).
-- **Security & Privacy**: When filing issues, please use the built-in redacted diagnostic report and verify no personal credentials are included. Never commit `.conf`, `tls-nodes.json`, SSH private keys, or personal logs.
+- **Privacy Policy**: See [Privacy Policy & Code Signing Policy](docs/PRIVACY.md). This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+- **Code Signing Policy**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). All builds are produced via GitHub Actions and reviewed/approved by maintainer [@xar2003](https://github.com/xar2003).
+- **Security & Privacy Reporting**: When filing issues, please use the built-in redacted diagnostic report and verify no personal credentials are included. Never commit `.conf`, `tls-nodes.json`, SSH private keys, or personal logs.
 - **Support the Project**: Xingzhou Connect is 100% open-source, free, and ad-free. If it saves you time or protects your development workflow, consider starring the repository, sharing feedback, or contributing PRs!
