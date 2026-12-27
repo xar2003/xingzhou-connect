@@ -55,7 +55,7 @@ LimitCORE=0
 WantedBy=multi-user.target
 `
 
-// Current unit template (0.2.0-preview.1, 0.3.0, 0.4.0, 0.4.1, and 0.5.0, LimitNOFILE=16384).
+// Current unit template (0.2.0-preview.1, 0.3.0, 0.4.0, 0.4.1, 0.5.0, and 0.5.1, LimitNOFILE=16384).
 const unit = `[Unit]
 Description=Xingzhou Connect personal gateway
 After=network-online.target

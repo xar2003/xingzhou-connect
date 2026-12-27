@@ -58,8 +58,8 @@ static class CoreV050Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.5.0", "v050 XingzhouContract.ClientVersion == 0.5.0");
-        check(DiagnosticReport.ClientVersion == "0.5.0", "v050 DiagnosticReport.ClientVersion == 0.5.0");
+        check(XingzhouContract.ClientVersion == "0.5.1", "v050 XingzhouContract.ClientVersion == 0.5.1");
+        check(DiagnosticReport.ClientVersion == "0.5.1", "v050 DiagnosticReport.ClientVersion == 0.5.1");
     }
 
     static (string IdPath, string KnownHostsPath) CreateDummySshFiles(string tempDir)

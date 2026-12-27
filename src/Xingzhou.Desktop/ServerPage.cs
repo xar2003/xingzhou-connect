@@ -58,7 +58,7 @@ public partial class Shell
         var details = Stack();
         var manager = new Deployment(storage, parts, arch => Deployment.Embedded(typeof(App).Assembly, arch));
         DeploymentPlan? checkedPlan = initialPlan;
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.5.0";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.5.1";
 
         DeployTarget ReadTarget()
         {
@@ -268,8 +268,8 @@ public partial class Shell
             hint.Text = tls
                 ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，绝不改动 SSH (22) 或 WG 网关；请放行所选 TCP 端口。"
                 : DeployTarget.PrivateV4(host.Text.Trim())
-                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0 与 0.4.1 升级与回滚。"
-                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 升级）。请按需放行所选 UDP 端口。";
+                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1 与 0.5.0 升级与回滚。"
+                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 升级）。请按需放行所选 UDP 端口。";
 
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
@@ -288,7 +288,7 @@ public partial class Shell
                 else
                 {
                     details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
+                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                     AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                     Say("检查会临时上传校验程序，不安装服务。");
                 }

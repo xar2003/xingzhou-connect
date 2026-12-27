@@ -8,10 +8,10 @@
 
 ## 快速体验
 
-当前版本为 **0.5.0**。
+当前版本为 **0.5.1**（修正引擎流量统计 `tracker.go` 与 `sing-box` 入站读写方向一致，确保累计上行/下行与首页 `↓ / ↑` 速率曲线方向精确对应）。
 
-- **零门槛一键部署 AnyTLS 服务器（0.5.0 核心升级）**：打开「服务器部署」（默认选中 **AnyTLS (TD-TLS-1 · BBR)**），只需填写服务器 IPv4、SSH 账号、免密私钥与 `known_hosts`（默认 TCP 443、伪装域名 `node-01.xingzhou.internal`、遥测网卡自动识别），点「检查服务器」自动识别 ARM64 / x86-64 与内核 BBR 状态，点「部署并导入」即全自动上传内置 `xz-server 0.5.0`、生成独立 ECDSA 证书与 PSK、配置受限 `xingzhou-tls.service`，并通过加密 SSH 通道在内存中直接拉回凭据、附带常用分流预设并写入本机 Windows DPAPI 保险库，随即销毁服务端待交付副本——**全程零明文落盘**，并支持同页一键测试出口、更新服务（保留原证书与 PSK，客户端零重配）、重启、回滚与安全卸载。
-- **已有 AnyTLS (`1.8.0` / `0.5.0`) 节点配置**：在首页或「服务器部署」点击「导入 tls-nodes.json」（或直接拖入窗口），一键加密保存全部节点（证书 SHA-256 钉扎与 PSK 仅存 Windows DPAPI 加密库），首次导入自动附带常用直连与浏览器按网站预设，已有规则时自动沿用。
+- **零门槛一键部署 AnyTLS 服务器（0.5.0+ 核心能力）**：打开「服务器部署」（默认选中 **AnyTLS (TD-TLS-1 · BBR)**），只需填写服务器 IPv4、SSH 账号、免密私钥与 `known_hosts`（默认 TCP 443、伪装域名 `node-01.xingzhou.internal`、遥测网卡自动识别），点「检查服务器」自动识别 ARM64 / x86-64 与内核 BBR 状态，点「部署并导入」即全自动上传内置 `xz-server 0.5.1`、生成独立 ECDSA 证书与 PSK、配置受限 `xingzhou-tls.service`，并通过加密 SSH 通道在内存中直接拉回凭据、附带常用分流预设并写入本机 Windows DPAPI 保险库，随即销毁服务端待交付副本——**全程零明文落盘**，并支持同页一键测试出口、更新服务（保留原证书与 PSK，客户端零重配）、重启、回滚与安全卸载。
+- **已有 AnyTLS (`1.8.0` / `0.5.x`) 节点配置**：在首页或「服务器部署」点击「导入 tls-nodes.json」（或直接拖入窗口），一键加密保存全部节点（证书 SHA-256 钉扎与 PSK 仅存 Windows DPAPI 加密库），首次导入自动附带常用直连与浏览器按网站预设，已有规则时自动沿用。
 - **跨设备迁移或备份分流规则**：在「分流规则」页使用纯通用版「导出规则 / 导入规则」（`xingzhou-rules/v1`，仅含默认出口、浏览器询问开关与应用/网站规则，绝不含节点地址、端口或密钥），支持合并或完整替换，并可一键「同步到全部节点」。
 - **已有 WireGuard / AmneziaWG 配置**：把 `.conf` 拖进窗口，确认服务器、端口和网卡，点「离线检查」后保存（支持双栈 `.conf` 兼容导入、私网 DNS 提示与分流规则继承），也可在「服务器部署」一键安装、原地升级（兼容 `0.1.0-preview.3` / `0.3.0` / `0.4.0` / `0.4.1`）、回滚与卸载。
 
@@ -21,16 +21,16 @@
 
 可用独立的[接管验收工具](docs/TAKEOVER.md)检查临时网卡、应用和网站规则、托盘连续性及退出恢复。该工具与日常客户端分开发行。
 
-| 功能 | 0.5.0 行为 |
+| 功能 | 0.5.1 行为 |
 | --- | --- |
-| AnyTLS 图形化一键部署 | 「服务器部署」默认引导至 **AnyTLS (TD-TLS-1 · BBR)**，一键完成 SSH 架构/BBR 检测、`xz-server 0.5.0` 托管安装、内存级 `tls-nodes.json` 安全拉回与 DPAPI 加密入库（全程零明文落盘，确认回执后立即删除服务端副本）；同页支持测试出口、取回中断交付、原地升级（保留证书/PSK，客户端免重配）、重启、回滚与隔离卸载（绝不触碰 SSH 22 或 WG/AWG）。 |
+| AnyTLS 图形化一键部署 | 「服务器部署」默认引导至 **AnyTLS (TD-TLS-1 · BBR)**，一键完成 SSH 架构/BBR 检测、`xz-server 0.5.1` 托管安装、内存级 `tls-nodes.json` 安全拉回与 DPAPI 加密入库（全程零明文落盘，确认回执后立即删除服务端副本）；同页支持测试出口、取回中断交付、原地升级（保留证书/PSK，客户端免重配）、重启、回滚与隔离卸载（绝不触碰 SSH 22 或 WG/AWG）。 |
 | 分流规则体验 | 三标签极简界面（「应用分流」「网站分流」「运行中应用」）、原生 Windows 应用图标与友好显示名、可选「包含本机已安装应用」扫描（`F5`）、行内彩色出口下拉框、网站行内「含子域名」切换、实时搜索（`Ctrl+F`）、快速添加（`Ctrl+N`）、多步撤销（`Ctrl+Z`）、常用预设、纯通用版「导出规则 / 导入规则」（`xingzhou-rules/v1`）与「同步到全部节点」。 |
 | 零 UAC 热更新与长时稳定 | 已连接状态下可随时编辑分流规则，点击「保存并热应用」通过已提权 Broker 原位热重载内核并同步更新备用通道锁定策略，不中断连接、不弹二次 UAC；新策略校验失败自动回滚保活。延续 Win32 令牌句柄泄漏修复，保障长时连接稳定。 |
 | 实时吞吐与网卡直通 | 首页「实时速率」60 次采样曲线与「网卡与局域网直通」状态条，直观看见主上网口、次级/调试网卡原生直通与隧道 DNS 模式。 |
 | 四协议内核 | 独立编译与 SHA-256 清单核验的 `xz-tls`（AnyTLS · TD-TLS-1）、`xz-wg`、`xz-awg`、`xz-tcp` 四套组件，按需解压。 |
 | 跨协议容灾 | 可为节点绑定不同协议的备用节点；30s/5s 五态探活、无 TUN 预检、切后回执核验、全会话锁定主节点分流策略、有界应急重试（60s→120s→300s）、切换与回退双失败明确上报 `FAULT`（0 存活通道）。 |
 | 分层遥测与脱敏诊断 | 独立只读命名管道 `XINGZHOU_TELEM_PIPE`，首页原位展示端侧会话池、云侧 BBR 指标与三态服务端核对（`已匹配` / `版本不匹配` / `未核实`）；本地生成并预览脱敏诊断报告，绝不自动上传。 |
-| 服务端 | 单程序 `xz-server` `0.5.0` 同时提供完整的 AnyTLS 托管生命周期（`status-tls` / `plan-tls` / `install-tls` / `claim-tls` / `ack-tls` / `restart-tls` / `upgrade-tls` / `rollback-tls` / `uninstall-tls` / `verify-tls`，独立 `xingzhou-tls.service`，含 BBR 遥测与主动探测伪装）与 WG/AWG 用户态网关（兼容 `0.1.0-preview.3` / `0.3.0` / `0.4.0` / `0.4.1` 升级与回滚）。 |
+| 服务端 | 单程序 `xz-server` `0.5.1` 同时提供完整的 AnyTLS 托管生命周期（`status-tls` / `plan-tls` / `install-tls` / `claim-tls` / `ack-tls` / `restart-tls` / `upgrade-tls` / `rollback-tls` / `uninstall-tls` / `verify-tls`，独立 `xingzhou-tls.service`，含 BBR 遥测与主动探测伪装）与 WG/AWG 用户态网关（兼容 `0.1.0-preview.3` / `0.3.0` / `0.4.0` / `0.4.1` / `0.5.0` 升级与回滚）。 |
 
 ![连接协议与节点配置](docs/images/node.png)
 
@@ -43,7 +43,7 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1 -Offline
 ```
 
-输出位于 `artifacts/`：主程序在 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件 ZIP 在 `artifacts/packages/`，两个架构的 Linux 服务端在 `artifacts/server/`，离线界面预览在 `artifacts/preview/`，发行包在 `artifacts/Xingzhou-Connect-0.5.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。构建时自动运行全部离线测试（Go 四引擎与服务端测试、Node 浏览器测试、`Xingzhou.Tests`、`ServiceUi --controls`、`--verify-packages`、`--render`），无需启用 Windows VPN 或连接真实服务器。
+输出位于 `artifacts/`：主程序在 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件 ZIP 在 `artifacts/packages/`，两个架构的 Linux 服务端在 `artifacts/server/`，离线界面预览在 `artifacts/preview/`，发行包在 `artifacts/Xingzhou-Connect-0.5.1.zip`（附 `.sha256` 与 `SHA256SUMS`）。构建时自动运行全部离线测试（Go 四引擎与服务端测试、Node 浏览器测试、`Xingzhou.Tests`、`ServiceUi --controls`、`--verify-packages`、`--render`），无需启用 Windows VPN 或连接真实服务器。
 
 ## 项目目录
 
