@@ -14,7 +14,7 @@ $patterns=[ordered]@{
     'Plaintext secrets'='(?im)^\s*"?(?:password|access_token|client_secret|ServerSecret|SSHKey)"?\s*[:=]\s*"[^"]{8,}"'
 }
 $bad=[Collections.Generic.List[string]]::new()
-$expected='^(\.editorconfig|\.gitattributes|\.gitignore|Directory\.Build\.props|NuGet\.Config|README\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
+$expected='^(\.editorconfig|\.gitattributes|\.gitignore|\.github/workflows/[a-z0-9_-]+\.yml|Directory\.Build\.props|LICENSE|NuGet\.Config|README\.md|README_EN\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
 $expected=$expected.Replace('src/[A-Za-z0-9._/-]+','validation/(?:(?:Core|Windows|ServiceUi)/[A-Za-z0-9._-]+\.(?:cs|csproj)|Invoke-LanTest\.ps1)|src/[A-Za-z0-9._/-]+')
 Push-Location $root
 try{
@@ -36,7 +36,7 @@ try{
         'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs','src/Xingzhou.Desktop/AppCatalog.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
         'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Desktop/UpdateDialog.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs',
-        'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','START.md')){
+        'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','LICENSE','README.md','README_EN.md','START.md','.github/workflows/build.yml')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }
     foreach($rel in $files){

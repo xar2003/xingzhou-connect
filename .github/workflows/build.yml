@@ -1,0 +1,97 @@
+name: Build and Verify (Windows x64)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, Test & Package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      GOTELEMETRY: "off"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache: true
+          cache-dependency-path: engine/go.sum
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Audit source tree and sensitive-text rules
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/Review-Source.ps1
+
+      - name: Build engines, Linux server, desktop client, run all tests & package
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/Build.ps1
+
+      - name: Verify release package SHA-256 and write workflow summary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem -Path ./artifacts -File -Filter 'Xingzhou-Connect-*.zip' |
+              Where-Object { $_.Name -cmatch '^Xingzhou-Connect-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.zip$' } |
+              Sort-Object LastWriteTimeUtc -Descending |
+              Select-Object -First 1
+          if ($null -eq $zip) {
+              throw 'Expected Xingzhou-Connect release archive was not produced.'
+          }
+          $shaFile = "$($zip.FullName).sha256"
+          if (-not (Test-Path -LiteralPath $shaFile)) {
+              throw "Missing checksum file: $shaFile"
+          }
+          $actual = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recorded = ((Get-Content -LiteralPath $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          if ($actual -cne $recorded) {
+              throw "Release archive SHA-256 mismatch: expected $recorded, got $actual"
+          }
+          @(
+              "### Xingzhou Connect CI Build Verified"
+              ""
+              "- **Archive**: ``$($zip.Name)`` ($($zip.Length) bytes)"
+              "- **SHA-256**: ``$actual``"
+              "- **Commit**: ``$env:GITHUB_SHA``"
+              "- **Checks**: ``Review-Source.ps1`` + Go 4-engine/server tests + Node browser tests + .NET tests + ``ServiceUi --controls`` + ``--verify-packages`` + ``--render``"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload reproducible build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xingzhou-connect-win-x64-${{ github.sha }}
+          path: |
+            artifacts/Xingzhou-Connect-*.zip
+            artifacts/Xingzhou-Connect-*.zip.sha256
+            artifacts/preview/home.png
+            artifacts/preview/update.png
+            artifacts/preview/server-tls.png
+          if-no-files-found: error
+          retention-days: 14

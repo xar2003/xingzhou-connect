@@ -1,0 +1,115 @@
+# Xingzhou Connect (行舟 Connect)
+
+[中文](README.md) | **English**
+
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-0E6F5E.svg)](LICENSE)
+[![Build & Verify](https://github.com/xar2003/xingzhou-connect/actions/workflows/build.yml/badge.svg)](https://github.com/xar2003/xingzhou-connect/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/xar2003/xingzhou-connect?color=0E6F5E)](https://github.com/xar2003/xingzhou-connect/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20amd64%2Farm64-1F2937.svg)](#build-from-source)
+
+**An open-source, zero-trust Windows split-tunneling client and self-hosted Linux gateway built for developers, AI power users, and engineers.**
+Includes four modular protocol engines — **AnyTLS (`TD-TLS-1 · BBR` session pool)**, **WireGuard**, **AmneziaWG**, and optional **SSH TCP** — turning your own clean Linux server into a fast, dedicated encrypted exit in ~1 minute without disrupting local LAN or industrial debugging interfaces.
+
+![Xingzhou Connect Home](docs/images/home.png)
+
+[Download Latest Release](https://github.com/xar2003/xingzhou-connect/releases/latest) · [Quick Start (CN)](START.md) · [Server Deployment (CN)](docs/SERVER.md) · [Testing & Verification (CN)](docs/TESTING.md) · [Dependencies & Licensing (CN)](docs/DEPENDENCIES.md)
+
+---
+
+## Why Xingzhou Connect?
+
+Developers and engineers working heavily with cloud dev tools, AI platforms, and remote infrastructure on Windows frequently run into three painful problems:
+
+1. **Shared exits trigger risk controls & account lockouts**: Crowded shared IPs constantly rotate and trigger CAPTCHA loops, rate limits, or even account suspensions on critical work accounts.
+2. **Clumsy Windows split-tunneling breaks local networks**: Global routing slows down local services and breaks secondary Ethernet debugging interfaces (PLCs, OPC UA, Raspberry Pi, NAS, local LAN devices), while hand-editing hundreds of lines of YAML rules is fragile and tedious.
+3. **Self-hosting feels hard to deploy and blind to debug**: Traditional setups require manual Linux hardening, certificate management, and plaintext config handling — and when throughput drops, you cannot tell whether the bottleneck is the local NIC, client session pool, or upstream network congestion.
+
+**Xingzhou Connect solves all three in one cohesive, open-source stack:**
+
+| Area | Typical Shared / Legacy Tools | Xingzhou Connect (100% Open Source · Self-Hosted) |
+| --- | --- | --- |
+| **Dedicated Exit & Host Compatibility** | Shared public IPs, unpredictable reputation | **100% dedicated & self-controlled**: single static `xz-server` binary (`amd64` & `arm64`) runs on clean Linux VPS hosts, static residential ISP servers, or home ARM64 SBCs (e.g., Raspberry Pi) |
+| **Cost Efficiency** | Per-person recurring fees on crowded exits | A single clean Linux host paired with AnyTLS (`TD-TLS-1 · BBR`) delivers hundreds of Mbps; **2–4 trusted friends or teammates sharing one self-hosted server often costs less per person than shared subscriptions** while keeping the exit strictly clean |
+| **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **1-minute GUI SSH deploy / upgrade / rollback / uninstall**: credentials flow over SSH directly into **Windows DPAPI** memory storage and the temporary server staging copy is deleted immediately — zero plaintext keys on disk |
+| **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML required**: native Windows app icons across 3 clean tabs, interactive browser per-site prompt, and **zero-UAC hot policy reload** while connected |
+| **Local LAN & Debugging NIC Protection** | Frequently disrupts secondary NICs / mDNS | Native passthrough for private subnets and secondary Ethernet/debugging adapters shown directly on the home screen; verified zero Win32 handle leaks during long sessions |
+| **Observability & Signed Updates** | Guesswork debugging; manual re-downloads | Decoupled client-pool + server-kernel **BBR telemetry** and local redacted diagnostic reports; **ECDSA P-256 offline-signed** dual-source smart updater with atomic rollback |
+
+> **Pure Software Statement**: Xingzhou Connect is strictly open-source client software and self-hosted gateway tooling. It **does not bundle, operate, or sell any servers, subscriptions, or proxy traffic**. Users connect exclusively to Linux servers they legitimately own and administer.
+
+---
+
+## Key Capabilities (`v0.6.0`)
+
+- **Zero-Trust ECDSA P-256 Signed Dual-Source Smart Updater (`0.6.0`)**:
+  - Silently checks once every **24 hours** (never auto-downloads, never interrupts active tunnels, never forces a restart), surfacing a subtle emerald `发现新版 x.y.z` badge in the sidebar until the user explicitly clicks **Download & Update**.
+  - **Connection-aware smart source routing**: prefers **GitHub Releases** when connected (falling back to the mirror) and prefers the **domestic/custom HTTPS mirror** (`https://dl.xiao.uno/xingzhou/` by default) when disconnected (falling back to GitHub Releases). Users can switch to any community HTTPS mirror or click **Restore Default** at any time.
+  - Every manifest (`latest.json` + `latest.json.sig`) is verified against the embedded **ECDSA P-256** public key (`"xingzhou-update/v1\n"` domain separation) before JSON parsing, followed by streaming ZIP SHA-256, full `SHA256SUMS`, and staged `--verify-packages` self-checks. Applies atomically with automatic rollback on failure while preserving all DPAPI profiles and routing rules.
+- **1-Click GUI Server Lifecycle (`xz-server 0.6.0`)**:
+  - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover, in-place upgrade (preserving certificates and PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
+- **Modern Windows Split-Tunneling**:
+  - Three clean tabs (Apps / Websites / Running Apps), native Windows `.exe` icon extraction, optional installed-app scanning (`F5`), instant search (`Ctrl+F`), quick add (`Ctrl+N`), multi-step undo (`Ctrl+Z`), clean portable rule export/import (`xingzhou-rules/v1` with zero server/key fields), Chromium Manifest V3 per-site interactive ask prompt, and zero-UAC hot policy reload.
+- **Cross-Protocol Primary/Backup Failover & Client/Cloud Telemetry**:
+  - Pair any primary protocol with a different backup protocol (e.g., AnyTLS + WireGuard/AWG/SSH TCP) with 5-state health probing, TUN-free pre-flight checks, and session-locked policy consistency.
+  - Read-only `XINGZHOU_TELEM_PIPE` displays live client TLS session pool metrics alongside server Linux kernel BBR metrics (`RTT`, `minRTT`, `cwnd`, retransmit rate, `fq_dropped`) directly on the dashboard, plus local redacted diagnostic report export.
+
+![Signed Dual-Source Smart Updater](docs/images/update.png)
+
+![AnyTLS 1-Click Server Deployment](docs/images/server-tls.png)
+
+![Private WireGuard Deployment & Maintenance](docs/images/server-lan.png)
+
+![Protocol & Node Configuration](docs/images/node.png)
+
+---
+
+## Quick Start
+
+1. Download `Xingzhou-Connect-x.y.z.zip` from [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest), extract it, and run `Xingzhou.Connect.exe`.
+2. **Deploy your own Linux host**: Open **Server Deployment (服务器部署)**, enter your Linux host's IPv4, SSH user, key file, and `known_hosts`, then click **Inspect** → **Deploy & Import**.
+3. **Import existing configs**: Drag and drop `tls-nodes.json` or a WireGuard / AmneziaWG `.conf` file onto the window to store it encrypted in Windows DPAPI.
+
+---
+
+## Build from Source
+
+Transparent, reproducible builds run automatically via [GitHub Actions](.github/workflows/build.yml) on `windows-latest` for every push and pull request.
+
+On Windows x64 with PowerShell 7, Go 1.27+, .NET 10 SDK, and Node.js 22+:
+
+```powershell
+pwsh -NoProfile -File ./scripts/Review-Source.ps1
+pwsh -NoProfile -File ./scripts/Build.ps1
+```
+
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.6.0.zip` release package with `SHA256SUMS`).
+
+Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
+
+```powershell
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.6.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+```
+
+---
+
+## Repository Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/Xingzhou.Desktop/` | WPF desktop UI, signed dual-source updater UI (`UpdateDialog.cs`), 1-click SSH deployment page, 3-tab hot-reload rules page, native app icons, live throughput charts, LAN passthrough strip, and redacted diagnostics |
+| `src/Xingzhou.Core/` | Zero-trust updater (`Updater.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment orchestration, Broker hot-reload & failover supervisor, telemetry client |
+| `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
+| `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |
+| `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |
+| `browser/` | Chromium Manifest V3 extension (strictly sends only tab domain + correlation ID; never reads browsing history) |
+| `tests/` | 998+ .NET core/updater/failover/handle-leak assertions, Go 4-engine & server tests, Node browser tests, and WPF UI control smoke tests |
+| `scripts/` | Build, deterministic packaging, DPAPI offline release signing (`Sign-Release.ps1`), source security review, and third-party notice generation |
+| `.github/workflows/` | Automated GitHub Actions audit, test, and reproducible build workflow |
+
+---
+
+## License & Community
+
+- **License**: Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**. Third-party module notices and Wintun license details are documented in [DEPENDENCIES.md](docs/DEPENDENCIES.md).
+- **Security & Privacy**: When filing issues, please use the built-in redacted diagnostic report and verify no personal credentials are included. Never commit `.conf`, `tls-nodes.json`, SSH private keys, or personal logs.
+- **Support the Project**: Xingzhou Connect is 100% open-source, free, and ad-free. If it saves you time or protects your development workflow, consider starring the repository, sharing feedback, or contributing PRs!
