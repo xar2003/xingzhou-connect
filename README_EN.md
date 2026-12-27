@@ -110,7 +110,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |
 | `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |
 | `browser/` | Chromium Manifest V3 extension (strictly sends only tab domain + correlation ID; never reads browsing history) |
-| `tests/` | 998+ .NET core/updater/failover/handle-leak assertions, Go 4-engine & server tests, Node browser tests, and WPF UI control smoke tests |
+| `tests/` | 1,100+ .NET core/multi-member/updater/failover/handle-leak assertions, Go 4-engine & server tests, Node browser tests, and WPF UI control smoke tests |
 | `scripts/` | Build, deterministic packaging, DPAPI offline release signing (`Sign-Release.ps1`), source security review, and third-party notice generation |
 | `.github/workflows/` | Automated GitHub Actions audit, test, and reproducible build workflow |
 
@@ -120,6 +120,6 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 - **License**: Released under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**. Third-party module notices and Wintun license details are documented in [DEPENDENCIES.md](docs/DEPENDENCIES.md).
 - **Privacy Policy**: See [Privacy Policy & Code Signing Policy](docs/PRIVACY.md). This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-- **Code Signing Policy**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). All builds are produced via GitHub Actions and reviewed/approved by maintainer [@xar2003](https://github.com/xar2003).
+- **Code Signing Status**: Windows Authenticode open-source code signing is **planned (currently preparing to obtain)** once public community visibility criteria are met. Meanwhile, every release is built transparently via GitHub Actions with `SHA256SUMS` and verified by embedded offline ECDSA P-256 update signatures.
 - **Security & Privacy Reporting**: When filing issues, please use the built-in redacted diagnostic report and verify no personal credentials are included. Never commit `.conf`, `tls-nodes.json`, SSH private keys, or personal logs.
 - **Support the Project**: Xingzhou Connect is 100% open-source, free, and ad-free. If it saves you time or protects your development workflow, consider starring the repository, sharing feedback, or contributing PRs!

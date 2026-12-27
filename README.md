@@ -100,7 +100,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、uTLS 预热会话池、服务端中继、ECDSA 凭据生成与零子进程 BBR/fq 遥测 |
 | `engine/cmd/xz-server/` | Linux 双架构（`amd64`/`arm64`）单程序托管服务端，覆盖 AnyTLS 与 WG/AWG 全生命周期 |
 | `browser/` | Chromium Manifest V3 浏览器扩展源码（仅传递当前标签域名与关联 ID，绝不扫描浏览历史） |
-| `tests/` | 998+ 项 .NET 核心/更新器/容灾/句柄回归测试、Go 四引擎与服务端测试、Node 浏览器测试与 UI 自动化烟雾测试 |
+| `tests/` | 1,100+ 项 .NET 核心/多成员管理/更新器/容灾/句柄回归测试、Go 四引擎与服务端测试、Node 浏览器测试与 UI 自动化烟雾测试 |
 | `scripts/` | 离线构建、确定性打包、DPAPI 离线 ECDSA P-256 签名（`Sign-Release.ps1`）、源码安全审查与第三方声明生成 |
 | `.github/workflows/` | GitHub Actions 自动化审计、测试与可复现构建工作流 |
 
@@ -109,6 +109,6 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 ## 开源许可、隐私与代码签名
 
 - **开源协议**：本项目以 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 全面开源，第三方组件声明与 Wintun 许可见 [组件与许可](docs/DEPENDENCIES.md)。
-- **隐私政策与代码签名声明**：详见 [隐私政策与代码签名说明](docs/PRIVACY.md)。本程序不会向任何其他网络系统传输任何信息，除非由用户明确请求。Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- **隐私政策与代码签名状态**：详见 [隐私政策与代码签名说明](docs/PRIVACY.md)。本程序不会向任何其他网络系统传输任何信息，除非由用户明确请求。Windows Authenticode 开源代码签名**正在准备获取中**；当前发行包通过公开 GitHub Actions 可复现构建、`SHA256SUMS` 与客户端内嵌 ECDSA P-256 离线签名更新校验保证完整性。
 - **安全与隐私边界**：反馈问题时请优先使用软件首页「脱敏诊断报告」并核对无敏感信息后再提交；请勿将个人 `.conf`、`tls-nodes.json`、私钥或完整抓包提交至 Issue/PR。
 - **支持项目**：行舟 Connect 坚持完全免费、开源、无广告、无遥测上报。如果这个工具帮你省下了大量折腾时间、保住了重要账号或调试环境，欢迎点一颗 **Star**、提交 Issue/PR，或将它分享给身边同样需要纯净自建工具的朋友！
