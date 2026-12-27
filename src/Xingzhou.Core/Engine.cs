@@ -1354,7 +1354,8 @@ public sealed class Session : IAsyncDisposable
 
     // CurrentUserOnly on the client compares the token's default *owner*
     // (often Administrators after UAC). Bind the authenticated pipe to
-    // the user SID of the exact desktop process, even across elevation.
+    // the user SID and token owner of the exact desktop process, even when
+    // either or both sides run elevated (e.g., Run as Administrator or CI).
     public static bool MatchesDesktop(NamedPipeClientStream pipe, Process parent)
     {
         using var self = Process.GetCurrentProcess();
@@ -1362,11 +1363,15 @@ public sealed class Session : IAsyncDisposable
             !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
             parent.SessionId != self.SessionId) return false;
         using var me = WindowsIdentity.GetCurrent();
-        if (me.User is not { } sid || !sid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)))) return false;
+        if (me.User is not { } sid) return false;
+        if (pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier pipeOwner) return false;
         if (!OpenProcessToken(parent.SafeHandle, 0x0008 /* TOKEN_QUERY */, out var token)) return false;
         using (token)
         using (var peer = new WindowsIdentity(token.DangerousGetHandle()))
-            return peer.User is { } peerSid && sid.Equals(peerSid) && !parent.HasExited;
+        {
+            if (peer.User is not { } peerSid || !sid.Equals(peerSid) || parent.HasExited) return false;
+            return sid.Equals(pipeOwner) || (peer.Owner is { } peerOwner && peerOwner.Equals(pipeOwner));
+        }
     }
 
     static string Channel(Guid id) => "Xingzhou.Connect." + id.ToString("N");
