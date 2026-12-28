@@ -30,6 +30,7 @@ public partial class Shell : Window
     SessionSnapshot? lastDropSnapshot;
     TelemetryView? currentTelemetry;
     bool previewConnected;
+    string? previewDirectDns;
     SessionSnapshot? previewSnapshot;
     TelemetryView? previewTelemetry;
     Guid current;
@@ -106,7 +107,7 @@ public partial class Shell : Window
             autoUpdateTimer.Tick += (_, _) => _ = TriggerAutoUpdateCheckIfDueAsync(autoUpdateCts.Token);
             autoUpdateTimer.Start();
 #endif
-            // R7: Periodic check while degraded so a single degraded snapshot lasting >= 8s
+            // R7: Periodic check while degraded so a single degraded snapshot lasting >= 16s
             // without further updates still fires the tray alert on time.
             degradedAlertTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
             {
@@ -669,7 +670,7 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.7.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.7.1 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
@@ -732,7 +733,12 @@ public partial class Shell : Window
 
             // Compact Network & Passthrough Status Strip (网卡与局域网直通)
             homeNicLineText = Label("", 12.5, Ink);
+            homeNicLineText.TextWrapping = TextWrapping.NoWrap;
+            homeNicLineText.TextTrimming = TextTrimming.CharacterEllipsis;
             homeDnsLineText = Label("", 12.5, Muted);
+            homeDnsLineText.TextWrapping = TextWrapping.NoWrap;
+            homeDnsLineText.TextTrimming = TextTrimming.CharacterEllipsis;
+            homeDnsLineText.Margin = new Thickness(12, 0, 0, 0);
             homeLanLineText = Label("", 12.5, Muted);
             var nicRefresh = SmallBtn("刷新网卡", () => RefreshHomeNetworkStrip(node));
             nicRefresh.MinHeight = 25;
@@ -806,17 +812,32 @@ public partial class Shell : Window
     void RefreshHomeNetworkStrip(Node node)
     {
         if (homeNicLineText == null || homeLanLineText == null || homeDnsLineText == null) return;
-        string dnsDesc = node.Protocol is Protocol.AnyTls or Protocol.Tcp
-            ? "隧道内 TLS 853 (1.1.1.1)"
-            : string.IsNullOrWhiteSpace(node.DNS) ? "隧道内 TCP 53" : $"隧道内 TCP 53 ({node.DNS})";
-        homeDnsLineText.Text = "隧道 DNS：" + dnsDesc;
+        string FormatDnsLine(string directDns)
+        {
+            if (node.Protocol is Protocol.AnyTls or Protocol.Tcp)
+                return string.IsNullOrWhiteSpace(directDns)
+                    ? "隧道 DNS：隧道内 TLS 853 (1.1.1.1)"
+                    : $"隧道 DNS：隧道内 TLS 853 (1.1.1.1) · 直连分流 ({directDns})";
+            if (string.IsNullOrWhiteSpace(directDns))
+                return string.IsNullOrWhiteSpace(node.DNS)
+                    ? "隧道 DNS：隧道内 TCP 53"
+                    : $"隧道 DNS：隧道内 TCP 53 ({node.DNS})";
+            string wgDns = string.IsNullOrWhiteSpace(node.DNS) ? "隧道内 TCP 53" : node.DNS;
+            return $"隧道 DNS：{wgDns} · 直连分流 ({directDns})";
+        }
 
         if (preview)
         {
+            string dnsText = FormatDnsLine(previewDirectDns ?? "");
+            homeDnsLineText.Text = dnsText;
+            homeDnsLineText.ToolTip = dnsText;
             homeNicLineText.Text = "主上网口：以太网 (192.0.2.10)";
             homeLanLineText.Text = "局域网 / 调试口直通：以太网 3 (192.168.50.0/24) · 原生直通  ·  私有网段 (10/8, 172.16/12, 192.168/16) 原生直通";
             return;
         }
+        string fallbackDns = FormatDnsLine("");
+        homeDnsLineText.Text = fallbackDns;
+        homeDnsLineText.ToolTip = fallbackDns;
         try
         {
             var uplinks = Adapter.List();
@@ -825,6 +846,10 @@ public partial class Shell : Window
                 selectedNic = uplinks.FirstOrDefault(a => a.Id == node.InterfaceId || a.Id + "|" + a.Source == node.InterfaceId);
             else if (uplinks.Length == 1)
                 selectedNic = uplinks[0];
+
+            string dnsText = FormatDnsLine(selectedNic?.DirectDns ?? "");
+            homeDnsLineText.Text = dnsText;
+            homeDnsLineText.ToolTip = dnsText;
 
             homeNicLineText.Text = selectedNic != null
                 ? $"主上网口：{selectedNic.Name} ({selectedNic.Source})"
@@ -1029,7 +1054,7 @@ public partial class Shell : Window
     }
     void CheckAndShowTrayAlert(SessionSnapshot snap)
     {
-        if (preview || tray == null) return;
+        if (preview || tray == null || closing || sessionEnding || windowClosed) return;
         if (!TrayAlertGate.ShouldShow(snap, Environment.TickCount64, ref trayAlertState)) return;
         string tip = IsFaultDrop(snap)
             ? (string.IsNullOrWhiteSpace(snap.Detail) ? "连接意外中断（FAULT · 0 存活通道），请检查网络或重新连接。" : snap.Detail)
@@ -1038,7 +1063,7 @@ public partial class Shell : Window
     }
     void OnDegradedAlertTick()
     {
-        if (windowClosed || preview || session == null || currentSnapshot == null)
+        if (closing || sessionEnding || windowClosed || preview || session == null || currentSnapshot == null)
         {
             degradedAlertTimer?.Stop();
             return;

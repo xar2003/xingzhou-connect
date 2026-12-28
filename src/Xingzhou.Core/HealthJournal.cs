@@ -95,7 +95,7 @@ public struct TrayAlertState
 
 public static class TrayAlertGate
 {
-    public const long PersistMs = 8000;
+    public const long PersistMs = 16_000;
     public const long CooldownMs = 300_000;
 
     public static bool IsAlerting(SessionSnapshot? s) =>

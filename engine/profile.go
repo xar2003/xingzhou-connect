@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -40,6 +40,7 @@ type profile struct {
 	TlsMinIdle, TlsMaxIdle, TlsIdleTimeoutSec         int
 	TlsPaddingMin, TlsPaddingMax                      int
 	Uplink, Source                                    string
+	DirectDNS                                         string
 	Index                                             int
 	Apps, Sites                                       []routeRule
 	Default                                           string
@@ -90,6 +91,174 @@ func validCPS(v string) bool {
 	return true
 }
 
+var disallowedDirectDNSPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.30.255.4/30"),
+	netip.MustParsePrefix("172.31.254.0/30"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+}
+
+func validDirectDNS(v string) bool {
+	if !validAddress(v) {
+		return false
+	}
+	ip := netip.MustParseAddr(v)
+	for _, prefix := range disallowedDirectDNSPrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var directBrowserNames = map[string]bool{
+	"chrome.exe":  true,
+	"msedge.exe":  true,
+	"firefox.exe": true,
+	"brave.exe":   true,
+	"opera.exe":   true,
+	"vivaldi.exe": true,
+}
+
+var protectedProxySuffixes = []string{
+	"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "chat.com",
+	"claude.ai", "anthropic.com",
+	"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+	"github.com", "githubusercontent.com",
+	"antigravity.google",
+}
+
+var domesticDirectSuffixes = []string{
+	"cn",
+	"bilibili.com", "hdslb.com", "bilivideo.com", "bilivideo.cn", "biliapi.net", "biliapi.com",
+	"baidu.com", "bdstatic.com", "bcebos.com",
+	"jd.com", "360buyimg.com",
+	"taobao.com", "tmall.com", "alicdn.com", "aliyuncs.com", "aliyun.com",
+	"douyin.com", "douyinvod.com", "douyinpic.com", "byteimg.com", "bytedance.com", "snssdk.com",
+	"xiaohongshu.com", "xhscdn.com",
+	"zhihu.com", "zhimg.com",
+	"qq.com", "gtimg.com", "weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com",
+	"163.com", "126.net",
+	"weibo.com", "weibocdn.com",
+	"csdn.net",
+	"dingtalk.com",
+	"deepseek.com",
+	"speedtest.cn",
+	"npmmirror.com",
+	"mirrors.tuna.tsinghua.edu.cn", "mirrors.ustc.edu.cn", "mirrors.huaweicloud.com", "mirrors.cloud.tencent.com",
+}
+
+var directAppDomainSeeds = map[string][]string{
+	"weixin.exe":      {"weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com", "qpic.cn", "qq.com"},
+	"wechat.exe":      {"weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com", "qpic.cn", "qq.com"},
+	"weixinext.exe":   {"weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com", "qpic.cn", "qq.com"},
+	"wechatappex.exe": {"weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com", "qpic.cn", "qq.com"},
+	"qq.exe":          {"qq.com", "gtimg.com", "qpic.cn"},
+	"qqlive.exe":      {"v.qq.com", "video.qq.com", "video.gtimg.com", "qq.com"},
+	"wemeetapp.exe":   {"meeting.tencent.com", "meeting.qq.com", "wemeet.qq.com"},
+	"wemeet.exe":      {"meeting.tencent.com", "meeting.qq.com", "wemeet.qq.com"},
+	"dingtalk.exe":    {"dingtalk.com", "dingtalk.cn", "alicdn.com"},
+}
+
+var pairedDirectSiteCDNs = map[string][]string{
+	"bilibili.com":    {"hdslb.com", "bilivideo.com", "bilivideo.cn", "biliapi.net"},
+	"taobao.com":      {"alicdn.com"},
+	"tmall.com":       {"alicdn.com"},
+	"jd.com":          {"360buyimg.com"},
+	"douyin.com":      {"douyinvod.com", "douyinpic.com", "byteimg.com"},
+	"xiaohongshu.com": {"xhscdn.com"},
+	"zhihu.com":       {"zhimg.com"},
+	"baidu.com":       {"bdstatic.com"},
+}
+
+func (p profile) hasDirectBrowser() bool {
+	if p.Default == "direct" {
+		return true
+	}
+	for _, r := range p.Apps {
+		if r.Via == "direct" && directBrowserNames[strings.ToLower(r.Match)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (p profile) dnsRules(useDirectDNS bool) []obj {
+	rules := []obj{
+		{"domain_suffix": []string{"localhost", "home.arpa", "local", "lan", "in-addr.arpa", "ip6.arpa"}, "action": "route", "server": "lan-dns"},
+		{"domain_regex": []string{`^[^.]+\.?$`}, "action": "route", "server": "lan-dns"},
+	}
+	if !useDirectDNS {
+		return rules
+	}
+
+	sites := make([]routeRule, 0, len(p.Sites))
+	for _, s := range p.Sites {
+		if s.Via == "deny" {
+			continue
+		}
+		sites = append(sites, s)
+	}
+	sort.SliceStable(sites, func(i, j int) bool {
+		if len(sites[i].Match) != len(sites[j].Match) {
+			return len(sites[i].Match) > len(sites[j].Match)
+		}
+		return !sites[i].Suffix && sites[j].Suffix
+	})
+	for _, s := range sites {
+		key := "domain"
+		if s.Suffix {
+			key = "domain_suffix"
+		}
+		targetServer := "private-dns"
+		if s.Via == "direct" {
+			targetServer = "direct-dns"
+		}
+		rules = append(rules, obj{key: []string{strings.ToLower(s.Match)}, "action": "route", "server": targetServer})
+	}
+
+	rules = append(rules, obj{"domain_suffix": append([]string(nil), protectedProxySuffixes...), "action": "route", "server": "private-dns"})
+
+	seedSet := make(map[string]bool)
+	addSeeds := func(list []string) {
+		for _, d := range list {
+			seedSet[d] = true
+		}
+	}
+	if p.hasDirectBrowser() {
+		addSeeds(domesticDirectSuffixes)
+	}
+	for _, a := range p.Apps {
+		if a.Via == "direct" {
+			if seeds, ok := directAppDomainSeeds[strings.ToLower(a.Match)]; ok {
+				addSeeds(seeds)
+			}
+		}
+	}
+	for _, s := range sites {
+		if s.Via != "direct" {
+			continue
+		}
+		m := strings.ToLower(s.Match)
+		for base, cdns := range pairedDirectSiteCDNs {
+			if m == base || strings.HasSuffix(m, "."+base) {
+				addSeeds(cdns)
+			}
+		}
+	}
+	if len(seedSet) > 0 {
+		collected := make([]string, 0, len(seedSet))
+		for d := range seedSet {
+			collected = append(collected, d)
+		}
+		sort.Strings(collected)
+		rules = append(rules, obj{"domain_suffix": collected, "action": "route", "server": "direct-dns"})
+	}
+	return rules
+}
+
 func (p profile) validate() error {
 	if p.Mode != flavor || p.Port < 1 || p.Port > 65535 || !validAddress(p.Host) {
 		return invalid
@@ -114,6 +283,9 @@ func (p profile) validate() error {
 		}
 	}
 	if len(p.Uplink) > 256 || strings.ContainsAny(p.Uplink, "\r\n\x00") || p.Index < 0 {
+		return invalid
+	}
+	if p.DirectDNS != "" && !validDirectDNS(p.DirectDNS) {
 		return invalid
 	}
 	if p.Mode == "tls" {

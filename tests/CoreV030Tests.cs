@@ -101,7 +101,7 @@ static class CoreV030Tests
             var names = doc.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(s => s, StringComparer.Ordinal).ToArray();
             string[] expected = new[]
             {
-                "Mode", "Host", "Port", "Address", "DNS", "PrivateKey", "PublicKey", "PresharedKey",
+                "Mode", "Host", "Port", "Address", "DNS", "DirectDNS", "PrivateKey", "PublicKey", "PresharedKey",
                 "MTU", "Keepalive", "Parameters", "User", "HostKey", "SSHKey",
                 "TlsSni", "TlsCertSha256", "TlsPskHex", "TlsMinIdle", "TlsMaxIdle",
                 "TlsIdleTimeoutSec", "TlsPaddingMin", "TlsPaddingMax",
@@ -831,19 +831,20 @@ static class CoreV030Tests
         var drop = new SessionSnapshot("FAULT", "连接异常", "primary", "tls", -1, false, true, true);
 
         // New TrayAlertState API (even with healthy in between!).
+        long fireAt = 1_000 + TrayAlertGate.PersistMs;
         var state = TrayAlertState.Initial;
         check(!TrayAlertGate.ShouldShow(dnsFail, 1_000, ref state), "v030 R7 tray degraded start");
-        check(TrayAlertGate.ShouldShow(dnsFail, 9_000, ref state), "v030 R7 tray degraded fires at 8s");
-        check(!TrayAlertGate.ShouldShow(healthy, 9_500, ref state), "v030 R7 tray healthy clears fault timer");
-        check(TrayAlertGate.ShouldShow(drop, 9_502, ref state), "v030 R7 UnexpectedDrop bypasses normal degraded cooldown");
-        check(!TrayAlertGate.ShouldShow(drop, 10_000, ref state), "v030 R7 repeat UnexpectedDrop obeys own cooldown");
-        check(TrayAlertGate.ShouldShow(drop, 9_502 + TrayAlertGate.CooldownMs, ref state), "v030 R7 UnexpectedDrop re-alerts after own cooldown");
+        check(TrayAlertGate.ShouldShow(dnsFail, fireAt, ref state), "v030 R7 tray degraded fires at PersistMs");
+        check(!TrayAlertGate.ShouldShow(healthy, fireAt + 500, ref state), "v030 R7 tray healthy clears fault timer");
+        check(TrayAlertGate.ShouldShow(drop, fireAt + 502, ref state), "v030 R7 UnexpectedDrop bypasses normal degraded cooldown");
+        check(!TrayAlertGate.ShouldShow(drop, fireAt + 1_000, ref state), "v030 R7 repeat UnexpectedDrop obeys own cooldown");
+        check(TrayAlertGate.ShouldShow(drop, fireAt + 502 + TrayAlertGate.CooldownMs, ref state), "v030 R7 UnexpectedDrop re-alerts after own cooldown");
 
         // Legacy 4-arg overload: immediate drop 2ms after normal warning fires!
         long fs = long.MinValue, lw = long.MinValue;
         check(!TrayAlertGate.ShouldShow(dnsFail, 1_000, ref fs, ref lw), "v030 R7 legacy degraded start");
-        check(TrayAlertGate.ShouldShow(dnsFail, 9_000, ref fs, ref lw), "v030 R7 legacy degraded fires");
-        check(TrayAlertGate.ShouldShow(drop, 9_002, ref fs, ref lw), "v030 R7 legacy UnexpectedDrop 2ms after normal warning fires");
+        check(TrayAlertGate.ShouldShow(dnsFail, fireAt, ref fs, ref lw), "v030 R7 legacy degraded fires");
+        check(TrayAlertGate.ShouldShow(drop, fireAt + 2, ref fs, ref lw), "v030 R7 legacy UnexpectedDrop 2ms after normal warning fires");
     }
 
     static void VerifyR11DnsDiagnostics(Action<bool, string> check)

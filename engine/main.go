@@ -57,15 +57,23 @@ func (p profile) config(tunEnabled bool) obj {
 	if p.Mode == "tcp" || p.Mode == "tls" {
 		resolver = obj{"type": "tls", "tag": "private-dns", "server": "1.1.1.1", "server_port": 853, "detour": "proxy", "tls": obj{"enabled": true, "server_name": "one.one.one.one"}}
 	}
+	useDirectDNS := p.DirectDNS != "" && p.Uplink != ""
+	dnsServers := []obj{resolver, {"type": "local", "tag": "lan-dns"}}
+	if useDirectDNS {
+		dnsServers = append(dnsServers, obj{
+			"type":        "udp",
+			"tag":         "direct-dns",
+			"server":      p.DirectDNS,
+			"server_port": 53,
+			"detour":      "direct",
+		})
+	}
 	config := obj{
 		"log": obj{"disabled": true},
 		"dns": obj{
-			"servers": []obj{resolver, {"type": "local", "tag": "lan-dns"}},
-			"rules": []obj{
-				{"domain_suffix": []string{"localhost", "home.arpa", "local", "lan", "in-addr.arpa", "ip6.arpa"}, "action": "route", "server": "lan-dns"},
-				{"domain_regex": []string{`^[^.]+\.?$`}, "action": "route", "server": "lan-dns"},
-			},
-			"final": "private-dns", "strategy": "ipv4_only", "reverse_mapping": true,
+			"servers": dnsServers,
+			"rules":   p.dnsRules(useDirectDNS),
+			"final":   "private-dns", "strategy": "ipv4_only", "reverse_mapping": true,
 		},
 		"outbounds": []obj{directOut, lanDirectOut},
 		"route": obj{"rules": p.routes(), "final": p.Default, "auto_detect_interface": false,

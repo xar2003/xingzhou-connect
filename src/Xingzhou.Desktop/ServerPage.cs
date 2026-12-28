@@ -64,7 +64,7 @@ public partial class Shell
         bool memberLoading = false;
         string? memberError = null;
         int memberRequestGen = 0;
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.7.0";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.7.1";
 
         void ResetMembers()
         {
@@ -497,7 +497,7 @@ public partial class Shell
                     Label("成员与副机凭据（熟人合租）", 15, Ink, true),
                     Badge("需服务端 0.7.0", "#AA6B00", "#FFF2DA"));
                 var upgradeBody = Label(
-                    $"当前 AnyTLS 服务端版本为 {r.Version}。点击下方「更新服务」原地升级至 0.7.0（保留原证书与主密钥，现有客户端零重配）即可启用多设备独立凭据签发与零中断一键吊销。",
+                    $"当前 AnyTLS 服务端版本为 {r.Version}。点击下方「更新服务」原地升级至 {bundle}（保留原证书与主密钥，现有客户端零重配）即可启用多设备独立凭据签发与零中断一键吊销。",
                     12.8, Muted);
                 var upgradeCard = PanelCard(Stack(upgradeHeader, Gap(0, 6), upgradeBody), 14, "#FFFBF2", 14);
                 upgradeCard.BorderBrush = BrushOf("#F0D6A8");
@@ -719,7 +719,7 @@ public partial class Shell
                 else
                 {
                     details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
+                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                     AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                     Say("检查会临时上传校验程序，不安装服务。");
                 }

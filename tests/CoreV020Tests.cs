@@ -458,22 +458,23 @@ static class CoreV020Tests
         long faultSince = long.MinValue, lastWarn = long.MinValue;
         check(!TrayAlertGate.IsAlerting(healthy) && TrayAlertGate.IsAlerting(dnsFail), "v020 TrayAlertGate.IsAlerting");
 
-        // < 8s suppressed
+        // < PersistMs suppressed
+        long fireAt = 1_000 + TrayAlertGate.PersistMs;
         check(!TrayAlertGate.ShouldShow(dnsFail, 1_000, ref faultSince, ref lastWarn), "v020 alert start suppressed (0ms)");
-        check(!TrayAlertGate.ShouldShow(dnsFail, 8_999, ref faultSince, ref lastWarn), "v020 alert <8s suppressed (7999ms)");
+        check(!TrayAlertGate.ShouldShow(dnsFail, fireAt - 1, ref faultSince, ref lastWarn), "v020 alert <PersistMs suppressed");
 
-        // >= 8s fires once
-        check(TrayAlertGate.ShouldShow(dnsFail, 9_000, ref faultSince, ref lastWarn), "v020 alert >=8s fires");
-        check(!TrayAlertGate.ShouldShow(dnsFail, 9_001, ref faultSince, ref lastWarn), "v020 alert fires only once");
-        check(!TrayAlertGate.ShouldShow(dnsFail, 9_000 + TrayAlertGate.CooldownMs - 1, ref faultSince, ref lastWarn), "v020 alert suppressed during 300s cooldown");
-        check(TrayAlertGate.ShouldShow(dnsFail, 9_000 + TrayAlertGate.CooldownMs, ref faultSince, ref lastWarn), "v020 alert re-fires after 300s cooldown");
+        // >= PersistMs fires once
+        check(TrayAlertGate.ShouldShow(dnsFail, fireAt, ref faultSince, ref lastWarn), "v020 alert >=PersistMs fires");
+        check(!TrayAlertGate.ShouldShow(dnsFail, fireAt + 1, ref faultSince, ref lastWarn), "v020 alert fires only once");
+        check(!TrayAlertGate.ShouldShow(dnsFail, fireAt + TrayAlertGate.CooldownMs - 1, ref faultSince, ref lastWarn), "v020 alert suppressed during 300s cooldown");
+        check(TrayAlertGate.ShouldShow(dnsFail, fireAt + TrayAlertGate.CooldownMs, ref faultSince, ref lastWarn), "v020 alert re-fires after 300s cooldown");
 
         // Recovery resets persistence timer
-        long t = 9_000 + TrayAlertGate.CooldownMs + TrayAlertGate.CooldownMs;
+        long t = fireAt + TrayAlertGate.CooldownMs + TrayAlertGate.CooldownMs;
         check(!TrayAlertGate.ShouldShow(healthy, t, ref faultSince, ref lastWarn) && faultSince == long.MinValue, "v020 recovery resets faultSinceMs");
-        check(!TrayAlertGate.ShouldShow(dnsFail, t + 1_000, ref faultSince, ref lastWarn), "v020 fresh fault after recovery starts new 8s window");
-        check(!TrayAlertGate.ShouldShow(dnsFail, t + 8_999, ref faultSince, ref lastWarn), "v020 fresh fault <8s suppressed");
-        check(TrayAlertGate.ShouldShow(dnsFail, t + 9_000, ref faultSince, ref lastWarn), "v020 fresh fault >=8s fires");
+        check(!TrayAlertGate.ShouldShow(dnsFail, t + 1_000, ref faultSince, ref lastWarn), "v020 fresh fault after recovery starts new PersistMs window");
+        check(!TrayAlertGate.ShouldShow(dnsFail, t + fireAt - 1, ref faultSince, ref lastWarn), "v020 fresh fault <PersistMs suppressed");
+        check(TrayAlertGate.ShouldShow(dnsFail, t + fireAt, ref faultSince, ref lastWarn), "v020 fresh fault >=PersistMs fires");
 
         // Immediate alert on UnexpectedDrop (respecting cooldown)
         long fs2 = long.MinValue, lw2 = long.MinValue;

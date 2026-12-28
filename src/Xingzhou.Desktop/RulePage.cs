@@ -92,12 +92,14 @@ public partial class Shell
             }
         }
 
-        // ---- Top Header Tools: Preset / Import Rules / Export Rules / Sync All Nodes ----
+        // ---- Top Header Tools: Preset / Domestic Direct / Import Rules / Export Rules / Sync All Nodes ----
         Button presetBtn = Btn("载入常用预设", () => { });
+        Button domesticPresetBtn = Btn("国内直连预设", () => { });
         Button importRulesBtn = Btn("导入规则", () => { });
         Button exportRulesBtn = Btn("导出规则", () => { });
         Button syncAllBtn = Btn("同步到全部节点", () => { });
         presetBtn.ToolTip = "补充常见国内直连应用（微信、QQ、腾讯会议、钉钉等）与浏览器按网站预设，不覆盖已有规则";
+        domesticPresetBtn.ToolTip = "一键添加 B 站、抖音、淘宝、京东、小红书、知乎及核心静态/视频 CDN 为直连，并自动走本地直连 DNS 解析，不覆盖已有规则。";
         importRulesBtn.ToolTip = "导入行舟分流规则包 (.json)，仅包含默认出口、应用与网站分流规则，不含任何服务器地址或密钥";
         exportRulesBtn.ToolTip = "仅导出当前草稿的默认出口、应用与网站分流规则（xingzhou-rules/v1），绝不包含服务器地址或密钥";
         syncAllBtn.IsEnabled = nodes.Count > 1 && !busy;
@@ -105,10 +107,20 @@ public partial class Shell
             ? $"将当前草稿的分流规则同步到全部 {nodes.Count} 个节点"
             : "保存 2 个及以上节点后，可将规则一键同步到全部节点";
         AutomationProperties.SetName(presetBtn, "载入常用预设");
+        AutomationProperties.SetName(domesticPresetBtn, "国内直连预设");
         AutomationProperties.SetName(importRulesBtn, "导入规则");
         AutomationProperties.SetName(exportRulesBtn, "导出规则");
         AutomationProperties.SetName(syncAllBtn, "同步到全部节点");
-        AddActions(Tools, presetBtn, importRulesBtn, exportRulesBtn, syncAllBtn);
+        var headerToolBtns = new[] { presetBtn, domesticPresetBtn, importRulesBtn, exportRulesBtn, syncAllBtn };
+        foreach (var toolBtn in headerToolBtns)
+        {
+            toolBtn.FontSize = 13.5;
+            toolBtn.MinHeight = 35;
+            toolBtn.Padding = new Thickness(11, 5, 11, 5);
+        }
+        AddActions(Tools, headerToolBtns);
+        foreach (var toolBtn in headerToolBtns)
+            toolBtn.Margin = new Thickness(6, 0, 0, 0);
 
         // ---- Policy Defaults Strip ----
         var fallback = Dropdown(["节点", "直连"], defaultVia == "direct" ? 1 : 0);
@@ -1118,6 +1130,20 @@ public partial class Shell
             sites.Clear(); sites.AddRange(updated.Sites);
             RenderRows();
             Say($"已补充 {addedApps} 个应用、{addedSites} 个网站预设（点击保存生效）。");
+        });
+
+        domesticPresetBtn.Click += (_, _) => Try(() =>
+        {
+            var (updated, addedSites) = RulePresets.ApplyDomesticDirect(BuildDraft());
+            if (addedSites == 0)
+            {
+                Say("国内常用站点与 CDN 预设均已在当前规则中，无需重复添加。");
+                return;
+            }
+            PushUndo();
+            sites.Clear(); sites.AddRange(updated.Sites);
+            RenderRows();
+            Say($"已补充 {addedSites} 条国内直连与 CDN 规则（本地 DNS 直连解析，点击保存生效）。");
         });
 
         importRulesBtn.Click += (_, _) => Try(() =>

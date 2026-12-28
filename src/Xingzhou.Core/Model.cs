@@ -7,7 +7,7 @@ public enum Protocol { WireGuard, AmneziaWG, Tcp, AnyTls }
 public sealed record Rule(string Match, string Via, bool Suffix = false);
 public sealed record RoutePreview(string Via, string TargetLabel, string Reason);
 public sealed record LanSegment(string AdapterName, string IpAddress, int PrefixLength, string SubnetCidr);
-public sealed record Adapter(string Name, string Source, int Index, string Id)
+public sealed record Adapter(string Name, string Source, int Index, string Id, string DirectDns = "")
 {
     public override string ToString() => Name + "  ·  " + Source;
 
@@ -17,6 +17,21 @@ public sealed record Adapter(string Name, string Source, int Index, string Id)
         name.Equals("XingzhouConnect", StringComparison.OrdinalIgnoreCase) ||
         VirtualNicPattern.IsMatch(name) ||
         VirtualNicPattern.IsMatch(description);
+
+    internal static string PickPhysicalDirectDns(IEnumerable<IPAddress> dnsAddresses)
+    {
+        foreach (var ip in dnsAddresses)
+        {
+            if (ip.AddressFamily != AddressFamily.InterNetwork) continue;
+            string ipStr = ip.ToString();
+            if (!Validation.IsV4(ipStr)) continue;
+            var b = ip.GetAddressBytes();
+            if (b[0] == 172 && b[1] == 31 && b[2] == 254 && b[3] <= 3) continue;
+            if (b[0] == 172 && b[1] == 30 && b[2] == 255 && b[3] is >= 4 and <= 7) continue;
+            return ipStr;
+        }
+        return "";
+    }
 
     public static Adapter[] List()
     {
@@ -31,11 +46,12 @@ public sealed record Adapter(string Name, string Source, int Index, string Id)
                 var p = nic.GetIPProperties();
                 if (!p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
                 int index = p.GetIPv4Properties().Index;
+                string directDns = PickPhysicalDirectDns(p.DnsAddresses);
                 foreach (var a in p.UnicastAddresses)
                 {
                     var ip = a.Address;
                     if (ip.AddressFamily != AddressFamily.InterNetwork || !Validation.IsV4(ip.ToString())) continue;
-                    items.Add(new(nic.Name, ip.ToString(), index, nic.Id));
+                    items.Add(new(nic.Name, ip.ToString(), index, nic.Id, directDns));
                 }
             }
             catch (NetworkInformationException) { }
@@ -202,6 +218,7 @@ public sealed record Node
             Port,
             Address,
             DNS,
+            DirectDNS = nic?.DirectDns ?? "",
             PrivateKey,
             PublicKey,
             PresharedKey,

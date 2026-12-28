@@ -4,7 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/dialer"
@@ -14,9 +19,11 @@ import (
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
+	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -677,5 +684,317 @@ func verifyEcho(t *testing.T, p profile, datagram bool) {
 		if string(b[:n]) != "echo" {
 			t.Fatal("packet mismatch")
 		}
+	}
+}
+
+func makeFlavorTestProfile(t *testing.T) profile {
+	t.Helper()
+	p := profile{
+		Mode:    flavor,
+		Host:    "198.51.100.42",
+		Port:    51820,
+		DNS:     "1.1.1.1",
+		Default: "proxy",
+		Uplink:  "Ethernet",
+		Source:  "192.0.2.10",
+		Index:   1,
+	}
+	switch flavor {
+	case "wg", "awg":
+		client, err := ecdh.X25519().GenerateKey(rand.Reader)
+		labOK(t, err)
+		server, err := ecdh.X25519().GenerateKey(rand.Reader)
+		labOK(t, err)
+		p.Address = "10.99.0.2"
+		p.PrivateKey = base64.StdEncoding.EncodeToString(client.Bytes())
+		p.PublicKey = base64.StdEncoding.EncodeToString(server.PublicKey().Bytes())
+		p.MTU = 1380
+		p.Keepalive = 25
+		if flavor == "awg" {
+			p.Parameters = map[string]string{"h1": "301", "h2": "302", "h3": "303", "h4": "304", "s1": "8", "s2": "8"}
+		}
+	case "tcp":
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		labOK(t, err)
+		sshPub, err := ssh.NewPublicKey(pub)
+		labOK(t, err)
+		block, err := ssh.MarshalPrivateKey(priv, "")
+		labOK(t, err)
+		p.Port = 22
+		p.User = "fixture"
+		p.HostKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+		p.SSHKey = string(pem.EncodeToMemory(block))
+	case "tls":
+		p.Port = 443
+		p.TlsSni = "node-01.xingzhou.internal"
+		p.TlsCertSha256 = strings.Repeat("AB", 32)
+		p.TlsPskHex = strings.Repeat("cd", 32)
+		p.TlsMinIdle = 0
+		p.TlsMaxIdle = 4
+		p.TlsIdleTimeoutSec = 90
+		p.TlsPaddingMin = 16
+		p.TlsPaddingMax = 64
+	default:
+		t.Fatalf("unexpected flavor %q", flavor)
+	}
+	return p
+}
+
+func resolveDNSRule(t *testing.T, dnsCfg obj, qname string) string {
+	t.Helper()
+	name := strings.ToLower(qname)
+	for _, rule := range dnsCfg["rules"].([]obj) {
+		if suffixes, ok := rule["domain_suffix"].([]string); ok {
+			for _, s := range suffixes {
+				s = strings.ToLower(s)
+				if name == s || strings.HasSuffix(name, "."+s) {
+					return rule["server"].(string)
+				}
+			}
+		}
+		if domains, ok := rule["domain"].([]string); ok {
+			for _, d := range domains {
+				if name == strings.ToLower(d) {
+					return rule["server"].(string)
+				}
+			}
+		}
+		if patterns, ok := rule["domain_regex"].([]string); ok {
+			for _, pat := range patterns {
+				if regexp.MustCompile(pat).MatchString(name) {
+					return rule["server"].(string)
+				}
+			}
+		}
+	}
+	return dnsCfg["final"].(string)
+}
+
+func TestVersionAndDirectDNSValidation(t *testing.T) {
+	if version != "0.7.1" {
+		t.Fatalf("version=%q want 0.7.1", version)
+	}
+	base := makeFlavorTestProfile(t)
+	for _, good := range []string{"", "192.168.1.1", "223.5.5.5", "10.0.0.1", "172.30.255.3", "172.30.255.8", "172.31.254.4"} {
+		q := base
+		q.DirectDNS = good
+		if err := q.validate(); err != nil {
+			t.Fatalf("valid DirectDNS %q rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"127.0.0.1", "127.0.0.53",
+		"169.254.1.1", "169.254.169.254",
+		"172.31.254.0", "172.31.254.1", "172.31.254.2", "172.31.254.3",
+		"172.30.255.4", "172.30.255.5", "172.30.255.6", "172.30.255.7",
+		"0.0.0.0", "0.1.2.3",
+		"224.0.0.1", "239.255.255.250", "255.255.255.255",
+		"invalid", "::1", "2001:4860:4860::8888", "223.5.5.5\n",
+	} {
+		q := base
+		q.DirectDNS = bad
+		if q.validate() == nil {
+			t.Fatalf("invalid DirectDNS %q accepted", bad)
+		}
+	}
+	raw, err := json.Marshal(struct {
+		profile
+		DirectDNS string
+	}{profile: base, DirectDNS: "223.5.5.5"})
+	labOK(t, err)
+	decoded, err := readProfile(raw)
+	labOK(t, err)
+	if decoded.DirectDNS != "223.5.5.5" {
+		t.Fatalf("decoded DirectDNS=%q want 223.5.5.5", decoded.DirectDNS)
+	}
+}
+
+func TestDirectDNSConfigLegacyRegressionAndSingBoxCreate(t *testing.T) {
+	base := makeFlavorTestProfile(t)
+
+	// Legacy empty DirectDNS -> exact 2 DNS servers and 2 rules.
+	legacy := base
+	legacy.DirectDNS = ""
+	legacyDNS := legacy.config(false)["dns"].(obj)
+	if got := len(legacyDNS["servers"].([]obj)); got != 2 {
+		t.Fatalf("legacy servers=%d want 2", got)
+	}
+	if got := len(legacyDNS["rules"].([]obj)); got != 2 {
+		t.Fatalf("legacy rules=%d want 2", got)
+	}
+	if legacyDNS["final"] != "private-dns" {
+		t.Fatalf("legacy final=%v want private-dns", legacyDNS["final"])
+	}
+
+	// Non-empty DirectDNS without Uplink -> stays pure legacy (no TUN loop risk).
+	noUplink := base
+	noUplink.DirectDNS = "192.0.2.53"
+	noUplink.Uplink = ""
+	noUplinkDNS := noUplink.config(false)["dns"].(obj)
+	if got := len(noUplinkDNS["servers"].([]obj)); got != 2 {
+		t.Fatalf("no-uplink servers=%d want 2", got)
+	}
+	if got := len(noUplinkDNS["rules"].([]obj)); got != 2 {
+		t.Fatalf("no-uplink rules=%d want 2", got)
+	}
+
+	// Real sing-box v1.14.10 box.New check with DirectDNS + Uplink + Source.
+	active := base
+	active.DirectDNS = "192.0.2.53"
+	active.Uplink = "Ethernet"
+	active.Source = "192.0.2.10"
+	active.Apps = []routeRule{{"msedge.exe", "direct", false}}
+	active.Sites = []routeRule{{"example.org", "direct", true}, {"app.example.org", "proxy", false}}
+	labOK(t, active.validate())
+
+	activeDNS := active.config(false)["dns"].(obj)
+	servers := activeDNS["servers"].([]obj)
+	if len(servers) != 3 || servers[2]["tag"] != "direct-dns" || servers[2]["server"] != "192.0.2.53" {
+		t.Fatalf("unexpected direct-dns server list: %#v", servers)
+	}
+	if activeDNS["final"] != "private-dns" {
+		t.Fatalf("active final=%v want private-dns", activeDNS["final"])
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	core, err := create(ctx, active, false)
+	labOK(t, err)
+	defer core.Close()
+}
+
+func TestDirectDNSRulePrecedence(t *testing.T) {
+	base := makeFlavorTestProfile(t)
+	base.DirectDNS = "192.0.2.53"
+	base.Uplink = "Ethernet"
+	base.Source = "192.0.2.10"
+
+	// 1. Site rule specificity + protected AI/Dev + direct browser domestic seeds + final fail-closed.
+	p := base
+	p.Apps = []routeRule{{"msedge.exe", "direct", false}}
+	p.Sites = []routeRule{
+		{"example.org", "direct", true},
+		{"app.example.org", "proxy", false},
+		{"sub.cn", "proxy", true},
+		{"blocked.example.net", "deny", false},
+		{"proxy.example.net", "proxy", true},
+		{"direct.example.net", "direct", false},
+	}
+	dnsCfg := p.config(false)["dns"].(obj)
+	cases := []struct {
+		domain string
+		want   string
+	}{
+		// LAN & single-label
+		{"router.local", "lan-dns"},
+		{"printer.home.arpa", "lan-dns"},
+		{"nas", "lan-dns"},
+		{"nas.", "lan-dns"},
+		// Site specificity
+		{"app.example.org", "private-dns"},
+		{"other.example.org", "direct-dns"},
+		{"direct.example.net", "direct-dns"},
+		{"other.example.net", "private-dns"},
+		{"api.sub.cn", "private-dns"},
+		// Protected AI/Dev domains stay on private-dns even with direct browser
+		{"openai.com", "private-dns"},
+		{"api.openai.com", "private-dns"},
+		{"chatgpt.com", "private-dns"},
+		{"claude.ai", "private-dns"},
+		{"google.com", "private-dns"},
+		{"www.googleapis.com", "private-dns"},
+		{"github.com", "private-dns"},
+		{"antigravity.google", "private-dns"},
+		// Domestic seeds for direct browser
+		{"bilibili.com", "direct-dns"},
+		{"www.bilibili.com", "direct-dns"},
+		{"i0.hdslb.com", "direct-dns"},
+		{"service.cn", "direct-dns"},
+		// Unknown domain falls through to private-dns (zero leak)
+		{"unknown-service.example.com", "private-dns"},
+	}
+	for _, tc := range cases {
+		if got := resolveDNSRule(t, dnsCfg, tc.domain); got != tc.want {
+			t.Errorf("direct-browser %s -> %s, want %s", tc.domain, got, tc.want)
+		}
+	}
+	// Deny site rule must not emit a DNS rule.
+	for _, r := range dnsCfg["rules"].([]obj) {
+		for _, k := range []string{"domain", "domain_suffix"} {
+			if vals, ok := r[k].([]string); ok && slices.Contains(vals, "blocked.example.net") {
+				t.Fatalf("deny site rule leaked into DNS rules: %#v", r)
+			}
+		}
+	}
+
+	// 2. Equal-length exact before wildcard when calling dnsRules directly.
+	eq := base
+	eq.Sites = []routeRule{
+		{"same.example.org", "direct", true},
+		{"same.example.org", "proxy", false},
+	}
+	eqDNS := eq.config(false)["dns"].(obj)
+	if got := resolveDNSRule(t, eqDNS, "same.example.org"); got != "private-dns" {
+		t.Fatalf("exact rule did not beat equal-length suffix rule: got %s", got)
+	}
+	if got := resolveDNSRule(t, eqDNS, "sub.same.example.org"); got != "direct-dns" {
+		t.Fatalf("suffix rule did not match subdomain: got %s", got)
+	}
+
+	// 3. Explicit user direct override on a protected domain wins.
+	ov := base
+	ov.Apps = []routeRule{{"chrome.exe", "direct", false}}
+	ov.Sites = []routeRule{{"chatgpt.com", "direct", true}}
+	ovDNS := ov.config(false)["dns"].(obj)
+	if got := resolveDNSRule(t, ovDNS, "chatgpt.com"); got != "direct-dns" {
+		t.Fatalf("explicit direct override failed: got %s", got)
+	}
+	if got := resolveDNSRule(t, ovDNS, "openai.com"); got != "private-dns" {
+		t.Fatalf("unoverridden protected domain leaked: got %s", got)
+	}
+
+	// 4. Direct site paired CDN seed without direct browser.
+	bili := base
+	bili.Sites = []routeRule{{"bilibili.com", "direct", true}}
+	biliDNS := bili.config(false)["dns"].(obj)
+	for _, d := range []string{"bilibili.com", "www.bilibili.com", "hdslb.com", "i0.hdslb.com", "bilivideo.com", "bilivideo.cn", "biliapi.net"} {
+		if got := resolveDNSRule(t, biliDNS, d); got != "direct-dns" {
+			t.Errorf("paired bilibili CDN %s -> %s, want direct-dns", d, got)
+		}
+	}
+	if got := resolveDNSRule(t, biliDNS, "baidu.com"); got != "private-dns" {
+		t.Errorf("unrelated domestic domain %s leaked to %s without direct browser", "baidu.com", got)
+	}
+
+	// 5. Direct desktop app seed (weixin.exe) without direct browser.
+	wx := base
+	wx.Apps = []routeRule{{"weixin.exe", "direct", false}}
+	wxDNS := wx.config(false)["dns"].(obj)
+	for _, d := range []string{"weixin.qq.com", "wx.qq.com", "wechat.com", "weixin.com", "qpic.cn", "qq.com"} {
+		if got := resolveDNSRule(t, wxDNS, d); got != "direct-dns" {
+			t.Errorf("weixin seed %s -> %s, want direct-dns", d, got)
+		}
+	}
+	if got := resolveDNSRule(t, wxDNS, "unknown.example.com"); got != "private-dns" {
+		t.Errorf("unknown domain leaked to %s", got)
+	}
+
+	// 6. No direct browser / no seeded app / no paired CDN -> no direct-dns suffix seed rule emitted.
+	minimal := base
+	minimalDNS := minimal.config(false)["dns"].(obj)
+	for _, r := range minimalDNS["rules"].([]obj) {
+		if r["server"] == "direct-dns" {
+			t.Fatalf("unexpected direct-dns rule in minimal proxy profile: %#v", r)
+		}
+	}
+	// 7. Default == "direct" enables domestic direct seeds while keeping AI/Dev protected.
+	dd := base
+	dd.Default = "direct"
+	ddDNS := dd.config(false)["dns"].(obj)
+	if got := resolveDNSRule(t, ddDNS, "bilibili.com"); got != "direct-dns" {
+		t.Errorf("default=direct bilibili.com -> %s, want direct-dns", got)
+	}
+	if got := resolveDNSRule(t, ddDNS, "openai.com"); got != "private-dns" {
+		t.Errorf("default=direct openai.com -> %s, want private-dns", got)
 	}
 }

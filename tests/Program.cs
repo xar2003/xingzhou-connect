@@ -181,6 +181,8 @@ await CoreV060Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.6.0 zero-trust updater, connection-aware dual-source, signing, staging & rollback ({assertions})");
 await CoreV070Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.0 multi-member TLS SSH orchestration, allowlist, label encoding & validation ({assertions})");
+await CoreV071Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.7.1 DirectDNS discovery, domestic direct preset, TrayAlertGate 16s & shutdown ctrl ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

@@ -27,8 +27,41 @@ public static class RulePresets
         new("oaiusercontent.com", "proxy", true)
     ];
 
+    static readonly Rule[] DomesticDirectSitesData =
+    [
+        new("bilibili.com", "direct", true),
+        new("hdslb.com", "direct", true),
+        new("bilivideo.com", "direct", true),
+        new("bilivideo.cn", "direct", true),
+        new("biliapi.net", "direct", true),
+        new("taobao.com", "direct", true),
+        new("tmall.com", "direct", true),
+        new("alicdn.com", "direct", true),
+        new("aliyun.com", "direct", true),
+        new("jd.com", "direct", true),
+        new("360buyimg.com", "direct", true),
+        new("douyin.com", "direct", true),
+        new("douyinvod.com", "direct", true),
+        new("byteimg.com", "direct", true),
+        new("xiaohongshu.com", "direct", true),
+        new("xhscdn.com", "direct", true),
+        new("baidu.com", "direct", true),
+        new("bdstatic.com", "direct", true),
+        new("zhihu.com", "direct", true),
+        new("zhimg.com", "direct", true),
+        new("qq.com", "direct", true),
+        new("gtimg.com", "direct", true),
+        new("weibo.com", "direct", true),
+        new("weibocdn.com", "direct", true),
+        new("npmmirror.com", "direct", true),
+        new("speedtest.cn", "direct", true),
+        new("mirrors.tuna.tsinghua.edu.cn", "direct", true),
+        new("mirrors.ustc.edu.cn", "direct", true)
+    ];
+
     public static Rule[] StarterApps => [.. StarterAppsData];
     public static Rule[] StarterSites => [.. StarterSitesData];
+    public static Rule[] DomesticDirectSites => [.. DomesticDirectSitesData];
 
     public static (Node Updated, int AddedApps, int AddedSites) ApplyStarter(Node node, bool overwriteExisting = false)
     {
@@ -87,5 +120,40 @@ public static class RulePresets
         };
         Validation.Rules(updated);
         return (updated, addedApps, addedSites);
+    }
+
+    public static (Node Updated, int AddedSites) ApplyDomesticDirect(Node node, bool overwriteExisting = false)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        var sites = new List<Rule>(node.Sites);
+        var siteIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sites.Count; i++)
+            siteIndex.TryAdd(sites[i].Match, i);
+
+        int addedSites = 0;
+        foreach (var rule in DomesticDirectSitesData)
+        {
+            if (siteIndex.TryGetValue(rule.Match, out int existingIdx))
+            {
+                if (overwriteExisting && sites[existingIdx] != rule)
+                {
+                    sites[existingIdx] = rule;
+                    addedSites++;
+                }
+                continue;
+            }
+            if (sites.Count >= 512) break;
+            siteIndex[rule.Match] = sites.Count;
+            sites.Add(rule);
+            addedSites++;
+        }
+
+        var updated = node with
+        {
+            Sites = [.. sites]
+        };
+        Validation.Rules(updated);
+        return (updated, addedSites);
     }
 }

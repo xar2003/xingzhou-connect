@@ -40,18 +40,22 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.7.0`)
+## Key Capabilities (`v0.7.1`)
 
-- **Multi-Device / Trusted-Circle Independent Credential Issuance & Zero-Downtime One-Click Revocation (`0.7.0`)**:
-  - Manage up to **16 active independent 32B PSK member credentials** right from **Server Deployment (服务器部署)** on any `0.7.0` AnyTLS server (standard `tls-nodes.json`, compatible with `0.5.0` / `0.6.0` / `0.7.0` clients).
+- **Direct Split DNS, 1-Click Domestic Preset & False-Alert Suppression (`0.7.1`)**:
+  - **Direct Split DNS (`direct-dns`)**: automatically uses the physical uplink adapter's real local DNS for direct sites, `.cn`, and major domestic sites/CDNs — eliminating cross-border resolution latency and overseas CDN mismatches. All proxied, AI/developer, and unknown domains stay 100% forced through in-tunnel `1.1.1.1:853` with zero DNS leaks.
+  - **1-Click Domestic Direct Preset (`国内直连预设`)**: adds Bilibili, Douyin, Taobao, JD, Xiaohongshu, Zhihu, and core static/video CDNs as direct rules (without overwriting existing rules), solving browser `web`-mode mismatches where main pages go direct while media CDNs detour through the proxy.
+  - **Noise & Shutdown Alert Suppression**: single transient probe timeouts no longer trigger false degraded tray balloons (alerts now require ≥16s persistence), and Windows shutdown/reboot exits silently without false unexpected-drop alerts.
+- **Multi-Device / Trusted-Circle Independent Credential Issuance & Zero-Downtime One-Click Revocation (`0.7.0+`)**:
+  - Manage up to **16 active independent 32B PSK member credentials** right from **Server Deployment (服务器部署)** on any `0.7.0+` AnyTLS server (standard `tls-nodes.json`, compatible with `0.5.0` / `0.6.0` / `0.7.0` / `0.7.1` clients).
   - Both issuance and revocation hot-reload over the server's local control socket with **zero downtime** — active connections for the server owner and other members are completely unaffected.
   - **One-time secure handover dialog**: servers never retain plaintext handover copies. Export as `tls-nodes.json`, copy with **60-second SHA-256-guarded auto-clear clipboard** (never wipes unrelated clipboard contents), or import straight into local Windows DPAPI without writing plaintext to disk.
-  - **Zero-privacy-logging stats**: the member panel displays only active session counts and cumulative Tx/Rx bytes — never visited domains or destination IPs. Existing `0.5.0` / `0.6.0` AnyTLS servers upgrade in place with certificates and owner keys preserved.
+  - **Zero-privacy-logging stats**: the member panel displays only active session counts and cumulative Tx/Rx bytes — never visited domains or destination IPs. Existing `0.5.0` / `0.6.0` / `0.7.0` AnyTLS servers upgrade in place with certificates and owner keys preserved.
 - **Zero-Trust ECDSA P-256 Signed Dual-Source Smart Updater (`0.6.0+`)**:
   - Silently checks once every **24 hours** (never auto-downloads, never interrupts active tunnels, never forces a restart), surfacing a subtle emerald `发现新版 x.y.z` badge in the sidebar until the user explicitly clicks **Download & Update**.
   - **Connection-aware smart source routing**: prefers **GitHub Releases** when connected (falling back to the mirror) and prefers the **domestic/custom HTTPS mirror** (`https://dl.xiao.uno/xingzhou/` by default) when disconnected (falling back to GitHub Releases). Users can switch to any community HTTPS mirror or click **Restore Default** at any time.
   - Every manifest (`latest.json` + `latest.json.sig`) is verified against the embedded **ECDSA P-256** public key (`"xingzhou-update/v1\n"` domain separation) before JSON parsing, followed by streaming ZIP SHA-256, full `SHA256SUMS`, and staged `--verify-packages` self-checks. Applies atomically with automatic rollback on failure while preserving all DPAPI profiles and routing rules.
-- **1-Click GUI Server Lifecycle (`xz-server 0.7.0`)**:
+- **1-Click GUI Server Lifecycle (`xz-server 0.7.1`)**:
   - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover, in-place upgrade (preserving certificates and owner PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
 - **Modern Windows Split-Tunneling**:
   - Three clean tabs (Apps / Websites / Running Apps), native Windows `.exe` icon extraction, optional installed-app scanning (`F5`), instant search (`Ctrl+F`), quick add (`Ctrl+N`), multi-step undo (`Ctrl+Z`), clean portable rule export/import (`xingzhou-rules/v1` with zero server/key fields), Chromium Manifest V3 per-site interactive ask prompt, and zero-UAC hot policy reload.
@@ -90,12 +94,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.7.0.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.7.1.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.7.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.7.1.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---

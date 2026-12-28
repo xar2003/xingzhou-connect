@@ -79,12 +79,12 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.7.1",
+            Version: "0.7.2",
             PublishedUtc: "2026-12-28T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.7.1.zip",
+            AssetName: "Xingzhou-Connect-0.7.2.zip",
             AssetSize: 54_630_809,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
-            MinClientVersion: "0.7.0",
+            MinClientVersion: "0.7.1",
             Notes:
             [
                 "优化多成员热更新场景下的 AnyTLS 会话池预热与复用效率",
@@ -94,16 +94,17 @@ public partial class Shell
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.7.0",
+            CurrentVersion: "0.7.1",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
             Warning: null,
             CheckedAtUtc: DateTimeOffset.UtcNow);
         ApplyUpdateCheckResult(sampleUpdateCheck);
+        previewDirectDns = "192.0.2.53";
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.7.0 -> 0.7.1).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.7.1 -> 0.7.2).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -220,7 +221,7 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.7.0",
+            Version = "0.7.1",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -240,7 +241,7 @@ public partial class Shell
             Enabled = true,
             SHA256 = new string('a', 64),
             CertSHA256 = new string('C', 64),
-            Previous = "0.6.0",
+            Previous = "0.7.0",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
             ActiveMembers = 2,
@@ -355,7 +356,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.7.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.7.1", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -368,7 +369,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.6.0",
+                Previous = "0.7.0",
                 PreviousHash = new string('b', 64)
             }
         };

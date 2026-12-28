@@ -550,6 +550,7 @@ public sealed class Engine(Components components)
         long confirmedGen = 0;
 
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        int parentExited = 0;
 
         IEngineProcess? activeChild = null;
         CancellationTokenSource? childCts = null;
@@ -1040,7 +1041,13 @@ public sealed class Engine(Components components)
                     throw new InputError("内核通信异常。");
                 }
 
-                if (!localCts.IsCancellationRequested && !sessionCts.IsCancellationRequested && Volatile.Read(ref currentGen) == gen)
+                if (stop.IsCancellationRequested || localCts.IsCancellationRequested ||
+                    sessionCts.IsCancellationRequested || Volatile.Read(ref parentExited) != 0 ||
+                    Volatile.Read(ref currentGen) != gen)
+                {
+                    try { await errors.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+                }
+                else
                 {
                     await FailPendingSitesForGenAsync(gen, "no_engine");
 #if XZ_LAB
@@ -1056,15 +1063,13 @@ public sealed class Engine(Components components)
                         executionCt: sessionCts.Token);
                     await HandleDecisionOutcomeAsync(decision, gen, localCts);
                 }
-                else
-                {
-                    try { await errors.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-                }
             }
             catch (OperationCanceledException) when (localCts.IsCancellationRequested || sessionCts.IsCancellationRequested) { }
             catch
             {
-                if (!localCts.IsCancellationRequested && !sessionCts.IsCancellationRequested && Volatile.Read(ref currentGen) == gen)
+                if (!stop.IsCancellationRequested && !localCts.IsCancellationRequested &&
+                    !sessionCts.IsCancellationRequested && Volatile.Read(ref parentExited) == 0 &&
+                    Volatile.Read(ref currentGen) == gen)
                 {
                     await StopActiveChildAsync();
                     await FailPendingSitesForGenAsync(0, "no_engine");
@@ -1113,8 +1118,16 @@ public sealed class Engine(Components components)
             using var pipeReader = new StreamReader(commands, Encoding.UTF8, false, 1024, leaveOpen: true);
             while (!sessionCts.IsCancellationRequested)
             {
-                string? cmd = await pipeReader.ReadLineAsync(sessionCts.Token);
-                if (cmd == null) break;
+                string? cmd;
+                try { cmd = await pipeReader.ReadLineAsync(sessionCts.Token); }
+                catch (IOException) { cmd = null; }
+                catch (ObjectDisposedException) { cmd = null; }
+                if (cmd == null)
+                {
+                    Interlocked.Exchange(ref parentExited, 1);
+                    await sessionCts.CancelAsync();
+                    break;
+                }
                 if (cmd == "PROBE")
                 {
                     long g = Volatile.Read(ref currentGen);
@@ -1346,7 +1359,16 @@ public sealed class Session : IAsyncDisposable
 {
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandler? handler, bool add);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);
+
+    delegate bool ConsoleCtrlHandler(uint ctrlType);
+    const uint CTRL_CLOSE_EVENT = 2;
+    const uint CTRL_LOGOFF_EVENT = 5;
+    const uint CTRL_SHUTDOWN_EVENT = 6;
+
+    internal static bool IsShutdownCtrlEvent(uint ctrlType) =>
+        ctrlType is CTRL_CLOSE_EVENT or CTRL_LOGOFF_EVENT or CTRL_SHUTDOWN_EVENT;
 
     static readonly Regex RejectedWireRx = new(@"\AREJECTED ([0-9a-f]{32}) ([a-z_]{1,24})\z", RegexOptions.Compiled);
     static readonly Regex ReloadedWireRx = new(@"\ARELOADED ([0-9a-f]{32})\z", RegexOptions.Compiled);
@@ -1809,6 +1831,36 @@ public sealed class Session : IAsyncDisposable
         if (!MatchesDesktop(pipe, parent)) return 4;
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
         using var stop = new CancellationTokenSource();
+        ConsoleCtrlHandler ctrlHandler = ctrlType =>
+        {
+            if (IsShutdownCtrlEvent(ctrlType))
+            {
+                try { stop.Cancel(); } catch (ObjectDisposedException) { }
+                return true;
+            }
+            return false;
+        };
+        EventHandler processExitHandler = (_, _) =>
+        {
+            try { stop.Cancel(); } catch (ObjectDisposedException) { }
+        };
+        EventHandler parentExitHandler = (_, _) =>
+        {
+            try { stop.Cancel(); } catch (ObjectDisposedException) { }
+        };
+        bool ctrlRegistered = false;
+        bool parentExitSubscribed = false;
+        try { ctrlRegistered = SetConsoleCtrlHandler(ctrlHandler, true); }
+        catch { }
+        AppDomain.CurrentDomain.ProcessExit += processExitHandler;
+        try
+        {
+            parent.EnableRaisingEvents = true;
+            parent.Exited += parentExitHandler;
+            parentExitSubscribed = true;
+            if (parent.HasExited) stop.Cancel();
+        }
+        catch { }
         try
         {
 #if XZ_LAB
@@ -1836,5 +1888,18 @@ public sealed class Session : IAsyncDisposable
 #else
         catch { try { await writer.WriteLineAsync("ERROR"); } catch { } return 4; }
 #endif
+        finally
+        {
+            if (parentExitSubscribed)
+            {
+                try { parent.Exited -= parentExitHandler; } catch { }
+            }
+            AppDomain.CurrentDomain.ProcessExit -= processExitHandler;
+            if (ctrlRegistered)
+            {
+                try { SetConsoleCtrlHandler(ctrlHandler, false); } catch { }
+            }
+            GC.KeepAlive(ctrlHandler);
+        }
     }
 }

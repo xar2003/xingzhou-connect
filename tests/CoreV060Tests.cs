@@ -37,8 +37,8 @@ static class CoreV060Tests
 
     static void VerifyContractAndStorage(string tempDir, Action<bool, string> check, Action<Action, string> refuse)
     {
-        check(XingzhouContract.ClientVersion == "0.7.0", "v060 XingzhouContract.ClientVersion == 0.7.0");
-        check(DiagnosticReport.ClientVersion == "0.7.0", "v060 DiagnosticReport.ClientVersion == 0.7.0");
+        check(XingzhouContract.ClientVersion == "0.7.1", "v060 XingzhouContract.ClientVersion == 0.7.1");
+        check(DiagnosticReport.ClientVersion == "0.7.1", "v060 DiagnosticReport.ClientVersion == 0.7.1");
         check(Updater.DefaultMirrorBaseUrl == "https://dl.xiao.uno/xingzhou/", "v060 DefaultMirrorBaseUrl == https://dl.xiao.uno/xingzhou/");
         check(Updater.OfficialGitHubBaseUrl == Updater.OfficialReleaseBaseUrl, "v060 OfficialGitHubBaseUrl matches OfficialReleaseBaseUrl");
 
