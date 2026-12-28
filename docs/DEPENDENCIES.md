@@ -6,6 +6,7 @@
 | --- | --- |
 | WPF 与 .NET 10 | [Windows 桌面运行时](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 由系统提供。随包提供的 EXE 仅面向 Windows x64。 |
 | sing-box 与 sing-tun | [sing-box](https://github.com/SagerNet/sing-box) 提供网络栈、DNS、路由与协议组件。构建固定使用 v1.14.10。仓库保留 [GPL 第 3 版](https://www.gnu.org/licenses/gpl-3.0.html) 的副本供依赖许可核对。 |
+| `geosite-cn` 离线域名集 | 内置 `engine/data/geosite-cn.srs`（约 60 KB 紧凑二进制规则树，覆盖 50,000+ 国内域名及火山引擎、阿里云、腾讯云、华为云、飞书等 CDN）。来源为 [SagerNet/sing-geosite](https://github.com/SagerNet/sing-geosite) / [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community)（MIT 与 GPL-3.0），构建期校验 SHA-256，运行时零联网下载。 |
 | WireGuard、AmneziaWG 与 AnyTLS | [WireGuard](https://www.wireguard.com/) 的客户端实现来自 sing-box 的 WireGuard 端点与对应 Go 库；AmneziaWG 及用户态网关使用 [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go)；AnyTLS (`TD-TLS-1`) 传输使用内置 `engine/internal/tdtls` 与 uTLS 会话池。 |
 | Wintun | Windows 驱动由 sing-tun 嵌入。对照 [Wintun 官网 0.14.1](https://www.wintun.net/) 压缩包和其中的 amd64 DLL 核验。对应的预编译文件许可随发行目录提供。 |
 | 浏览器 | 使用 Chromium 的 [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging) 和 Manifest V3 会话规则。没有外部网页脚本或远程托管代码。 |

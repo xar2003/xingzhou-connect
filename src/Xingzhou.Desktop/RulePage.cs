@@ -99,7 +99,7 @@ public partial class Shell
         Button exportRulesBtn = Btn("导出规则", () => { });
         Button syncAllBtn = Btn("同步到全部节点", () => { });
         presetBtn.ToolTip = "补充常见国内直连应用（微信、QQ、腾讯会议、钉钉等）与浏览器按网站预设，不覆盖已有规则";
-        domesticPresetBtn.ToolTip = "一键添加 B 站、抖音、淘宝、京东、小红书、知乎及核心静态/视频 CDN 为直连，并自动走本地直连 DNS 解析，不覆盖已有规则。";
+        domesticPresetBtn.ToolTip = "一键添加 40 项常见国内网站及云/静态资源 CDN（含火山引擎、阿里云、腾讯云、华为云、飞书、B 站、淘宝、京东、抖音、小红书、知乎等，不覆盖已有自定义规则），并自动走本地直连 DNS 解析。";
         importRulesBtn.ToolTip = "导入行舟分流规则包 (.json)，仅包含默认出口、应用与网站分流规则，不含任何服务器地址或密钥";
         exportRulesBtn.ToolTip = "仅导出当前草稿的默认出口、应用与网站分流规则（xingzhou-rules/v1），绝不包含服务器地址或密钥";
         syncAllBtn.IsEnabled = nodes.Count > 1 && !busy;

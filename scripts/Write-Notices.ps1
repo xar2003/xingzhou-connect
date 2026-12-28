@@ -45,9 +45,13 @@ $dll=Join-Path $cache ($tun[0]+'/internal/wintun/amd64/wintun.dll')
 if((Get-FileHash -LiteralPath $dll).Hash -cne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE'){
     throw 'Unexpected Wintun version. Verify its origin and corresponding terms.'
 }
-foreach($notice in @('GPL-3.0.txt','Wintun-0.14.1-LICENSE.txt')){
+$srs=Join-Path $root 'engine/data/geosite-cn.srs'
+if((Get-FileHash -LiteralPath $srs -Algorithm SHA256).Hash -cne 'E99F29156970C493A7D9D66031A3EA1C6D6A4A237647F7DBF70A0C67EDF24EC3'){
+    throw 'Unexpected geosite-cn.srs version. Verify its origin and corresponding terms.'
+}
+foreach($notice in @('GPL-3.0.txt','Wintun-0.14.1-LICENSE.txt','geosite-cn-LICENSE.txt')){
     $lines.Add($notice)
     $lines.Add([IO.File]::ReadAllText((Join-Path $root ('third_party/'+$notice))))
 }
 [IO.File]::WriteAllText($Destination,($lines -join [Environment]::NewLine+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
-Write-Output "Notices include $($modules.Count) linked Go modules, the Go runtime, GPL and Wintun."
+Write-Output "Notices include $($modules.Count) linked Go modules, the Go runtime, GPL, Wintun and geosite-cn."

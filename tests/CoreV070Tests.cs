@@ -77,8 +77,8 @@ static class CoreV070Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.7.1", "v070 XingzhouContract.ClientVersion == 0.7.1");
-        check(DiagnosticReport.ClientVersion == "0.7.1", "v070 DiagnosticReport.ClientVersion == 0.7.1");
+        check(XingzhouContract.ClientVersion == "0.7.2", "v070 XingzhouContract.ClientVersion == 0.7.2");
+        check(DiagnosticReport.ClientVersion == "0.7.2", "v070 DiagnosticReport.ClientVersion == 0.7.2");
         check(Deployment.MaxTlsMembers == 16, "v070 Deployment.MaxTlsMembers == 16");
     }
 

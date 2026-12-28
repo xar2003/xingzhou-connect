@@ -183,6 +183,8 @@ await CoreV070Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.0 multi-member TLS SSH orchestration, allowlist, label encoding & validation ({assertions})");
 await CoreV071Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.1 DirectDNS discovery, domestic direct preset, TrayAlertGate 16s & shutdown ctrl ({assertions})");
+await CoreV072Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.7.2 version bump, expanded domestic direct preset & starter preservation ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

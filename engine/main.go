@@ -12,6 +12,7 @@ import (
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/adapter/service"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/dns/transport"
 	"github.com/sagernet/sing-box/dns/transport/local"
@@ -26,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +100,18 @@ func (p profile) config(tunEnabled bool) obj {
 	return config
 }
 
+func dnsUsesRuleSet(dnsOpt *option.DNSOptions, tag string) bool {
+	if dnsOpt == nil {
+		return false
+	}
+	for _, r := range dnsOpt.Rules {
+		if r.Type == C.RuleTypeDefault && slices.Contains(r.DefaultOptions.RuleSet, tag) {
+			return true
+		}
+	}
+	return false
+}
+
 func create(ctx context.Context, p profile, tunEnabled bool) (*engineBox, error) {
 	return createConfigured(ctx, p, p.config(tunEnabled))
 }
@@ -122,6 +136,13 @@ func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, e
 	opt, err := json.UnmarshalExtendedContext[option.Options](ctx, raw)
 	if err != nil {
 		return nil, err
+	}
+	if dnsUsesRuleSet(opt.DNS, geositeCNTag) && opt.Route != nil {
+		rs, err := loadGeositeCNRuleSet()
+		if err != nil {
+			return nil, err
+		}
+		opt.Route.RuleSet = append(opt.Route.RuleSet, rs)
 	}
 	b, err := box.New(box.Options{Context: ctx, Options: opt})
 	if err != nil {

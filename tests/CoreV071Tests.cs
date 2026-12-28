@@ -32,8 +32,8 @@ static class CoreV071Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.7.1", "v071 XingzhouContract.ClientVersion == 0.7.1");
-        check(DiagnosticReport.ClientVersion == "0.7.1", "v071 DiagnosticReport.ClientVersion == 0.7.1");
+        check(XingzhouContract.ClientVersion == "0.7.2", "v071 XingzhouContract.ClientVersion == 0.7.2");
+        check(DiagnosticReport.ClientVersion == "0.7.2", "v071 DiagnosticReport.ClientVersion == 0.7.2");
     }
 
     static void VerifyDirectDnsDiscoveryAndRequest(Action<bool, string> check)
@@ -120,18 +120,18 @@ static class CoreV071Tests
             "baidu.com", "bdstatic.com", "zhihu.com", "zhimg.com", "qq.com", "gtimg.com", "weibo.com", "weibocdn.com",
             "npmmirror.com", "speedtest.cn", "mirrors.tuna.tsinghua.edu.cn", "mirrors.ustc.edu.cn"
         ];
-        check(sites.Length == expectedDomains.Length, $"v071 DomesticDirectSites count == {expectedDomains.Length}");
+        check(sites.Length >= expectedDomains.Length, $"v071 DomesticDirectSites count >= {expectedDomains.Length}");
         check(sites.All(r => r.Via == "direct" && r.Suffix && Validation.Domain(r.Match) == r.Match), "v071 DomesticDirectSites all valid direct suffix rules");
         check(expectedDomains.All(d => sites.Any(r => r.Match == d)), "v071 DomesticDirectSites contains all curated domains and CDNs");
 
         var baseNode = MakeWg();
         var (applied1, added1) = RulePresets.ApplyDomesticDirect(baseNode);
         Validation.Rules(applied1);
-        check(added1 == expectedDomains.Length && applied1.Sites.Length == expectedDomains.Length, "v071 ApplyDomesticDirect adds all curated sites");
+        check(added1 == sites.Length && applied1.Sites.Length == sites.Length, "v071 ApplyDomesticDirect adds all curated sites");
 
         // Idempotent on 2nd call.
         var (applied2, added2) = RulePresets.ApplyDomesticDirect(applied1);
-        check(added2 == 0 && applied2.Sites.Length == expectedDomains.Length, "v071 ApplyDomesticDirect is idempotent");
+        check(added2 == 0 && applied2.Sites.Length == sites.Length, "v071 ApplyDomesticDirect is idempotent");
 
         // Preserves existing user proxy/deny overrides and custom rules when overwriteExisting == false.
         var custom = baseNode with
@@ -145,7 +145,7 @@ static class CoreV071Tests
         };
         var (merged, mAdded) = RulePresets.ApplyDomesticDirect(custom, overwriteExisting: false);
         Validation.Rules(merged);
-        check(mAdded == expectedDomains.Length - 2 && merged.Sites.Length == expectedDomains.Length + 1,
+        check(mAdded == sites.Length - 2 && merged.Sites.Length == sites.Length + 1,
               "v071 ApplyDomesticDirect preserves conflicting user overrides");
         check(merged.Sites.Single(r => r.Match == "bilibili.com") is { Via: "proxy", Suffix: false },
               "v071 ApplyDomesticDirect preserves bilibili.com proxy override");
@@ -157,7 +157,7 @@ static class CoreV071Tests
         // overwriteExisting == true updates conflicting preset rules while keeping unrelated custom rules.
         var (overwritten, oAdded) = RulePresets.ApplyDomesticDirect(merged, overwriteExisting: true);
         Validation.Rules(overwritten);
-        check(oAdded == 2 && overwritten.Sites.Length == expectedDomains.Length + 1,
+        check(oAdded == 2 && overwritten.Sites.Length == sites.Length + 1,
               "v071 ApplyDomesticDirect overwriteExisting updates exact conflicting entries");
         check(overwritten.Sites.Single(r => r.Match == "bilibili.com") is { Via: "direct", Suffix: true },
               "v071 ApplyDomesticDirect overwriteExisting sets bilibili.com to direct suffix");

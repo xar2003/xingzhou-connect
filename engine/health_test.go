@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/netip"
@@ -132,9 +133,14 @@ func TestProbeHostClassificationAndFallback(t *testing.T) {
 		// Immediate EOF with zero bytes written -> must classify as TCP_FAILED.
 	})
 	garbageAddr := startFixtureServer(t, func(c net.Conn) {
-		var req [512]byte
+		_ = c.SetDeadline(time.Now().Add(250 * time.Millisecond))
+		var req [4096]byte
 		_, _ = c.Read(req[:])
 		_, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		_, _ = io.Copy(io.Discard, c)
 	})
 	wrongHostAddr := startFixtureServer(t, func(c net.Conn) {
 		tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{wrongHostCert}, MinVersion: tls.VersionTLS12})

@@ -56,7 +56,19 @@ public static class RulePresets
         new("npmmirror.com", "direct", true),
         new("speedtest.cn", "direct", true),
         new("mirrors.tuna.tsinghua.edu.cn", "direct", true),
-        new("mirrors.ustc.edu.cn", "direct", true)
+        new("mirrors.ustc.edu.cn", "direct", true),
+        new("volcengine.com", "direct", true),
+        new("volccdn.com", "direct", true),
+        new("volces.com", "direct", true),
+        new("volcengineapi.com", "direct", true),
+        new("bytegoofy.com", "direct", true),
+        new("bytednsdoc.com", "direct", true),
+        new("yhgfb-cn-static.com", "direct", true),
+        new("gcloudcache.com", "direct", true),
+        new("feishu.cn", "direct", true),
+        new("larkoffice.com", "direct", true),
+        new("myqcloud.com", "direct", true),
+        new("huaweicloud.com", "direct", true)
     ];
 
     public static Rule[] StarterApps => [.. StarterAppsData];

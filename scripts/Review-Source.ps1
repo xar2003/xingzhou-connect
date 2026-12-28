@@ -14,7 +14,7 @@ $patterns=[ordered]@{
     'Plaintext secrets'='(?im)^\s*"?(?:password|access_token|client_secret|ServerSecret|SSHKey)"?\s*[:=]\s*"[^"]{8,}"'
 }
 $bad=[Collections.Generic.List[string]]::new()
-$expected='^(\.editorconfig|\.gitattributes|\.gitignore|\.github/workflows/[a-z0-9_-]+\.yml|Directory\.Build\.props|LICENSE|NuGet\.Config|README\.md|README_EN\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
+$expected='^(\.editorconfig|\.gitattributes|\.gitignore|\.github/workflows/[a-z0-9_-]+\.yml|Directory\.Build\.props|LICENSE|NuGet\.Config|README\.md|README_EN\.md|START\.md|assets/sail\.ico|browser/(?:sail-(?:16|32|48|128)\.png|manifest\.json|ask\.(?:css|js|html)|worker\.js)|engine/(?:[a-z0-9_/-]+\.go|data/geosite-cn\.srs|go\.mod|go\.sum)|src/[A-Za-z0-9._/-]+\.(?:cs|xaml|csproj)|scripts/[A-Za-z0-9_-]+\.ps1|tests/[A-Za-z0-9._/-]+\.(?:cs|csproj|mjs)|third_party/(?:GPL-3\.0|Wintun-0\.14\.1-LICENSE|geosite-cn-LICENSE)\.txt|docs/(?:[A-Z0-9_-]+\.md|images/[a-z-]+\.png))$'
 $expected=$expected.Replace('src/[A-Za-z0-9._/-]+','validation/(?:(?:Core|Windows|ServiceUi)/[A-Za-z0-9._-]+\.(?:cs|csproj)|Invoke-LanTest\.ps1)|src/[A-Za-z0-9._/-]+')
 Push-Location $root
 try{
@@ -31,13 +31,13 @@ try{
         'engine/cmd/xz-server/tls_members.go','engine/cmd/xz-server/tls_members_linux.go','engine/cmd/xz-server/tls_members_other.go','engine/cmd/xz-server/tls_members_test.go',
         'engine/internal/tdtls/protocol.go','engine/internal/tdtls/client.go','engine/internal/tdtls/server.go','engine/internal/tdtls/genconfig.go','engine/internal/tdtls/telem.go',
         'engine/internal/tdtls/members.go','engine/internal/tdtls/members_test.go',
-        'engine/main.go','engine/entry.go','engine/tls.go','engine/tracker.go','engine/telemetry_ipc.go',
+        'engine/main.go','engine/entry.go','engine/tls.go','engine/tracker.go','engine/telemetry_ipc.go','engine/geosite_cn.go','engine/data/geosite-cn.srs','third_party/geosite-cn-LICENSE.txt',
         'engine/internal/gateway/gateway.go','engine/internal/udpbind/bind.go','src/Xingzhou.Desktop/App.xaml',
         'engine/lab_isolated_windows.go','engine/lab_portable_windows.go','engine/lab_windows.go','validation/Windows/LabEntry.cs',
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
         'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Desktop/ServerPage.cs','src/Xingzhou.Desktop/AppCatalog.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
-        'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Desktop/UpdateDialog.cs','src/Xingzhou.Desktop/MemberDialogs.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs','tests/CoreV070Tests.cs','tests/CoreV071Tests.cs',
+        'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Desktop/UpdateDialog.cs','src/Xingzhou.Desktop/MemberDialogs.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs','tests/CoreV070Tests.cs','tests/CoreV071Tests.cs','tests/CoreV072Tests.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','LICENSE','README.md','README_EN.md','START.md','docs/PRIVACY.md','.github/workflows/build.yml')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }
@@ -48,7 +48,7 @@ try{
         $path=Join-Path $root $rel
         $item=Get-Item -LiteralPath $path -Force
         if($item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 2MB){$bad.Add("Unexpected item $rel");continue}
-        if($rel.EndsWith('.ico') -or $rel.EndsWith('.png')){continue}
+        if($rel.EndsWith('.ico') -or $rel.EndsWith('.png') -or $rel.EndsWith('.srs')){continue}
         $content=[IO.File]::ReadAllText($path,[Text.UTF8Encoding]::new($false,$true))
         foreach($phrase in $patterns.Keys){
             if($content -cmatch $patterns[$phrase]){$bad.Add("$phrase in $rel")}

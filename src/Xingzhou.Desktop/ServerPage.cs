@@ -64,7 +64,7 @@ public partial class Shell
         bool memberLoading = false;
         string? memberError = null;
         int memberRequestGen = 0;
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.7.1";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.7.2";
 
         void ResetMembers()
         {
@@ -699,8 +699,8 @@ public partial class Shell
             hint.Text = tls
                 ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，支持多成员独立凭据与零中断吊销；请放行所选 TCP 端口。"
                 : DeployTarget.PrivateV4(host.Text.Trim())
-                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0 与 0.7.0 升级与回滚。"
-                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 / 0.5.1 / 0.6.0 / 0.7.0 升级）。请按需放行所选 UDP 端口。";
+                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0 与 0.7.1 升级与回滚。"
+                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 / 0.5.1 / 0.6.0 / 0.7.0 / 0.7.1 升级）。请按需放行所选 UDP 端口。";
 
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
@@ -719,7 +719,7 @@ public partial class Shell
                 else
                 {
                     details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
+                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                     AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                     Say("检查会临时上传校验程序，不安装服务。");
                 }

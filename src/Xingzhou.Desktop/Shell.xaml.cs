@@ -670,7 +670,7 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.7.1 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.7.2 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
@@ -817,27 +817,33 @@ public partial class Shell : Window
             if (node.Protocol is Protocol.AnyTls or Protocol.Tcp)
                 return string.IsNullOrWhiteSpace(directDns)
                     ? "隧道 DNS：隧道内 TLS 853 (1.1.1.1)"
-                    : $"隧道 DNS：隧道内 TLS 853 (1.1.1.1) · 直连分流 ({directDns})";
+                    : $"隧道 DNS：隧道内 TLS 853 (1.1.1.1) · 国内直连分流 ({directDns})";
             if (string.IsNullOrWhiteSpace(directDns))
                 return string.IsNullOrWhiteSpace(node.DNS)
                     ? "隧道 DNS：隧道内 TCP 53"
                     : $"隧道 DNS：隧道内 TCP 53 ({node.DNS})";
             string wgDns = string.IsNullOrWhiteSpace(node.DNS) ? "隧道内 TCP 53" : node.DNS;
-            return $"隧道 DNS：{wgDns} · 直连分流 ({directDns})";
+            return $"隧道 DNS：{wgDns} · 国内直连分流 ({directDns})";
+        }
+        string FormatDnsTooltip(string dnsText, string directDns)
+        {
+            if (string.IsNullOrWhiteSpace(directDns))
+                return dnsText + Environment.NewLine + "未检测到可用物理直连 DNS，所有域名均严格经加密隧道 DNS 解析，零 DNS 泄露。";
+            return dnsText + Environment.NewLine + $"内置离线 geosite-cn 国内域名及常用云/静态资源 CDN 通过本地 {directDns} 直连解析；海外 AI/开发及未知域名仍严格保留在加密隧道 DNS 内，零 DNS 泄露。";
         }
 
         if (preview)
         {
             string dnsText = FormatDnsLine(previewDirectDns ?? "");
             homeDnsLineText.Text = dnsText;
-            homeDnsLineText.ToolTip = dnsText;
+            homeDnsLineText.ToolTip = FormatDnsTooltip(dnsText, previewDirectDns ?? "");
             homeNicLineText.Text = "主上网口：以太网 (192.0.2.10)";
             homeLanLineText.Text = "局域网 / 调试口直通：以太网 3 (192.168.50.0/24) · 原生直通  ·  私有网段 (10/8, 172.16/12, 192.168/16) 原生直通";
             return;
         }
         string fallbackDns = FormatDnsLine("");
         homeDnsLineText.Text = fallbackDns;
-        homeDnsLineText.ToolTip = fallbackDns;
+        homeDnsLineText.ToolTip = FormatDnsTooltip(fallbackDns, "");
         try
         {
             var uplinks = Adapter.List();
@@ -847,9 +853,10 @@ public partial class Shell : Window
             else if (uplinks.Length == 1)
                 selectedNic = uplinks[0];
 
-            string dnsText = FormatDnsLine(selectedNic?.DirectDns ?? "");
+            string directDns = selectedNic?.DirectDns ?? "";
+            string dnsText = FormatDnsLine(directDns);
             homeDnsLineText.Text = dnsText;
-            homeDnsLineText.ToolTip = dnsText;
+            homeDnsLineText.ToolTip = FormatDnsTooltip(dnsText, directDns);
 
             homeNicLineText.Text = selectedNic != null
                 ? $"主上网口：{selectedNic.Name} ({selectedNic.Source})"

@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.7.1"
+const version = "0.7.2"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -113,21 +113,18 @@ func validDirectDNS(v string) bool {
 	return true
 }
 
-var directBrowserNames = map[string]bool{
-	"chrome.exe":  true,
-	"msedge.exe":  true,
-	"firefox.exe": true,
-	"brave.exe":   true,
-	"opera.exe":   true,
-	"vivaldi.exe": true,
-}
-
 var protectedProxySuffixes = []string{
 	"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "chat.com",
 	"claude.ai", "anthropic.com",
-	"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+	"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "antigravity.google",
 	"github.com", "githubusercontent.com",
-	"antigravity.google",
+	"youtube.com", "googlevideo.com", "ytimg.com",
+	"x.com", "twitter.com", "twimg.com",
+	"telegram.org", "t.me",
+	"discord.com", "discordapp.com",
+	"reddit.com", "wikipedia.org",
+	"cursor.sh", "cursor.com", "perplexity.ai", "huggingface.co",
+	"cloudflare.com", "vercel.com", "supabase.com",
 }
 
 var domesticDirectSuffixes = []string{
@@ -148,6 +145,11 @@ var domesticDirectSuffixes = []string{
 	"speedtest.cn",
 	"npmmirror.com",
 	"mirrors.tuna.tsinghua.edu.cn", "mirrors.ustc.edu.cn", "mirrors.huaweicloud.com", "mirrors.cloud.tencent.com",
+	"volcengine.com", "volccdn.com", "volces.com", "volcengineapi.com", "volctraffic.com",
+	"bytegoofy.com", "bytednsdoc.com", "bytedns1.com", "yhgfb-cn-static.com", "gcloudcache.com",
+	"feishu.cn", "larkoffice.com",
+	"myqcloud.com", "tencent.com", "huaweicloud.com",
+	"doubao.com", "moonshot.cn",
 }
 
 var directAppDomainSeeds = map[string][]string{
@@ -171,14 +173,25 @@ var pairedDirectSiteCDNs = map[string][]string{
 	"xiaohongshu.com": {"xhscdn.com"},
 	"zhihu.com":       {"zhimg.com"},
 	"baidu.com":       {"bdstatic.com"},
+	"volcengine.com":  {"volccdn.com", "volces.com", "volcengineapi.com", "volctraffic.com", "bytegoofy.com", "bytednsdoc.com", "bytedns1.com", "yhgfb-cn-static.com", "gcloudcache.com", "byteimg.com"},
+	"feishu.cn":       {"larkoffice.com", "byteimg.com", "bytednsdoc.com", "bytegoofy.com"},
+	"aliyun.com":      {"aliyuncs.com", "alicdn.com"},
 }
 
-func (p profile) hasDirectBrowser() bool {
+func (p profile) wantsDirectDNS(useDirectDNS bool) bool {
+	if !useDirectDNS {
+		return false
+	}
 	if p.Default == "direct" {
 		return true
 	}
-	for _, r := range p.Apps {
-		if r.Via == "direct" && directBrowserNames[strings.ToLower(r.Match)] {
+	for _, a := range p.Apps {
+		if a.Via == "direct" || a.Via == "web" {
+			return true
+		}
+	}
+	for _, s := range p.Sites {
+		if s.Via == "direct" {
 			return true
 		}
 	}
@@ -221,15 +234,19 @@ func (p profile) dnsRules(useDirectDNS bool) []obj {
 
 	rules = append(rules, obj{"domain_suffix": append([]string(nil), protectedProxySuffixes...), "action": "route", "server": "private-dns"})
 
+	if !p.wantsDirectDNS(useDirectDNS) {
+		return rules
+	}
+
+	rules = append(rules, obj{"rule_set": []string{geositeCNTag}, "action": "route", "server": "direct-dns"})
+
 	seedSet := make(map[string]bool)
 	addSeeds := func(list []string) {
 		for _, d := range list {
 			seedSet[d] = true
 		}
 	}
-	if p.hasDirectBrowser() {
-		addSeeds(domesticDirectSuffixes)
-	}
+	addSeeds(domesticDirectSuffixes)
 	for _, a := range p.Apps {
 		if a.Via == "direct" {
 			if seeds, ok := directAppDomainSeeds[strings.ToLower(a.Match)]; ok {

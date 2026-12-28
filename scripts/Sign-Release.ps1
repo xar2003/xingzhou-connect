@@ -19,7 +19,7 @@
 
 .EXAMPLE
     pwsh -NoProfile -File ./scripts/Sign-Release.ps1 `
-        -Archive ./artifacts/Xingzhou-Connect-0.7.1.zip `
+        -Archive ./artifacts/Xingzhou-Connect-0.7.2.zip `
         -MinClientVersion 0.6.0 `
         -Notes "新增多成员凭据签发与一键吊销","优化 AnyTLS 服务端热重载"
 #>
