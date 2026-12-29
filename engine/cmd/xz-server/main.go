@@ -34,8 +34,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-const release = "0.7.2"
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|prune-tls-member --expect STAMP | version")
+const release = "0.8.0"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|rotate-tls-member-sub|prune-tls-member --expect STAMP | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -82,7 +82,7 @@ func command(args []string) error {
 	case "serve-tls":
 		return runServeTLS(args[1:])
 	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls",
-		"list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
+		"list-tls-members", "issue-tls-member", "revoke-tls-member", "rotate-tls-member-sub", "prune-tls-member":
 		return manageTLS(args)
 	}
 	if args[0] == "trial" && len(args) >= 3 {
@@ -268,14 +268,22 @@ func runServeTLS(args []string) error {
 	if idle <= 0 {
 		idle = tdtls.DefaultIdleTimeout
 	}
+	var listenPort uint16
+	if _, portStr, err := net.SplitHostPort(listenAddr); err == nil {
+		if p, perr := strconv.ParseUint(portStr, 10, 16); perr == nil {
+			listenPort = uint16(p)
+		}
+	}
 	srv, err := tdtls.NewServer(tdtls.ServerConfig{
-		Cert:         cert,
-		PSK:          psk,
-		Members:      members,
-		MaxSessions:  maxSessions,
-		IdleTimeout:  idle,
-		WanDev:       wanDev,
-		AllowPrivate: allowPrivate,
+		Cert:          cert,
+		PSK:           psk,
+		Members:       members,
+		MaxSessions:   maxSessions,
+		IdleTimeout:   idle,
+		WanDev:        wanDev,
+		AllowPrivate:  allowPrivate,
+		ServerPort:    listenPort,
+		ServerVersion: release,
 	})
 	clearKeyEntries(members)
 	if err != nil {

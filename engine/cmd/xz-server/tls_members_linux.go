@@ -297,14 +297,29 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 		clientJSON, err := tdtls.BuildMemberClientJSON(m.Host, int(m.Port), m.SNI, certSHA256, rec.ID, rec.Label, rec.PSKHex)
 		if err != nil {
 			rec.PSKHex = ""
+			rec.SubTokenHex = ""
 			return err
 		}
 		defer clear(clientJSON)
+
+		shareURI, err := tdtls.BuildShareURI(m.Host, int(m.Port), m.SNI, certSHA256, rec.PSKHex, rec.Label)
+		if err != nil {
+			rec.PSKHex = ""
+			rec.SubTokenHex = ""
+			return err
+		}
+		subURI, err := tdtls.BuildSubURI(m.Host, int(m.Port), m.SNI, certSHA256, rec.SubTokenHex, rec.Label)
+		if err != nil {
+			rec.PSKHex = ""
+			rec.SubTokenHex = ""
+			return err
+		}
 
 		store.Members = append(store.Members, rec)
 		newRaw, err := encodeMembersFile(store)
 		if err != nil {
 			rec.PSKHex = ""
+			rec.SubTokenHex = ""
 			return err
 		}
 		defer clear(newRaw)
@@ -312,6 +327,7 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 		nextReg, err := saveMembersAndRegistry(m, oldRaw, newRaw)
 		if err != nil {
 			rec.PSKHex = ""
+			rec.SubTokenHex = ""
 			return err
 		}
 
@@ -324,26 +340,114 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 				clearCtrlKeys(keys)
 				if rErr := restartTLSAndCheck(nextReg.Current, nextReg.Port); rErr != nil {
 					rec.PSKHex = ""
+					rec.SubTokenHex = ""
 					return rErr
 				}
 			}
 			clearCtrlKeys(keys)
 		}
 		rec.PSKHex = ""
+		rec.SubTokenHex = ""
 
 		out := issueMemberOutput{
 			Schema:      tlsMembersSchema,
 			Stamp:       nextReg.stamp(),
 			HotReloaded: hotReloaded,
 			Member: memberPublicView{
-				ID:         rec.ID,
-				Label:      rec.Label,
-				Status:     rec.Status,
-				IsOwner:    false,
-				CreatedUTC: rec.CreatedUTC,
-				RevokedUTC: "",
+				ID:              rec.ID,
+				Label:           rec.Label,
+				Status:          rec.Status,
+				IsOwner:         false,
+				HasSubscription: true,
+				CreatedUTC:      rec.CreatedUTC,
+				RevokedUTC:      "",
 			},
 			ClientJSON: string(clientJSON),
+			ShareURI:   shareURI,
+			SubURI:     subURI,
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+
+	case "rotate-tls-member-sub":
+		st, e := os.Stdout.Stat()
+		if e != nil || st.Mode()&os.ModeCharDevice != 0 {
+			return errors.New("PIPE_REQUIRED: client material cannot be printed to the terminal")
+		}
+		store, oldRaw, err := readMembersFile(m.MembersHash)
+		if err != nil {
+			return err
+		}
+		defer clear(oldRaw)
+		idx := -1
+		for i := range store.Members {
+			if store.Members[i].ID == cmd.MemberID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return errors.New("MEMBER_NOT_FOUND: member does not exist")
+		}
+		if store.Members[idx].Status != "active" {
+			return errors.New("MEMBER_REVOKED: cannot rotate subscription for a revoked member")
+		}
+		newTok, err := newSubTokenHex()
+		if err != nil {
+			return err
+		}
+		subURI, err := tdtls.BuildSubURI(m.Host, int(m.Port), m.SNI, certSHA256, newTok, store.Members[idx].Label)
+		if err != nil {
+			newTok = ""
+			return err
+		}
+		store.Members[idx].SubTokenHex = newTok
+		newTok = ""
+
+		newRaw, err := encodeMembersFile(store)
+		if err != nil {
+			store.Members[idx].SubTokenHex = ""
+			return err
+		}
+		defer clear(newRaw)
+
+		nextReg, err := saveMembersAndRegistry(m, oldRaw, newRaw)
+		if err != nil {
+			store.Members[idx].SubTokenHex = ""
+			return err
+		}
+
+		hotReloaded := false
+		if isTLSRunningNow(nextReg) {
+			keys := store.toCtrlKeys()
+			if _, hrErr := ctrlReloadMembers(tlsCtrlSockPath, keys); hrErr == nil {
+				hotReloaded = true
+			} else {
+				clearCtrlKeys(keys)
+				if rErr := restartTLSAndCheck(nextReg.Current, nextReg.Port); rErr != nil {
+					store.Members[idx].SubTokenHex = ""
+					return rErr
+				}
+			}
+			clearCtrlKeys(keys)
+		}
+		view := memberPublicView{
+			ID:              store.Members[idx].ID,
+			Label:           store.Members[idx].Label,
+			Status:          store.Members[idx].Status,
+			IsOwner:         false,
+			HasSubscription: true,
+			CreatedUTC:      store.Members[idx].CreatedUTC,
+			RevokedUTC:      store.Members[idx].RevokedUTC,
+		}
+		store.Members[idx].PSKHex = ""
+		store.Members[idx].SubTokenHex = ""
+
+		out := rotateMemberSubOutput{
+			Schema:      tlsMembersSchema,
+			Stamp:       nextReg.stamp(),
+			HotReloaded: hotReloaded,
+			Member:      view,
+			SubURI:      subURI,
 		}
 		return json.NewEncoder(os.Stdout).Encode(out)
 
@@ -367,6 +471,7 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 			return errors.New("MEMBER_REVOKED: member is already revoked")
 		}
 		store.Members[idx].PSKHex = ""
+		store.Members[idx].SubTokenHex = ""
 		store.Members[idx].Status = "revoked"
 		store.Members[idx].RevokedUTC = time.Now().UTC().Format(time.RFC3339)
 

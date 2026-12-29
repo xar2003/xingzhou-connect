@@ -168,6 +168,10 @@ public sealed record Node
     public int TlsPaddingMin { get; init; } = 16;
     public int TlsPaddingMax { get; init; } = 256;
     public string TlsMinServerRev { get; init; } = "1.8.0-M1";
+    public string SubscriptionUri { get; init; } = "";
+    public string SubscriptionMemberId { get; init; } = "";
+    public string SubscriptionSyncedUtc { get; init; } = "";
+    [JsonIgnore] public bool HasSubscription => !string.IsNullOrWhiteSpace(SubscriptionUri);
     public string InterfaceId { get; init; } = "";
     public string Default { get; init; } = "proxy";
     public Rule[] Apps { get; init; } = [];
@@ -351,6 +355,18 @@ public static class Validation
         if (!IsV4(n.Host)) throw new InputError("服务器请填写 IPv4 地址，暂不支持域名和 IPv6。");
         if (n.Port is < 1 or > 65535) throw new InputError("端口应在 1 到 65535 之间。");
         if (!Enum.IsDefined(n.Protocol)) throw new InputError("未知协议。");
+        if (n.SubscriptionUri != "")
+        {
+            if (n.SubscriptionUri.Length > 1024 ||
+                n.SubscriptionUri.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)) ||
+                !n.SubscriptionUri.StartsWith("xingzhou://sub?", StringComparison.Ordinal))
+                throw new InputError("订阅链接格式无效。");
+            _ = Subscription.ParseSubUri(n.SubscriptionUri);
+        }
+        if (n.SubscriptionMemberId != "" && !Regex.IsMatch(n.SubscriptionMemberId, @"\Am_[0-9a-f]{12}\z"))
+            throw new InputError("订阅成员标识格式无效。");
+        if (n.SubscriptionSyncedUtc != "" && (n.SubscriptionSyncedUtc.Length > 64 || n.SubscriptionSyncedUtc.Any(char.IsControl)))
+            throw new InputError("订阅同步时间格式无效。");
         Rules(n);
         if (n.Protocol == Protocol.AnyTls)
         {

@@ -41,19 +41,22 @@ const (
 	StatusOK  byte = 0x00
 	StatusErr byte = 0x01
 
-	MaxFramePayload = 32768
-	AuthPadMin      = 16
-	AuthPadMax      = 512
-	RespPadMin      = 16
-	RespPadMax      = 256
-	CmdPadMax       = 1024
+	MaxFramePayload    = 32768
+	MaxSubPayloadBytes = 32768
+	AuthPadMin         = 16
+	AuthPadMax         = 512
+	RespPadMin         = 16
+	RespPadMax         = 256
+	CmdPadMax          = 1024
 )
 
 var (
-	AuthMagic   = [4]byte{'X', 'Z', 'T', '1'}
-	AuthOKMagic = [4]byte{'X', 'Z', 'O', 'K'}
-	ErrProtocol = errors.New("tdtls protocol error")
-	ErrClosed   = errors.New("tdtls client is unavailable")
+	AuthMagic      = [4]byte{'X', 'Z', 'T', '1'}
+	AuthOKMagic    = [4]byte{'X', 'Z', 'O', 'K'}
+	AuthSubMagic   = [4]byte{'X', 'Z', 'S', '1'}
+	AuthSubOKMagic = [4]byte{'X', 'Z', 'S', 'O'}
+	ErrProtocol    = errors.New("tdtls protocol error")
+	ErrClosed      = errors.New("tdtls client is unavailable")
 )
 
 func computeAuthHMAC(psk, ekm []byte) []byte {

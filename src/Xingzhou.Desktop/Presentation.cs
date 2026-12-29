@@ -58,6 +58,9 @@ public partial class Shell
             TlsPaddingMin = 16,
             TlsPaddingMax = 256,
             TlsMinServerRev = "1.8.0-M1",
+            SubscriptionUri = Subscription.BuildSubUri("192.0.2.45", 443, "edge.example.org", new string('A', 64), string.Concat(Enumerable.Repeat("d4e5", 16)), "示例节点 · AnyTLS"),
+            SubscriptionMemberId = "m_7a9c4e1b203f",
+            SubscriptionSyncedUtc = "2026-12-29T04:15:00Z",
             BackupNodeId = backupId,
             AutoFailover = true,
             Apps =
@@ -79,22 +82,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.7.3",
-            PublishedUtc: "2026-12-28T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.7.3.zip",
-            AssetSize: 54_630_809,
+            Version: "0.8.1",
+            PublishedUtc: "2026-12-29T08:00:00Z",
+            AssetName: "Xingzhou-Connect-0.8.1.zip",
+            AssetSize: 54_810_240,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
-            MinClientVersion: "0.7.2",
+            MinClientVersion: "0.8.0",
             Notes:
             [
-                "优化多成员热更新场景下的 AnyTLS 会话池预热与复用效率",
-                "增强国内加速镜像不可达时自动回退 GitHub Releases 的连接稳定性",
+                "优化复用 :443 专属订阅同步时的证书指纹校验与重试体验",
+                "增强旧版内核与过期暂存目录自动清理的磁盘占用统计精度",
                 "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.7.2",
+            CurrentVersion: "0.8.0",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -104,7 +107,7 @@ public partial class Shell
         previewDirectDns = "192.0.2.53";
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.7.2 -> 0.7.3).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.8.0 -> 0.8.1).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -221,7 +224,7 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.7.2",
+            Version = "0.8.0",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -241,9 +244,10 @@ public partial class Shell
             Enabled = true,
             SHA256 = new string('a', 64),
             CertSHA256 = new string('C', 64),
-            Previous = "0.7.1",
+            Previous = "0.7.2",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
+            SupportsSubscriptions = true,
             ActiveMembers = 2,
             MaxMembers = Deployment.MaxTlsMembers
         };
@@ -275,7 +279,8 @@ public partial class Shell
                     ActiveSessions: 2,
                     LastSeenUtc: "2026-12-27T03:08:10Z",
                     RxBytes: 2_382_364_672,
-                    TxBytes: 312_475_648),
+                    TxBytes: 312_475_648,
+                    HasSubscription: true),
                 new TlsMemberRecord(
                     Id: "m_3f10b8d4c912",
                     Label: "家里台式机",
@@ -286,7 +291,8 @@ public partial class Shell
                     ActiveSessions: 1,
                     LastSeenUtc: "2026-12-27T02:55:00Z",
                     RxBytes: 1_048_576_000,
-                    TxBytes: 198_180_864),
+                    TxBytes: 198_180_864,
+                    HasSubscription: false),
                 new TlsMemberRecord(
                     Id: "m_9e4421aa057c",
                     Label: "旧测试机",
@@ -331,7 +337,19 @@ public partial class Shell
                 LastSeenUtc: "",
                 RxBytes: 0,
                 TxBytes: 0),
-            ClientJson: syntheticMemberJson);
+            ClientJson: syntheticMemberJson,
+            ShareUri: Subscription.BuildShareUri(new Node
+            {
+                Name = "同学-笔记本",
+                Protocol = Protocol.AnyTls,
+                Host = "192.0.2.45",
+                Port = 443,
+                DNS = "1.1.1.1",
+                TlsSni = DeployTarget.DefaultTlsSni,
+                TlsCertSha256 = new string('C', 64),
+                TlsPskHex = string.Concat(Enumerable.Repeat("a1b2", 16))
+            }),
+            SubUri: Subscription.BuildSubUri("192.0.2.45", 443, DeployTarget.DefaultTlsSni, new string('C', 64), string.Concat(Enumerable.Repeat("d4e5", 16)), "同学-笔记本"));
         TitleBlock.Text = "一次性交付凭据";
         Tools.Children.Clear();
         Buttons.Children.Clear();
@@ -356,7 +374,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.7.2", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.8.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -369,7 +387,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.7.1",
+                Previous = "0.7.2",
                 PreviousHash = new string('b', 64)
             }
         };

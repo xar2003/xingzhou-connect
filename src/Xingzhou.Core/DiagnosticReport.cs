@@ -1,7 +1,7 @@
 namespace Xingzhou;
 
 // Mullvad-style local-preview redacted diagnostic report.
-// Contains client version (0.7.2), 3-state server compat, transport/failover state,
+// Contains client version (0.8.0), 3-state server compat, transport/failover state,
 // rule COUNTS ONLY, layered telemetry (BBR/RTT/cwnd/retrans%/AWG), and sanitized
 // HealthJournal entries.
 // ZERO domains, ZERO exe paths, ZERO IPs, ZERO keys/64-hex secrets, ZERO usernames.
@@ -15,6 +15,7 @@ public static class DiagnosticReport
     static readonly Regex Hex64Rx = new(@"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])", RegexOptions.Compiled);
     static readonly Regex Base64KeyRx = new(@"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])", RegexOptions.Compiled);
     static readonly Regex UrlRx = new(@"https?://\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex XingzhouUriRx = new(@"xingzhou://\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex Ipv4Rx = new(@"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", RegexOptions.Compiled);
     static readonly Regex ExeNameRx = new(@"\b[A-Za-z0-9._-]{1,120}\.exe\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -26,6 +27,7 @@ public static class DiagnosticReport
         s = UserPathRx.Replace(s, "[REDACTED_PATH]");
         s = AnyWinPathRx.Replace(s, "[REDACTED_PATH]");
         s = UrlRx.Replace(s, "[REDACTED_URL]");
+        s = XingzhouUriRx.Replace(s, "[REDACTED_URL]");
         s = Hex64Rx.Replace(s, "[REDACTED_HEX64]");
         s = Base64KeyRx.Replace(s, "[REDACTED_KEY]");
         s = Ipv4Rx.Replace(s, "[REDACTED_IP]");
@@ -55,13 +57,15 @@ public static class DiagnosticReport
             throw new InvalidOperationException("Diagnostic report contains an IPv4 address.");
         if (ExeNameRx.IsMatch(report))
             throw new InvalidOperationException("Diagnostic report contains an executable name.");
-        if (UrlRx.IsMatch(report))
+        if (UrlRx.IsMatch(report) || XingzhouUriRx.IsMatch(report))
             throw new InvalidOperationException("Diagnostic report contains a URL.");
         if (report.Contains("psk_hex", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("private_key", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("PrivateKey", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("TlsPskHex", StringComparison.OrdinalIgnoreCase) ||
-            report.Contains("SSHKey", StringComparison.OrdinalIgnoreCase))
+            report.Contains("SSHKey", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("SubscriptionUri", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("sub_uri", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Diagnostic report contains a secret field name.");
 
         string user = Environment.UserName;
@@ -84,6 +88,8 @@ public static class DiagnosticReport
             CheckNoLeak(report, node.TlsSni, "TLS SNI");
             CheckNoLeak(report, node.TlsCertSha256, "TLS cert digest");
             CheckNoLeak(report, node.TlsPskHex, "TLS PSK");
+            CheckNoLeak(report, node.SubscriptionUri, "subscription URI");
+            CheckNoLeak(report, node.SubscriptionMemberId, "subscription member ID");
             if (!string.IsNullOrWhiteSpace(node.User) && node.User.Length >= 3)
                 CheckNoLeak(report, node.User, "SSH username");
             foreach (var app in node.Apps)

@@ -185,6 +185,8 @@ await CoreV071Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.1 DirectDNS discovery, domestic direct preset, TrayAlertGate 16s & shutdown ctrl ({assertions})");
 await CoreV072Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.2 version bump, expanded domestic direct preset & starter preservation ({assertions})");
+await CoreV080Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.8.0 share/sub URIs, subscription sync, storage cleaner & server sub rotation ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

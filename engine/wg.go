@@ -3,12 +3,19 @@
 package main
 
 import (
+	"errors"
+	"io"
+
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/protocol/wireguard"
 )
 
 const flavor = "wg"
+
+func runFetchSub(_ io.Reader, _ io.Writer) error {
+	return errors.New("SUB_UNSUPPORTED_FLAVOR")
+}
 
 func register(_ *outbound.Registry, e *endpoint.Registry) { wireguard.RegisterEndpoint(e) }
 func (p profile) outlet(c obj) {

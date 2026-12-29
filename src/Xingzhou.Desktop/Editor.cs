@@ -50,6 +50,10 @@ public partial class Shell
         var tlsPadMin = Input(template.TlsPaddingMin.ToString(CultureInfo.InvariantCulture), 4);
         var tlsPadMax = Input(template.TlsPaddingMax.ToString(CultureInfo.InvariantCulture), 4);
         var tlsMinServerRev = Input(string.IsNullOrWhiteSpace(template.TlsMinServerRev) ? XingzhouContract.DefaultMinServerRev : template.TlsMinServerRev, 32);
+        string subUri = template.SubscriptionUri;
+        string subMemberId = template.SubscriptionMemberId;
+        string subSyncedUtc = template.SubscriptionSyncedUtc;
+        var editorClipboard = new GuardedClipboardCopier(Dispatcher);
 
         // SSH TCP controls
         string ssh = template.SSHKey;
@@ -170,7 +174,7 @@ public partial class Shell
             bool tls = mode == Protocol.AnyTls;
             info.Text = mode switch
             {
-                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发与隧道 TLS 853 DNS，可一键导入 1.8.0 服务端 tls-nodes.json。",
+                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发与隧道 TLS 853 DNS，可导入 1.8.0 / 0.8.0 服务端 tls-nodes.json、专属订阅或一行分享码。",
                 Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端，隧道内走 TCP 53 解析。",
                 Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 混淆参数，支持 i1–i5 CPS 参数。",
                 _ => "仅在 UDP 不可用时使用，游戏、通话等 UDP 流量将被阻断。"
@@ -178,10 +182,112 @@ public partial class Shell
             info.Foreground = BrushOf(tcp ? Warning : Muted);
             if (tls)
             {
+                var shareHost = new StackPanel();
+                void RenderShareAndSubStrip()
+                {
+                    shareHost.Children.Clear();
+                    Button copyShareBtn = null!;
+                    copyShareBtn = SmallBtn("复制一行分享码", () => Try(() =>
+                    {
+                        var candidate = new Node
+                        {
+                            Name = string.IsNullOrWhiteSpace(name.Text) ? "AnyTLS 节点" : name.Text.Trim(),
+                            Protocol = Protocol.AnyTls,
+                            Host = host.Text.Trim(),
+                            Port = Validation.Number(port.Text.Trim(), 1, 65535, "端口"),
+                            DNS = "1.1.1.1",
+                            TlsSni = tlsSni.Text.Trim().ToLowerInvariant(),
+                            TlsCertSha256 = tlsCertSha256.Text.Trim().ToUpperInvariant(),
+                            TlsPskHex = tlsPsk.Password.Trim(),
+                            TlsMinIdle = Validation.Number(tlsMinIdle.Text.Trim(), 0, 16, "最小空闲会话"),
+                            TlsMaxIdle = Validation.Number(tlsMaxIdle.Text.Trim(), 1, 32, "最大空闲会话"),
+                            TlsIdleTimeoutSec = Validation.Number(tlsIdleTimeout.Text.Trim(), 15, 600, "会话空闲超时"),
+                            TlsPaddingMin = Validation.Number(tlsPadMin.Text.Trim(), 0, 1024, "最小填充字节"),
+                            TlsPaddingMax = Validation.Number(tlsPadMax.Text.Trim(), 0, 1024, "最大填充字节"),
+                            TlsMinServerRev = string.IsNullOrWhiteSpace(tlsMinServerRev.Text) ? XingzhouContract.DefaultMinServerRev : tlsMinServerRev.Text.Trim()
+                        };
+                        Validation.Check(candidate);
+                        string share = Subscription.BuildShareUri(candidate);
+                        editorClipboard.Copy(
+                            share,
+                            copyShareBtn,
+                            "复制一行分享码",
+                            "已复制离线一行分享码（兼容 0.7.0+ 客户端）。60 秒后仅在剪贴板未被覆盖时自动清空。",
+                            () => !windowClosed && page == 1,
+                            (msg, err) => Say(msg, err),
+                            countdownPrefix: "已复制");
+                    }));
+                    copyShareBtn.MinHeight = 29;
+                    copyShareBtn.Padding = new Thickness(11, 3, 11, 3);
+                    copyShareBtn.FontSize = 12;
+
+                    if (!string.IsNullOrWhiteSpace(subUri))
+                    {
+                        var unbindBtn = SmallBtn("解除订阅绑定", () =>
+                        {
+                            subUri = "";
+                            subMemberId = "";
+                            subSyncedUtc = "";
+                            RenderShareAndSubStrip();
+                            Say("已解除订阅绑定，点击「保存节点」后生效（节点本身与本地分流规则完整保留）。");
+                        }, danger: true);
+                        unbindBtn.MinHeight = 29;
+                        unbindBtn.Padding = new Thickness(10, 3, 10, 3);
+                        unbindBtn.FontSize = 12;
+
+                        string syncMeta = string.IsNullOrWhiteSpace(subSyncedUtc)
+                            ? ""
+                            : $"  ·  上次同步 {MemberDialogs.FormatMemberTime(subSyncedUtc)}";
+                        var maskedText = new TextBlock
+                        {
+                            Text = Subscription.MaskUri(subUri) + syncMeta,
+                            FontFamily = new FontFamily("Consolas, Cascadia Mono, Courier New"),
+                            FontSize = 11.5,
+                            Foreground = BrushOf("#4B636E"),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            TextWrapping = TextWrapping.NoWrap,
+                            Margin = new Thickness(0, 4, 0, 0)
+                        };
+                        var strip = new Border
+                        {
+                            Background = BrushOf("#F3FAF8"),
+                            BorderBrush = BrushOf("#C6E4DA"),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(10),
+                            Padding = new Thickness(12, 9, 12, 9),
+                            Margin = new Thickness(0, 12, 0, 0),
+                            Child = Apart(
+                                Stack(
+                                    Row(MiniBadge("已绑定成员专属订阅", Green, "#E2F4EE"), Gap(8), Label("凭据受 DPAPI 保护", 12, Muted)),
+                                    maskedText),
+                                Row(copyShareBtn, Gap(8), unbindBtn))
+                        };
+                        shareHost.Children.Add(strip);
+                    }
+                    else
+                    {
+                        var strip = new Border
+                        {
+                            Background = BrushOf("#F7FAFB"),
+                            BorderBrush = BrushOf("#DCE6E8"),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(10),
+                            Padding = new Thickness(12, 8, 12, 8),
+                            Margin = new Thickness(0, 12, 0, 0),
+                            Child = Apart(
+                                Label("可复制离线一行分享码（兼容 0.7.0+ 客户端；含连接凭据，请仅发给信任设备）。", 12, Muted),
+                                copyShareBtn)
+                        };
+                        shareHost.Children.Add(strip);
+                    }
+                }
+                RenderShareAndSubStrip();
+
                 section.Children.Add(Pair(Field("SNI 域名", tlsSni), Field("预共享密钥（64 位十六进制）", tlsPsk)));
                 section.Children.Add(Gap(0, 14));
                 section.Children.Add(Field("证书 SHA-256 钉扎（64 位大写十六进制）", tlsCertSha256));
-                section.Children.Add(Gap(0, 14));
+                section.Children.Add(shareHost);
+                section.Children.Add(Gap(0, 12));
                 var tlsOpt = Stack(
                     Pair(Field("最小空闲会话 (0–16)", tlsMinIdle), Field("最大空闲会话 (1–32)", tlsMaxIdle)),
                     Gap(0, 12),
@@ -333,6 +439,9 @@ public partial class Shell
                 TlsMinServerRev = tls
                     ? (string.IsNullOrWhiteSpace(tlsMinServerRev.Text) ? XingzhouContract.DefaultMinServerRev : tlsMinServerRev.Text.Trim())
                     : XingzhouContract.DefaultMinServerRev,
+                SubscriptionUri = tls ? subUri : "",
+                SubscriptionMemberId = tls ? subMemberId : "",
+                SubscriptionSyncedUtc = tls ? subSyncedUtc : "",
                 BackupNodeId = backupNode != null ? backupId : null,
                 AutoFailover = backupNode != null && autoFailover.IsChecked == true
             };
@@ -423,8 +532,8 @@ public partial class Shell
     {
         int token = pageToken;
         AddActions(Tools, Btn("打开导入目录", () => Try(() => OpenFolder(storage.Folder("inbox")))));
-        var table = Stack(Label("按需安装", 17, Ink, true), Gap(0, 5),
-            Label("选择协议后自动解压本版本的内核，也可以从本地文件安装。", 13, Muted), Gap(0, 20));
+        var table = Stack(Label("按需安装", 16, Ink, true), Gap(0, 2),
+            Label("选择协议后自动解压本版本的内核，也可以从本地文件安装。", 12.5, Muted), Gap(0, 9));
         var pendingChecks = new List<(string Mode, Border Badge, TextBlock Text, Button Auto)>();
 #if XZ_LAB
         Protocol[] protocols = [Protocol.WireGuard, Protocol.AmneziaWG];
@@ -436,20 +545,20 @@ public partial class Shell
         {
             string mode = ModeOf(p);
             var entry = parts.Describe(mode);
-            if (!first) table.Children.Add(Divider());
+            if (!first) table.Children.Add(new Border { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 7, 0, 7) });
             first = false;
             var badgeText = Label(preview ? "未安装" : "检查中…", 12, Muted, true);
             var badge = new Border
             {
                 Background = BrushOf("#F1F4F5"),
                 CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(9, 3, 9, 3),
+                Padding = new Thickness(9, 2, 9, 2),
                 Child = badgeText,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Left
             };
-            var line = Row(Label(TitleOf(p), 15, Ink, true), Gap(9), badge);
-            var main = Stack(line, Gap(0, 4), Label($"{entry.Archive}   ·   解压后 {entry.Size / 1048576.0:F1} MiB", 13, Muted));
+            var line = Row(Label(TitleOf(p), 14.5, Ink, true), Gap(9), badge);
+            var main = Stack(line, Gap(0, 1), Label($"{entry.Archive}   ·   解压后 {entry.Size / 1048576.0:F1} MiB", 12.2, Muted));
             main.ToolTip = entry.Hash;
             async Task Prepare(string? path)
             {
@@ -459,29 +568,118 @@ public partial class Shell
                 Go(4); Say(TitleOf(p) + " 已准备好。");
             }
             var auto = ActionButton("自动准备", () => During(() => Prepare(null)), true);
+            auto.MinHeight = 31; auto.Padding = new Thickness(12, 3, 12, 3); auto.FontSize = 12.8;
             var local = ActionButton("本地文件", () => During(async () =>
             {
                 string? file = Choose("选择组件、程序或配置", "组件、程序与配置|*.zip;*.exe;*.msi;*.conf;*.json|所有文件|*.*", storage.Folder("inbox"));
                 if (file != null) await ImportLocal(file, mode);
             }));
-            table.Children.Add(Apart(main, Row(local, Gap(9), auto)));
+            local.MinHeight = 31; local.Padding = new Thickness(12, 3, 12, 3); local.FontSize = 12.8;
+            table.Children.Add(Apart(main, Row(local, Gap(8), auto)));
             if (!preview) pendingChecks.Add((mode, badge, badgeText, auto));
         }
-        Body.Children.Add(PanelCard(table));
-        var installed = Stack(Label("已有其他客户端或配置", 16, Ink, true), Gap(0, 8), Label("原厂程序用于识别协议。导入 .conf 或 tls-nodes.json 后，仍由行舟连接。", 13, Muted));
+        var mainCard = PanelCard(table, 14);
+        mainCard.Margin = new Thickness(0, 0, 0, 10);
+        Body.Children.Add(mainCard);
+
+        var installed = Stack(Label("已有其他客户端或配置", 15, Ink, true), Gap(0, 4), Label("原厂程序用于识别协议。导入 .conf 或 tls-nodes.json 后，仍由行舟连接。", 12.2, Muted));
         if (!preview) foreach (var (hint, path) in Components.Detect())
         {
-            installed.Children.Add(Gap(0, 12));
-            installed.Children.Add(Apart(Label(path, 13, Muted), Btn("使用 " + TitleOf(hint), () => NewNode(hint))));
+            installed.Children.Add(Gap(0, 8));
+            installed.Children.Add(Apart(Label(path, 12.5, Muted), SmallBtn("使用 " + TitleOf(hint), () => NewNode(hint))));
         }
-        installed.Children.Add(Gap(0, 15));
-        var actions = Row(Btn("导入 tls-nodes.json", PickTlsNodes), Gap(10), Btn("从 .conf 导入", PickFile));
+        installed.Children.Add(Gap(0, 8));
+        var actions = Row(SmallBtn("导入 tls-nodes.json", PickTlsNodes), Gap(9), SmallBtn("从 .conf 导入", PickFile));
         actions.HorizontalAlignment = HorizontalAlignment.Left;
         installed.Children.Add(actions);
-        Body.Children.Add(PanelCard(installed));
-        Say("支持拖入同版行舟 ZIP、内核 EXE、tls-nodes.json 和客户端 .conf。原厂安装包仅用于识别协议。");
+        var installedCard = PanelCard(installed, 13);
+        installedCard.Margin = new Thickness(0, 0, 0, 10);
+        Body.Children.Add(installedCard);
+
+        // Old-version engine & staging cache cleanup card (0.8.0+)
+        var cleanupStatsText = Label(
+            preview
+                ? "当前无可清理的旧版缓存（启动时会自动清理旧版本内核与过期更新暂存）。"
+                : "正在扫描旧版内核与更新暂存缓存…",
+            12.5, Muted);
+        bool cleaning = false;
+        Button cleanBtn = null!;
+        async Task RefreshCleanupScanAsync()
+        {
+            if (preview) return;
+            try
+            {
+                var scan = await Task.Run(() => StorageCleaner.Scan(storage, parts, AppContext.BaseDirectory, TimeSpan.Zero));
+                if (windowClosed || token != pageToken || page != 4) return;
+                if (scan.Items.Length == 0 && scan.TotalBytes == 0)
+                {
+                    cleanupStatsText.Text = "当前干净，没有可清理的旧版内核、过期暂存或残留备份（启动时会自动维护）。";
+                    cleanBtn.IsEnabled = false;
+                }
+                else
+                {
+                    double mib = scan.TotalBytes / 1048576.0;
+                    cleanupStatsText.Text = FormattableString.Invariant(
+                        $"检测到 {scan.Items.Length} 项可清理旧缓存，合计 {mib:F1} MiB（含旧版内核、更新暂存与旧版备份）。");
+                    cleanBtn.IsEnabled = !cleaning;
+                }
+            }
+            catch
+            {
+                if (windowClosed || token != pageToken || page != 4) return;
+                cleanupStatsText.Text = "暂无法扫描缓存目录，可稍后重新进入本页重试。";
+                cleanBtn.IsEnabled = false;
+            }
+        }
+        async Task RunManualCleanupAsync()
+        {
+            if (preview || cleaning || busy) return;
+            cleaning = true;
+            cleanBtn.IsEnabled = false;
+            cleanBtn.Content = "清理中…";
+            try
+            {
+                var res = await Task.Run(() => StorageCleaner.Clean(storage, parts, AppContext.BaseDirectory, TimeSpan.Zero));
+                if (windowClosed || token != pageToken || page != 4) return;
+                double freedMib = res.FreedBytes / 1048576.0;
+                string skippedPart = res.SkippedLocked > 0 ? $"，跳过 {res.SkippedLocked} 项占用中文件" : "";
+                Say(FormattableString.Invariant(
+                    $"已清理 {res.DeletedFiles} 个文件 / {res.DeletedDirectories} 个目录，释放 {freedMib:F1} MiB{skippedPart}。"));
+            }
+            catch (Exception ex)
+            {
+                if (windowClosed || token != pageToken || page != 4) return;
+                Say("清理失败：" + Message(ex), true);
+            }
+            finally
+            {
+                cleaning = false;
+                if (!windowClosed && token == pageToken && page == 4)
+                    cleanBtn.Content = "清理旧缓存";
+            }
+            await RefreshCleanupScanAsync();
+        }
+        cleanBtn = SmallBtn("清理旧缓存", () => { _ = RunManualCleanupAsync(); });
+        cleanBtn.IsEnabled = !preview && false;
+        cleanBtn.MinHeight = 31;
+        cleanBtn.Padding = new Thickness(12, 3, 12, 3);
+        var cleanupCard = PanelCard(
+            Apart(
+                Stack(
+                    Row(Label("旧版缓存与垃圾清理", 14.5, Ink, true), Gap(8), MiniBadge("自动维护", Green, "#E2F4EE")),
+                    Gap(0, 2),
+                    cleanupStatsText),
+                cleanBtn),
+            13, "#F9FCFC", 13);
+        cleanupCard.BorderBrush = BrushOf("#DCEAEA");
+        cleanupCard.Margin = new Thickness(0, 0, 0, 4);
+        Body.Children.Add(cleanupCard);
+
+        Say("支持拖入同版行舟 ZIP、内核 EXE、tls-nodes.json 和客户端 .conf。启动时会自动清理旧版缓存。");
         if (!preview && pendingChecks.Count > 0)
             _ = RefreshComponentBadgesAsync(token, pendingChecks);
+        if (!preview)
+            _ = RefreshCleanupScanAsync();
     }
     async Task RefreshComponentBadgesAsync(int token, List<(string Mode, Border Badge, TextBlock Text, Button Auto)> items)
     {

@@ -146,6 +146,7 @@ public sealed class ServerLink : IRemoteServerLink
             "MEMBER_ACTIVE" => "活跃成员不可直接删除记录，请先执行「一键吊销」。",
             "OWNER_PROTECTED" => "主机所有者主凭据不可吊销或删除。",
             "MEMBERS_PRESENT" => "当前服务器存在已签发的成员凭据，请先吊销并清理后再回滚至旧版服务端。",
+            "SUB_TOKENS_PRESENT" => "当前服务器存在已签发订阅链接的活跃成员，请先吊销并清理后再回滚至 0.8.0 以下版本。",
             "UNSUPPORTED_SERVER_VERSION" => "当前服务端尚未升级至 0.7.0 成员管理单元，请先点击「更新服务」升级后再使用。",
             "INVALID_LABEL" => "成员备注格式无效（请使用 1–40 个可见字符，勿含换行或控制符）。",
             "PIPE_REQUIRED" => "凭据签发仅允许通过安全管道回传，已中止操作。",
@@ -233,7 +234,7 @@ public sealed class ServerLink : IRemoteServerLink
             args[0] is not (
                 "status" or "plan" or "install" or "claim" or "ack" or "restart" or "upgrade" or "rollback" or "uninstall" or
                 "status-tls" or "plan-tls" or "install-tls" or "claim-tls" or "ack-tls" or "restart-tls" or "upgrade-tls" or "rollback-tls" or "uninstall-tls" or
-                "list-tls-members" or "issue-tls-member" or "revoke-tls-member" or "prune-tls-member"))
+                "list-tls-members" or "issue-tls-member" or "revoke-tls-member" or "prune-tls-member" or "rotate-tls-member-sub"))
             throw new InputError("无效的部署参数。");
     }
 

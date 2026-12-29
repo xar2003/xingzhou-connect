@@ -3,8 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net"
+	"strings"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/endpoint"
@@ -18,6 +23,53 @@ import (
 )
 
 const flavor = "tls"
+
+func runFetchSub(r io.Reader, w io.Writer) error {
+	buf, err := io.ReadAll(io.LimitReader(r, 2049))
+	defer clear(buf)
+	if err != nil || len(buf) == 0 || len(buf) > 2048 {
+		return errors.New("SUB_INVALID_URI")
+	}
+	trimmed := bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r"))
+	if bytes.ContainsAny(trimmed, "\r\n") {
+		return errors.New("SUB_INVALID_URI")
+	}
+	params, err := tdtls.ParseSubURI(strings.TrimSpace(string(trimmed)))
+	if err != nil {
+		return errors.New("SUB_INVALID_URI")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	payload, err := tdtls.FetchSubscription(ctx, tdtls.SubFetchConfig{
+		Host:       params.Host,
+		Port:       params.Port,
+		SNI:        params.SNI,
+		CertSHA256: params.CertSHA256,
+		SubToken:   params.SubToken,
+		DialTCP:    subDialTCP,
+	})
+	clear(params.SubToken[:])
+	if err != nil {
+		switch {
+		case errors.Is(err, tdtls.ErrSubCertMismatch):
+			return errors.New("SUB_CERT_MISMATCH")
+		case errors.Is(err, tdtls.ErrSubAuthRejected):
+			return errors.New("SUB_AUTH_OR_REVOKED")
+		case errors.Is(err, tdtls.ErrSubConnectFailed):
+			return errors.New("SUB_CONNECT_FAILED")
+		default:
+			return errors.New("SUB_PROTOCOL_ERROR")
+		}
+	}
+	defer clear(payload)
+	if _, err := w.Write(payload); err != nil {
+		return errors.New("SUB_PROTOCOL_ERROR")
+	}
+	if _, err := w.Write([]byte("\n")); err != nil {
+		return errors.New("SUB_PROTOCOL_ERROR")
+	}
+	return nil
+}
 
 var (
 	_ adapter.Lifecycle               = (*tlsOutbound)(nil)

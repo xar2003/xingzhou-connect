@@ -342,8 +342,9 @@ func showTLSReport() error {
 		Enabled:         tlsBootOwned() && u["UnitFileState"] == "enabled",
 		CanClaim:        m.ClientHash != "",
 		Recoverable:     m.Pending != nil,
-		BbrEnabled:      detectBbrEnabled(),
-		SupportsMembers: supportsMembers,
+		BbrEnabled:            detectBbrEnabled(),
+		SupportsMembers:       supportsMembers,
+		SupportsSubscriptions: m.MembersHash != "",
 	}
 	if supportsMembers {
 		r.MaxMembers = tlsMaxMembers
@@ -565,6 +566,18 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 			clear(raw)
 			if len(store.Members) > 0 {
 				return errors.New("MEMBERS_PRESENT: revoke and prune members before rolling back to pre-0.7.0")
+			}
+		}
+		if pending.Pending != nil && isPre080Version(pending.Pending.Version) && pending.MembersHash != "" {
+			store, raw, rerr := readMembersFile(pending.MembersHash)
+			if rerr != nil {
+				return rerr
+			}
+			clear(raw)
+			for i := range store.Members {
+				if store.Members[i].SubTokenHex != "" {
+					return errors.New("SUB_TOKENS_PRESENT: rotate/revoke subscription members before rolling back to pre-0.8.0")
+				}
 			}
 		}
 	} else {
@@ -880,7 +893,7 @@ func manageTLS(args []string) error {
 		if expect, receipt, err = parseTLSChange(args); err != nil {
 			return err
 		}
-	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
+	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "rotate-tls-member-sub", "prune-tls-member":
 		if memberCmd, err = parseTLSMemberCmd(args); err != nil {
 			return err
 		}
@@ -928,9 +941,10 @@ func manageTLS(args []string) error {
 			SNI:             opts.SNI,
 			WanDev:          wanDev,
 			Version:         release,
-			BbrEnabled:      detectBbrEnabled(),
-			SupportsMembers: true,
-			MaxMembers:      tlsMaxMembers,
+			BbrEnabled:            detectBbrEnabled(),
+			SupportsMembers:       true,
+			SupportsSubscriptions: true,
+			MaxMembers:            tlsMaxMembers,
 		})
 
 	case "install-tls":
@@ -1027,7 +1041,7 @@ func manageTLS(args []string) error {
 		}
 		return showTLSReport()
 
-	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member":
+	case "list-tls-members", "issue-tls-member", "revoke-tls-member", "rotate-tls-member-sub", "prune-tls-member":
 		return handleTLSMemberAction(memberCmd, m, certSHA256)
 
 	case "uninstall-tls":

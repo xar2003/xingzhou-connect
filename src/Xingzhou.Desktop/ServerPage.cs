@@ -64,7 +64,7 @@ public partial class Shell
         bool memberLoading = false;
         string? memberError = null;
         int memberRequestGen = 0;
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.7.2";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.8.0";
 
         void ResetMembers()
         {
@@ -356,6 +356,57 @@ public partial class Shell
             }
         }
 
+        async Task RotateMemberSubFlow(TlsMemberRecord member)
+        {
+            if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
+            if (!Deployment.SupportsTlsSubscriptions(plan.Remote))
+                throw new InputError($"当前服务端不支持托管专属订阅，请先原地升级至 {bundle}。");
+            if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
+
+            RotatedTlsMemberSubResult? rotated = null;
+            await During(async () =>
+            {
+                Say(member.HasSubscription
+                    ? $"正在为「{member.Label}」零中断轮换专属订阅令牌…"
+                    : $"正在为「{member.Label}」生成复用 :443 的专属订阅链接…");
+                rotated = await Task.Run(() => manager.RotateTlsMemberSub(plan, member.Id));
+                var updatedPlan = plan with { Remote = plan.Remote with { Stamp = rotated.Stamp } };
+                checkedPlan = updatedPlan;
+                try
+                {
+                    int gen = ++memberRequestGen;
+                    var fresh = await Task.Run(() => manager.ListTlsMembers(updatedPlan));
+                    if (gen == memberRequestGen && checkedPlan?.Remote.ID == updatedPlan.Remote.ID)
+                    {
+                        memberList = fresh;
+                        memberListServerId = updatedPlan.Remote.ID;
+                        memberError = null;
+                        UpdateCheckedPlanStamp(updatedPlan.Remote.ID, fresh.Stamp, fresh.Members.Count(m => m.IsActive && !m.IsOwner));
+                    }
+                }
+                catch
+                {
+                    if (memberList != null)
+                    {
+                        memberList = memberList with
+                        {
+                            Stamp = rotated.Stamp,
+                            Members = memberList.Members.Select(m => m.Id == member.Id ? rotated.Member : m).ToArray()
+                        };
+                    }
+                }
+                Refresh();
+                Say(rotated.HotReloaded
+                    ? $"已为「{member.Label}」更新专属订阅链接（热加载生效 · 隧道未中断）。"
+                    : $"已为「{member.Label}」更新专属订阅链接（服务端已重启生效）。");
+            });
+
+            if (rotated != null && PageAlive())
+            {
+                MemberDialogs.OpenRotatedSubDialog(this, rotated, plan.Target.Host, plan.Target.Port);
+            }
+        }
+
         async Task RevokeMemberFlow(TlsMemberRecord member)
         {
             if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
@@ -403,7 +454,8 @@ public partial class Shell
                     }
                 }
                 Refresh();
-                Say($"已吊销「{member.Label}」，立即断开 {revoked.DroppedConnections} 条活跃连接（其他成员零中断）。");
+                string subHint = member.HasSubscription ? "，其专属订阅已同步失效" : "";
+                Say($"已吊销「{member.Label}」，立即断开 {revoked.DroppedConnections} 条活跃连接{subHint}（其他成员零中断）。");
             });
         }
 
@@ -538,16 +590,26 @@ public partial class Shell
             if (atLimit)
                 issueBtn.ToolTip = $"已达上限 {maxMembers}，请先吊销不再使用的成员。";
 
+            bool supportsSub = Deployment.SupportsTlsSubscriptions(r);
+            var subCapBadge = supportsSub
+                ? MiniBadge("支持专属订阅", "#0E6F5E", "#E2F4EE")
+                : MiniBadge($"升级 {bundle} 启用订阅", "#AA6B00", "#FFF2DA");
+            if (!supportsSub)
+                subCapBadge.ToolTip = $"当前服务端为 0.7.x，点击「更新服务」原地升级至 {bundle} 后可启用复用 :443 的托管专属订阅。";
+
             var header = Apart(
                 Row(
                     Label("成员与副机凭据（熟人合租）", 15, Ink, true),
                     Gap(8),
-                    Badge($"活跃 {activeCount} / {maxMembers}", atLimit ? "#AA6B00" : "#0E6F5E", atLimit ? "#FFF2DA" : "#E2F4EE")),
+                    Badge($"活跃 {activeCount} / {maxMembers}", atLimit ? "#AA6B00" : "#0E6F5E", atLimit ? "#FFF2DA" : "#E2F4EE"),
+                    Gap(7),
+                    subCapBadge),
                 Row(refreshBtn, Gap(8), issueBtn));
 
-            var subtitle = Label(
-                "各成员使用独立 32B PSK，签发与吊销均通过本地控制套接字零中断热更新；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。",
-                11.8, Muted);
+            string subNote = supportsSub
+                ? "各成员使用独立 32B PSK，支持复用 :443 专属订阅与零中断热更新；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。"
+                : $"各成员使用独立 32B PSK，升级至 {bundle} 可启用复用 :443 的托管专属订阅；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。";
+            var subtitle = Label(subNote, 11.8, Muted);
             subtitle.Margin = new Thickness(0, 3, 0, 5);
 
             var rows = Stack();
@@ -585,7 +647,7 @@ public partial class Shell
                     foreach (var member in ordered)
                     {
                         var nameText = Label(member.Label, 13.5, member.IsRevoked ? Muted : Ink, true);
-                        nameText.MaxWidth = 280;
+                        nameText.MaxWidth = 220;
                         nameText.TextTrimming = TextTrimming.CharacterEllipsis;
                         nameText.TextWrapping = TextWrapping.NoWrap;
 
@@ -595,12 +657,20 @@ public partial class Shell
                                 ? MiniBadge("活跃", "#0E6F5E", "#E2F4EE")
                                 : MiniBadge("已吊销", "#607680", "#EAEFF1");
 
-                        var topLine = Row(
+                        var topItems = new List<UIElement>
+                        {
                             nameText,
                             Gap(7),
                             MemberDialogs.MemberIdBadge(member.IsOwner ? "owner" : member.Id),
                             Gap(7),
-                            statusPill);
+                            statusPill
+                        };
+                        if (member.IsActive && !member.IsOwner && member.HasSubscription)
+                        {
+                            topItems.Add(Gap(6));
+                            topItems.Add(MiniBadge("专属订阅已启用", "#0E6F5E", "#E2F4EE"));
+                        }
+                        var topLine = Row([.. topItems]);
 
                         string subCopy = member.IsRevoked
                             ? $"已于 {MemberDialogs.FormatMemberTime(member.RevokedUtc)} 吊销 · 密钥已永久抹除"
@@ -617,11 +687,21 @@ public partial class Shell
                         else if (member.IsActive)
                         {
                             var captured = member;
+                            var rotateBtn = SmallBtn(
+                                member.HasSubscription ? "轮换订阅" : "生成订阅",
+                                () => { _ = TryAsync(() => RotateMemberSubFlow(captured)); });
+                            rotateBtn.MinHeight = 27;
+                            rotateBtn.Padding = new Thickness(9, 2, 9, 2);
+                            rotateBtn.FontSize = 12;
+                            rotateBtn.IsEnabled = supportsSub && !memberLoading;
+                            rotateBtn.Foreground = BrushOf(supportsSub ? "#0E6F5E" : Muted);
+                            if (!supportsSub)
+                                rotateBtn.ToolTip = $"升级服务端至 {bundle} 后可启用托管专属订阅。";
                             var revokeBtn = MemberDialogs.DangerSmallBtn("一键吊销", () => { _ = TryAsync(() => RevokeMemberFlow(captured)); });
                             revokeBtn.MinHeight = 27;
                             revokeBtn.Padding = new Thickness(10, 2, 10, 2);
                             revokeBtn.FontSize = 12;
-                            rightAction = revokeBtn;
+                            rightAction = Row(rotateBtn, Gap(6), revokeBtn);
                         }
                         else
                         {
@@ -699,8 +779,8 @@ public partial class Shell
             hint.Text = tls
                 ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，支持多成员独立凭据与零中断吊销；请放行所选 TCP 端口。"
                 : DeployTarget.PrivateV4(host.Text.Trim())
-                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0 与 0.7.1 升级与回滚。"
-                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 / 0.5.1 / 0.6.0 / 0.7.0 / 0.7.1 升级）。请按需放行所选 UDP 端口。";
+                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1 与 0.7.2 升级与回滚。"
+                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 / 0.5.1 / 0.6.0 / 0.7.0 / 0.7.1 / 0.7.2 升级）。请按需放行所选 UDP 端口。";
 
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
@@ -719,7 +799,7 @@ public partial class Shell
                 else
                 {
                     details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
+                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.7.2 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
                     AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
                     Say("检查会临时上传校验程序，不安装服务。");
                 }

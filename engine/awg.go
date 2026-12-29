@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 	"github.com/sagernet/sing-box/adapter"
@@ -26,6 +28,10 @@ import (
 )
 
 const flavor = "awg"
+
+func runFetchSub(_ io.Reader, _ io.Writer) error {
+	return errors.New("SUB_UNSUPPORTED_FLAVOR")
+}
 
 var _ adapter.InterfaceUpdateListener = (*awg)(nil)
 

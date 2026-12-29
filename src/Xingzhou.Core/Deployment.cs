@@ -27,6 +27,7 @@ public sealed record ServerState
     public bool SupportsMembers { get; init; }
     public int ActiveMembers { get; init; }
     public int MaxMembers { get; init; }
+    public bool SupportsSubscriptions { get; init; }
     public override string ToString() => State;
     [JsonIgnore] public bool Running => State == "ready" && Active && Enabled && PID > 1;
     public void Validate(DeployTarget target, string source)
@@ -57,7 +58,8 @@ public sealed record ServerState
                     {
                         State = "planned", Mode = "tls", Host = Host, Port = Port,
                         SNI = SNI, WanDev = WanDev, Version = Version, BbrEnabled = BbrEnabled,
-                        SupportsMembers = SupportsMembers, MaxMembers = MaxMembers
+                        SupportsMembers = SupportsMembers, MaxMembers = MaxMembers,
+                        SupportsSubscriptions = SupportsSubscriptions
                     })
                     return;
                 throw new InputError("服务器记录不完整，未继续操作。");
@@ -86,7 +88,7 @@ public sealed record ServerState
            (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
            !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
            SNI != "" || CertSHA256 != "" || WanDev != "" || BbrEnabled ||
-           SupportsMembers || ActiveMembers != 0 || MaxMembers != 0 ||
+           SupportsMembers || ActiveMembers != 0 || MaxMembers != 0 || SupportsSubscriptions ||
            (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
             throw new InputError("服务器记录不完整，未继续操作。");
     }
@@ -101,7 +103,8 @@ public sealed record TlsMemberRecord(
     [property: JsonPropertyName("active_sessions")] int ActiveSessions,
     [property: JsonPropertyName("last_seen_utc")] string LastSeenUtc,
     [property: JsonPropertyName("rx_bytes")] long RxBytes,
-    [property: JsonPropertyName("tx_bytes")] long TxBytes)
+    [property: JsonPropertyName("tx_bytes")] long TxBytes,
+    [property: JsonPropertyName("has_subscription")] bool HasSubscription = false)
 {
     [JsonIgnore] public bool IsActive => Status == "active";
     [JsonIgnore] public bool IsRevoked => Status == "revoked";
@@ -117,9 +120,20 @@ public sealed record IssuedTlsMemberResult(
     [property: JsonPropertyName("stamp")] string Stamp,
     [property: JsonPropertyName("hot_reloaded")] bool HotReloaded,
     [property: JsonPropertyName("member")] TlsMemberRecord Member,
-    [property: JsonPropertyName("client_json")] string ClientJson)
+    [property: JsonPropertyName("client_json")] string ClientJson,
+    [property: JsonPropertyName("share_uri")] string ShareUri = "",
+    [property: JsonPropertyName("sub_uri")] string SubUri = "")
 {
     public override string ToString() => $"IssuedTlsMember({Member.Id}, {Member.Label}, HotReloaded={HotReloaded})";
+}
+
+public sealed record RotatedTlsMemberSubResult(
+    [property: JsonPropertyName("stamp")] string Stamp,
+    [property: JsonPropertyName("hot_reloaded")] bool HotReloaded,
+    [property: JsonPropertyName("member")] TlsMemberRecord Member,
+    [property: JsonPropertyName("sub_uri")] string SubUri)
+{
+    public override string ToString() => $"RotatedTlsMemberSub({Member.Id}, {Member.Label}, HotReloaded={HotReloaded})";
 }
 
 public sealed record RevokedTlsMemberResult(
@@ -177,6 +191,15 @@ public sealed class Deployment
     }
 
     public static bool IsValidMemberId(string? id) => id != null && MemberIdRx.IsMatch(id);
+
+    public static bool SupportsTlsSubscriptions(ServerState? remote)
+    {
+        if (remote == null || remote.Mode != "tls") return false;
+        if (remote.SupportsSubscriptions) return true;
+        if (string.IsNullOrWhiteSpace(remote.Version)) return false;
+        try { return Updater.CompareSemVer(remote.Version, "0.8.0") >= 0; }
+        catch (InputError) { return false; }
+    }
 
     readonly Storage storage;
     readonly Components parts;
@@ -503,6 +526,17 @@ public sealed class Deployment
         return el.GetBoolean();
     }
 
+    static bool ReadOptionalMemberBool(JsonElement obj, string name, JsonDocument doc)
+    {
+        if (!obj.TryGetProperty(name, out var el)) return false;
+        if (el.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            doc.Dispose();
+            throw new InputError($"远端返回的成员响应字段类型无效：{name}。");
+        }
+        return el.GetBoolean();
+    }
+
     static int ReadRequiredMemberInt(JsonElement obj, string name, JsonDocument doc)
     {
         if (!obj.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Number || !el.TryGetInt32(out int val))
@@ -561,6 +595,7 @@ public sealed class Deployment
         long txBytes = requireStats
             ? (el.TryGetProperty("tx_bytes", out var txEl) && txEl.ValueKind == JsonValueKind.Number && txEl.TryGetInt64(out long txv) ? txv : throw new InputError("远端返回的成员响应缺少有效字段：tx_bytes。"))
             : ReadOptionalMemberLong(el, "tx_bytes", doc);
+        bool hasSubscription = ReadOptionalMemberBool(el, "has_subscription", doc);
 
         if (isOwner ? (id != "owner" || status != "active") : (!IsValidMemberId(id) || status is not ("active" or "revoked")))
             throw new InputError("远端返回的成员标识或状态无效。");
@@ -569,7 +604,7 @@ public sealed class Deployment
         if (activeSessions < 0 || rxBytes < 0 || txBytes < 0)
             throw new InputError("远端返回的成员统计数据无效。");
 
-        return new TlsMemberRecord(id, label, status, isOwner, createdUtc, revokedUtc, activeSessions, lastSeenUtc, rxBytes, txBytes);
+        return new TlsMemberRecord(id, label, status, isOwner, createdUtc, revokedUtc, activeSessions, lastSeenUtc, rxBytes, txBytes, hasSubscription);
     }
 
     public async Task<TlsMemberListResult> ListTlsMembers(DeploymentPlan plan, CancellationToken ct = default)
@@ -642,7 +677,65 @@ public sealed class Deployment
                 !node.TlsPskHex.Any(static c => c != '0'))
                 throw new InputError("签发的成员凭据与当前服务器身份不一致，已中止回传。");
 
-            return new IssuedTlsMemberResult(stamp, hotReloaded, member, clientJson);
+            string shareUri = ReadOptionalMemberString(root, "share_uri", doc);
+            if (string.IsNullOrEmpty(shareUri))
+            {
+                shareUri = Subscription.BuildShareUri(node);
+            }
+            else
+            {
+                var parsedShare = Subscription.ParseShareUri(shareUri);
+                if (parsedShare.Host != plan.Remote.Host ||
+                    parsedShare.Port != plan.Remote.Port ||
+                    !string.Equals(parsedShare.TlsSni, plan.Remote.SNI, StringComparison.OrdinalIgnoreCase) ||
+                    parsedShare.TlsCertSha256 != plan.Remote.CertSHA256 ||
+                    parsedShare.TlsPskHex != node.TlsPskHex)
+                    throw new InputError("签发的分享链接与当前服务器身份不一致，已中止回传。");
+            }
+
+            string subUri = ReadOptionalMemberString(root, "sub_uri", doc);
+            if (!string.IsNullOrEmpty(subUri))
+                subUri = ValidateServerSubUri(subUri, plan.Remote);
+
+            return new IssuedTlsMemberResult(stamp, hotReloaded, member, clientJson, shareUri, subUri);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+    }
+
+    static string ValidateServerSubUri(string subUri, ServerState remote)
+    {
+        var parsedSub = Subscription.ParseSubUri(subUri);
+        if (parsedSub.Host != remote.Host ||
+            parsedSub.Port != remote.Port ||
+            !string.Equals(parsedSub.Sni, remote.SNI, StringComparison.OrdinalIgnoreCase) ||
+            parsedSub.CertSha256 != remote.CertSHA256)
+            throw new InputError("签发的订阅链接与当前服务器身份不一致，已中止回传。");
+        return parsedSub.CanonicalUri;
+    }
+
+    public async Task<RotatedTlsMemberSubResult> RotateTlsMemberSub(DeploymentPlan plan, string memberId, CancellationToken ct = default)
+    {
+        ValidateNonOwnerMemberId(memberId);
+        var (link, image) = await PrepareMemberLink(plan, ct);
+        if (!SupportsTlsSubscriptions(plan.Remote))
+            throw new InputError("当前服务端尚未升级至 0.8.0 订阅管理单元，请先点击「更新服务」升级后再使用。");
+        byte[] data = await link.Invoke(image, ["rotate-tls-member-sub", "--expect", plan.Remote.Stamp, "--member", memberId], ct);
+        try
+        {
+            using var doc = ParseMemberEnvelope(data, out string stamp);
+            var root = doc.RootElement;
+            bool hotReloaded = ReadRequiredMemberBool(root, "hot_reloaded", doc);
+            if (!root.TryGetProperty("member", out var memberEl))
+                throw new InputError("远端未返回更新后的成员信息。");
+            var member = ParseMemberRecord(memberEl, doc, requireStats: false);
+            if (member.IsOwner || !member.IsActive || member.Id != memberId)
+                throw new InputError("远端返回的成员订阅轮换结果与请求不一致。");
+            string subUri = ReadRequiredMemberString(root, "sub_uri", doc);
+            string canonicalSubUri = ValidateServerSubUri(subUri, plan.Remote);
+            return new RotatedTlsMemberSubResult(stamp, hotReloaded, member, canonicalSubUri);
         }
         finally
         {

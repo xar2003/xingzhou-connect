@@ -98,8 +98,8 @@ func TestGenTLSConfigCommand(t *testing.T) {
 }
 
 func TestVersionAndTLSCommandDispatch(t *testing.T) {
-	if release != "0.7.2" {
-		t.Fatalf("release=%q want 0.7.2", release)
+	if release != "0.8.0" {
+		t.Fatalf("release=%q want 0.8.0", release)
 	}
 	if err := command([]string{"version"}); err != nil {
 		t.Fatalf("version command failed: %v", err)
@@ -107,7 +107,7 @@ func TestVersionAndTLSCommandDispatch(t *testing.T) {
 	for _, sub := range []string{
 		"status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls",
 		"restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls",
-		"list-tls-members", "issue-tls-member", "revoke-tls-member", "prune-tls-member",
+		"list-tls-members", "issue-tls-member", "revoke-tls-member", "rotate-tls-member-sub", "prune-tls-member",
 	} {
 		err := command([]string{sub})
 		if err == nil {

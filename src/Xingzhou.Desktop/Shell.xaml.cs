@@ -36,7 +36,7 @@ public partial class Shell : Window
     Guid current;
     Node? Selected => nodes.GetValueOrDefault(current);
     string status = "未连接";
-    bool sessionConnected, busy, closing, exit, sessionEnding, windowClosed, liveActionBusy;
+    bool sessionConnected, busy, closing, exit, sessionEnding, windowClosed, liveActionBusy, subRefreshing;
     TrayAlertState trayAlertState = TrayAlertState.Initial;
     int page, pageToken, ruleTab;
     int damaged;
@@ -134,7 +134,15 @@ public partial class Shell : Window
             };
             if (Application.Current is { } app) app.SessionEnding += OnSessionEnding;
             PreviewKeyDown += OnShellPreviewKeyDown;
-            Loaded += (_, _) => CreateTray();
+            Loaded += (_, _) =>
+            {
+                CreateTray();
+                _ = Task.Run(() =>
+                {
+                    try { StorageCleaner.Clean(storage, parts, AppContext.BaseDirectory); }
+                    catch { }
+                });
+            };
             Closing += OnClosing;
             Closed += (_, _) =>
             {
@@ -574,6 +582,157 @@ public partial class Shell : Window
             OpenConfig(path);
         });
     }
+    void PickShareOrSub()
+    {
+        if (!CanEdit()) return;
+        string? raw = MemberDialogs.OpenShareImportDialog(this);
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        _ = During(() => ImportShareOrSubAsync(raw.Trim()));
+    }
+    async Task ImportShareOrSubAsync(string uri)
+    {
+        if (!CanEdit()) return;
+        if (Subscription.IsShareUri(uri))
+        {
+            Say("正在解析离线一行分享码…");
+            var parsed = Subscription.ParseShareUri(uri);
+            Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
+            var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
+            var candidate = parsed with { Name = UniqueNodeName(parsed.Name, usedNames) };
+            string policyNote;
+            if (policyDonor != null)
+            {
+                candidate = candidate.WithPolicyFrom(policyDonor);
+                policyNote = "（已沿用当前节点的分流规则）";
+            }
+            else
+            {
+                (candidate, _, _) = RulePresets.ApplyStarter(candidate);
+                policyNote = "（已附带常用直连与浏览器分流预设）";
+            }
+            Validation.Check(candidate);
+            var id = Guid.NewGuid();
+            await Task.Run(async () =>
+            {
+                parts.Prepare("tls");
+                await engine.Check(candidate);
+                storage.Save(id, candidate);
+            });
+            nodes[id] = candidate;
+            current = id;
+            lastDropSnapshot = null;
+            Go(0);
+            Say($"已从一行分享码导入并加密保存节点「{candidate.Name}」{policyNote}，尚未连接。");
+            return;
+        }
+        if (Subscription.IsSubUri(uri))
+        {
+            Say("正在通过 443 专属订阅同步节点配置（校验钉扎证书指纹）…");
+            var synced = await Task.Run(() => Subscription.FetchAsync(parts, uri));
+            var existingMatch = nodes.FirstOrDefault(kv =>
+                kv.Value.Protocol == Protocol.AnyTls &&
+                !string.IsNullOrWhiteSpace(synced.MemberId) &&
+                string.Equals(kv.Value.SubscriptionMemberId, synced.MemberId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(kv.Value.Host, synced.Node.Host, StringComparison.OrdinalIgnoreCase));
+
+            if (existingMatch.Key != Guid.Empty)
+            {
+                var merged = Subscription.MergePreservingLocalRules(existingMatch.Value, synced.Node);
+                Validation.Check(merged);
+                await Task.Run(async () =>
+                {
+                    parts.Prepare("tls");
+                    await engine.Check(merged);
+                    storage.Save(existingMatch.Key, merged);
+                });
+                nodes[existingMatch.Key] = merged;
+                current = existingMatch.Key;
+                lastDropSnapshot = null;
+                Go(0);
+                Say($"已同步最新节点配置「{merged.Name}」（本地分流规则已保留）。");
+                return;
+            }
+
+            Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
+            var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
+            var fresh = synced.Node with { Name = UniqueNodeName(synced.Node.Name, usedNames) };
+            string policyNote;
+            if (policyDonor != null)
+            {
+                fresh = fresh.WithPolicyFrom(policyDonor);
+                policyNote = "（已沿用当前节点的分流规则）";
+            }
+            else
+            {
+                (fresh, _, _) = RulePresets.ApplyStarter(fresh);
+                policyNote = "（已附带常用直连与浏览器分流预设）";
+            }
+            Validation.Check(fresh);
+            var newId = Guid.NewGuid();
+            await Task.Run(async () =>
+            {
+                parts.Prepare("tls");
+                await engine.Check(fresh);
+                storage.Save(newId, fresh);
+            });
+            nodes[newId] = fresh;
+            current = newId;
+            lastDropSnapshot = null;
+            Go(0);
+            Say($"已从专属订阅导入并加密保存节点「{fresh.Name}」{policyNote}，尚未连接。");
+            return;
+        }
+        throw new InputError("未能识别的链接格式，请使用 xingzhou://sub?... 或 xingzhou://tls?...。");
+    }
+    async Task RefreshSubscriptionAsync(Guid nodeId, Node existing, Button? refreshBtn)
+    {
+        if (preview || subRefreshing || !existing.HasSubscription) return;
+        subRefreshing = true;
+        if (refreshBtn != null)
+        {
+            refreshBtn.IsEnabled = false;
+            refreshBtn.Content = "同步中…";
+        }
+        Say("正在从 443 专属订阅同步最新配置（校验钉扎证书指纹）…");
+        try
+        {
+            var synced = await Task.Run(() => Subscription.FetchAsync(parts, existing.SubscriptionUri));
+            var merged = Subscription.MergePreservingLocalRules(existing, synced.Node);
+            Validation.Check(merged);
+            await Task.Run(() => storage.Save(nodeId, merged));
+            if (windowClosed) return;
+            nodes[nodeId] = merged;
+            bool connChanged =
+                !string.Equals(existing.Host, merged.Host, StringComparison.OrdinalIgnoreCase) ||
+                existing.Port != merged.Port ||
+                !string.Equals(existing.TlsSni, merged.TlsSni, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(existing.TlsCertSha256, merged.TlsCertSha256, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(existing.TlsPskHex, merged.TlsPskHex, StringComparison.OrdinalIgnoreCase);
+
+            if (!IsTunnelConnected && page == 0 && current == nodeId)
+                Go(0);
+            else if (refreshBtn != null)
+                refreshBtn.ToolTip = $"来源：{Subscription.MaskUri(merged.SubscriptionUri)}\n上次同步：{MemberDialogs.FormatMemberTime(merged.SubscriptionSyncedUtc)}";
+
+            Say(IsTunnelConnected && connChanged
+                ? "已同步最新节点配置（本地分流规则已保留）；检测到端点或密钥已变化，请断开后重连以生效。"
+                : "已同步最新节点配置（本地分流规则已保留）。");
+        }
+        catch (Exception ex)
+        {
+            if (!windowClosed)
+                Say("刷新订阅失败：" + Message(ex), true);
+        }
+        finally
+        {
+            subRefreshing = false;
+            if (!windowClosed && refreshBtn != null)
+            {
+                refreshBtn.IsEnabled = true;
+                refreshBtn.Content = "刷新订阅";
+            }
+        }
+    }
     void PickTlsNodes()
     {
         if (!CanEdit()) return;
@@ -602,7 +761,7 @@ public partial class Shell : Window
     {
         var node = Selected;
         bool isLive = session != null || (preview && previewConnected);
-        AddActions(Tools, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
+        AddActions(Tools, Btn("导入订阅", PickShareOrSub), Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
         var hero = new Grid { ClipToBounds = true, MinHeight = 120 };
         var art = new Viewbox { Width = 284, Height = 148, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Stretch = Stretch.Uniform };
         var scene = new Canvas { Width = 316, Height = 178 };
@@ -662,22 +821,24 @@ public partial class Shell : Window
         }
         if (node == null)
         {
-            var rows = Stack(Label("选择接入方式", 16, Ink, true), Gap(0, 10));
+            var rows = Stack(Label("选择接入方式", 15.5, Ink, true), Gap(0, 8));
             void Option(string code, string title, string subtitle, string action, Action select)
             {
-                var icon = PanelCard(Symbol(code, 18), 10, "#F0F8F6", 10);
+                var icon = PanelCard(Symbol(code, 17), 9, "#F0F8F6", 9);
                 icon.Margin = new Thickness(0); icon.BorderThickness = new Thickness(0);
-                rows.Children.Add(Apart(Row(icon, Gap(13), Stack(Label(title, 14, Ink, true), Label(subtitle, 12.5, Muted))), Btn(action, select)));
+                rows.Children.Add(Apart(Row(icon, Gap(12), Stack(Label(title, 13.8, Ink, true), Label(subtitle, 12.2, Muted))), SmallBtn(action, select)));
             }
-            Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 10, 0, 10) };
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.7.2 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 8, 0, 8) };
+            Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ 复用 :443 专属订阅（xingzhou://sub）与 0.7.0+ 一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
+            rows.Children.Add(SlimDivider());
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.8.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
             Option("\uE8F1", "手动填写", "输入 AnyTLS、WireGuard、AmneziaWG 或 SSH TCP 参数。", "手动配置", () => NewNode(Protocol.AnyTls));
             rows.Children.Add(SlimDivider());
             Option("\uE968", "从服务器开始", "通过 SSH 一键部署 AnyTLS / WireGuard / AmneziaWG 服务并直接加密入库。", "一键部署", () => Go(5));
-            Body.Children.Add(PanelCard(rows, 18));
+            Body.Children.Add(PanelCard(rows, 16));
         }
         else
         {
@@ -761,7 +922,25 @@ public partial class Shell : Window
             var ids = nodes.Keys.ToArray();
             var list = Dropdown(ids.Select(i => nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)), Array.IndexOf(ids, current)); list.IsEnabled = !isLive;
             list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0 && !isLive) { current = ids[list.SelectedIndex]; lastDropSnapshot = null; Go(0); } };
-            var summary = Stack(Apart(Label("当前节点", 16, Ink, true), Btn("编辑", () => Go(1))), Gap(0, 10), list,
+            UIElement nodeHeaderLeft;
+            UIElement nodeHeaderRight;
+            if (node.HasSubscription)
+            {
+                var subBadge = MiniBadge("来自专属订阅", Green, "#E2F4EE");
+                subBadge.ToolTip = $"上次同步：{MemberDialogs.FormatMemberTime(node.SubscriptionSyncedUtc)}\n来源：{Subscription.MaskUri(node.SubscriptionUri)}";
+                nodeHeaderLeft = Row(Label("当前节点", 16, Ink, true), Gap(8), subBadge);
+                Button refreshSubBtn = null!;
+                refreshSubBtn = Btn("刷新订阅", () => { _ = RefreshSubscriptionAsync(current, node, refreshSubBtn); });
+                refreshSubBtn.IsEnabled = !subRefreshing;
+                refreshSubBtn.ToolTip = $"同步最新节点配置并保留本地分流规则\n来源：{Subscription.MaskUri(node.SubscriptionUri)}";
+                nodeHeaderRight = Row(refreshSubBtn, Gap(8), Btn("编辑", () => Go(1)));
+            }
+            else
+            {
+                nodeHeaderLeft = Label("当前节点", 16, Ink, true);
+                nodeHeaderRight = Btn("编辑", () => Go(1));
+            }
+            var summary = Stack(Apart(nodeHeaderLeft, nodeHeaderRight), Gap(0, 10), list,
                 Divider(), Pair(Stack(Label("默认出口", 13, Muted), Label(node.Default == "proxy" ? "节点" : "直连", 16, Ink, true)),
                     Stack(Label("分流规则", 13, Muted), Label($"{node.Apps.Length} 个应用   ·   {node.Sites.Length} 个网站", 15, Ink, true))));
             if (node.Protocol == Protocol.AnyTls)

@@ -18,7 +18,9 @@ const (
 
 type KeyEntry struct {
 	MemberID string
+	Label    string
 	PSK      [32]byte
+	SubToken [32]byte
 }
 
 type MemberLiveStats struct {
@@ -106,6 +108,60 @@ func (r *KeyRing) contains(memberID string) bool {
 	return false
 }
 
+// SubKeyRing is an immutable snapshot of subscription-only authentication
+// tokens swapped atomically on member updates. It never includes the owner key.
+type SubKeyRing struct {
+	entries []KeyEntry
+}
+
+func newSubKeyRing(active []KeyEntry) *SubKeyRing {
+	entries := make([]KeyEntry, 0, min(len(active), MaxActiveMembers))
+	seen := make(map[string]struct{}, len(active))
+	added := 0
+	for _, entry := range active {
+		if added >= MaxActiveMembers {
+			break
+		}
+		if entry.MemberID == "" || entry.MemberID == OwnerMemberID || isZeroPSK(entry.PSK) || isZeroPSK(entry.SubToken) {
+			continue
+		}
+		if _, dup := seen[entry.MemberID]; dup {
+			continue
+		}
+		seen[entry.MemberID] = struct{}{}
+		entries = append(entries, KeyEntry{
+			MemberID: entry.MemberID,
+			Label:    entry.Label,
+			PSK:      entry.PSK,
+			SubToken: entry.SubToken,
+		})
+		added++
+	}
+	return &SubKeyRing{entries: entries}
+}
+
+// VerifySub checks gotMAC against every active subscription token without early
+// exit so execution time does not leak which slot matched.
+func (r *SubKeyRing) VerifySub(ekm, gotMAC []byte) (KeyEntry, bool) {
+	if r == nil || len(r.entries) == 0 || len(gotMAC) != sha256.Size {
+		return KeyEntry{}, false
+	}
+	matchedIdx := -1
+	matched := 0
+	for i := range r.entries {
+		expected := computeAuthHMAC(r.entries[i].SubToken[:], ekm)
+		eq := subtle.ConstantTimeCompare(gotMAC, expected)
+		clear(expected)
+		take := subtle.ConstantTimeSelect(matched, 0, eq)
+		matchedIdx = subtle.ConstantTimeSelect(take, i, matchedIdx)
+		matched |= eq
+	}
+	if matched == 1 && matchedIdx >= 0 && matchedIdx < len(r.entries) {
+		return r.entries[matchedIdx], true
+	}
+	return KeyEntry{}, false
+}
+
 // memberCounter stores strictly aggregate counters: zero domains, SNIs, or IPs.
 type memberCounter struct {
 	activeSessions atomic.Int64
@@ -189,16 +245,18 @@ func (s *Server) unregisterMemberConn(ac *activeMemberConn, ctr *memberCounter) 
 	}
 }
 
-// UpdateMembers atomically swaps the active keyring (always retaining owner)
-// and immediately cancels and closes every live connection belonging to a
-// non-owner member removed from active.
+// UpdateMembers atomically swaps the active keyring and subscription token ring
+// (always retaining owner for tunnel auth) and immediately cancels and closes
+// every live connection belonging to a non-owner member removed from active.
 func (s *Server) UpdateMembers(active []KeyEntry) int {
 	nextRing := newKeyRing(s.ownerPSK, active)
+	nextSubRing := newSubKeyRing(active)
 	activeSet := make(map[string]struct{}, len(nextRing.entries))
 	for i := range nextRing.entries {
 		activeSet[nextRing.entries[i].MemberID] = struct{}{}
 	}
 	s.keyRing.Store(nextRing)
+	s.subKeyRing.Store(nextSubRing)
 
 	var toDrop []*activeMemberConn
 	s.membersMu.Lock()

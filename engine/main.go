@@ -23,6 +23,7 @@ import (
 	singservice "github.com/sagernet/sing/service"
 
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -42,6 +43,8 @@ var (
 var (
 	healthSteadyInterval = 30 * time.Second
 	healthRetryInterval  = 5 * time.Second
+	// subDialTCP is overridden solely in loopback unit tests.
+	subDialTCP func(ctx context.Context, addr string) (net.Conn, error)
 )
 
 type engineBox struct {
@@ -295,6 +298,13 @@ func programMain() {
 	debug.SetTraceback("none")
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println("XINGZHOU", version, flavor)
+		return
+	}
+	if len(os.Args) == 2 && strings.EqualFold(os.Args[1], "fetch-sub") {
+		if e := runFetchSub(os.Stdin, os.Stdout); e != nil {
+			fmt.Fprintln(os.Stderr, e.Error())
+			os.Exit(1)
+		}
 		return
 	}
 	if len(os.Args) != 2 {

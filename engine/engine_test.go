@@ -7,7 +7,9 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -19,9 +21,11 @@ import (
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
+	"github.com/xar2003/xingzhou-connect/engine/internal/tdtls"
 	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -780,8 +784,8 @@ func resolveDNSRule(t *testing.T, dnsCfg obj, qname string, ruleSets ...adapter.
 }
 
 func TestVersionAndDirectDNSValidation(t *testing.T) {
-	if version != "0.7.2" {
-		t.Fatalf("version=%q want 0.7.2", version)
+	if version != "0.8.0" {
+		t.Fatalf("version=%q want 0.8.0", version)
 	}
 	base := makeFlavorTestProfile(t)
 	for _, good := range []string{"", "192.168.1.1", "223.5.5.5", "10.0.0.1", "172.30.255.3", "172.30.255.8", "172.31.254.4"} {
@@ -1176,5 +1180,98 @@ func TestDirectDNSRulePrecedence(t *testing.T) {
 	}
 	if got := resolveDNSRule(t, ddDNS, "unknown-foreign.example.com", rs); got != "private-dns" {
 		t.Errorf("default=direct unknown-foreign.example.com -> %s, want private-dns", got)
+	}
+}
+
+func TestRunFetchSub(t *testing.T) {
+	if flavor != "tls" {
+		var out bytes.Buffer
+		err := runFetchSub(strings.NewReader("xingzhou://sub?v=1\n"), &out)
+		if err == nil || err.Error() != "SUB_UNSUPPORTED_FLAVOR" {
+			t.Fatalf("non-tls runFetchSub err=%v want SUB_UNSUPPORTED_FLAVOR", err)
+		}
+		return
+	}
+
+	// Invalid URI returns sanitized code without echoing input.
+	var badOut bytes.Buffer
+	if err := runFetchSub(strings.NewReader("xingzhou://sub?v=1&h=127.0.0.1&p=443\n"), &badOut); err == nil || err.Error() != "SUB_INVALID_URI" {
+		t.Fatalf("invalid URI err=%v want SUB_INVALID_URI", err)
+	}
+
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	gen, err := tdtls.GenerateConfig(tdtls.GenConfigParams{
+		OutCert: certPath,
+		OutKey:  keyPath,
+		SNI:     "node-engine.xingzhou.internal",
+		Server:  "198.51.100.77",
+		Port:    443,
+	})
+	labOK(t, err)
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	labOK(t, err)
+	ownerPSK, err := hex.DecodeString(gen.PSKHex)
+	labOK(t, err)
+	var memberPSK, subTok [32]byte
+	_, err = rand.Read(memberPSK[:])
+	labOK(t, err)
+	_, err = rand.Read(subTok[:])
+	labOK(t, err)
+
+	srv, err := tdtls.NewServer(tdtls.ServerConfig{
+		Cert:         cert,
+		PSK:          ownerPSK,
+		Members:      []tdtls.KeyEntry{{MemberID: "m_0000000000a1", Label: "Engine Test", PSK: memberPSK, SubToken: subTok}},
+		MaxSessions:  16,
+		IdleTimeout:  30 * time.Second,
+		AllowPrivate: true,
+		ServerPort:   443,
+	})
+	labOK(t, err)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	labOK(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = ln.Close()
+		<-done
+	})
+
+	prevDial := subDialTCP
+	subDialTCP = func(dctx context.Context, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(dctx, "tcp4", ln.Addr().String())
+	}
+	t.Cleanup(func() { subDialTCP = prevDial })
+
+	subURI, err := tdtls.BuildSubURI("198.51.100.77", 443, "node-engine.xingzhou.internal", gen.CertSHA256, hex.EncodeToString(subTok[:]), "Engine Test")
+	labOK(t, err)
+	var out bytes.Buffer
+	labOK(t, runFetchSub(strings.NewReader(subURI+"\n"), &out))
+	var payload tdtls.SubscriptionPayload
+	labOK(t, json.Unmarshal(bytes.TrimSpace(out.Bytes()), &payload))
+	if payload.Schema != tdtls.SubSchema || payload.MemberID != "m_0000000000a1" || len(payload.Nodes) != 1 || payload.Nodes[0].PSKHex != hex.EncodeToString(memberPSK[:]) {
+		t.Fatalf("unexpected runFetchSub payload: %+v", payload)
+	}
+
+	// Wrong cert fingerprint -> SUB_CERT_MISMATCH.
+	wrongFPURI, err := tdtls.BuildSubURI("198.51.100.77", 443, "node-engine.xingzhou.internal", strings.Repeat("0A", 32), hex.EncodeToString(subTok[:]), "Engine Test")
+	labOK(t, err)
+	if err := runFetchSub(strings.NewReader(wrongFPURI+"\n"), &bytes.Buffer{}); err == nil || err.Error() != "SUB_CERT_MISMATCH" {
+		t.Fatalf("wrong pin err=%v want SUB_CERT_MISMATCH", err)
+	}
+
+	// Wrong token -> SUB_AUTH_OR_REVOKED.
+	var badTok [32]byte
+	_, err = rand.Read(badTok[:])
+	labOK(t, err)
+	badTokURI, err := tdtls.BuildSubURI("198.51.100.77", 443, "node-engine.xingzhou.internal", gen.CertSHA256, hex.EncodeToString(badTok[:]), "Engine Test")
+	labOK(t, err)
+	if err := runFetchSub(strings.NewReader(badTokURI+"\n"), &bytes.Buffer{}); err == nil || err.Error() != "SUB_AUTH_OR_REVOKED" {
+		t.Fatalf("bad token err=%v want SUB_AUTH_OR_REVOKED", err)
 	}
 }

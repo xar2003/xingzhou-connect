@@ -3,12 +3,19 @@
 package main
 
 import (
+	"errors"
+	"io"
+
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/protocol/ssh"
 )
 
 const flavor = "tcp"
+
+func runFetchSub(_ io.Reader, _ io.Writer) error {
+	return errors.New("SUB_UNSUPPORTED_FLAVOR")
+}
 
 func register(o *outbound.Registry, _ *endpoint.Registry) { ssh.RegisterOutbound(o) }
 func (p profile) outlet(c obj) {

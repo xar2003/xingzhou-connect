@@ -512,10 +512,11 @@ type tlsReport struct {
 	Enabled      bool   `json:",omitempty"`
 	CanClaim        bool   `json:",omitempty"`
 	Recoverable     bool   `json:",omitempty"`
-	BbrEnabled      bool   `json:",omitempty"`
-	SupportsMembers bool   `json:",omitempty"`
-	ActiveMembers   int    `json:",omitempty"`
-	MaxMembers      int    `json:",omitempty"`
+	BbrEnabled            bool   `json:",omitempty"`
+	SupportsMembers       bool   `json:",omitempty"`
+	SupportsSubscriptions bool   `json:",omitempty"`
+	ActiveMembers         int    `json:",omitempty"`
+	MaxMembers            int    `json:",omitempty"`
 }
 
 func printTLSReport(r tlsReport) error { return json.NewEncoder(os.Stdout).Encode(r) }

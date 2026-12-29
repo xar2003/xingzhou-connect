@@ -3,14 +3,18 @@ package tdtls
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,32 +29,41 @@ const (
 )
 
 type ServerConfig struct {
-	Cert         tls.Certificate
-	PSK          []byte
-	Members      []KeyEntry
-	MaxSessions  int
-	IdleTimeout  time.Duration
-	WanDev       string
-	AllowPrivate bool
-	DialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
-	ListenPacket func(ctx context.Context, network, addr string) (net.PacketConn, error)
+	Cert             tls.Certificate
+	PSK              []byte
+	Members          []KeyEntry
+	MaxSessions      int
+	IdleTimeout      time.Duration
+	WanDev           string
+	AllowPrivate     bool
+	ServerPort       uint16
+	ServerSNI        string
+	ServerCertSHA256 string
+	ServerVersion    string
+	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	ListenPacket     func(ctx context.Context, network, addr string) (net.PacketConn, error)
 }
 
 type Server struct {
-	cfg            ServerConfig
-	tlsCfg         *tls.Config
-	ownerPSK       [32]byte
-	keyRing        atomic.Pointer[KeyRing]
-	membersMu      sync.Mutex
-	memberStats    map[string]*memberCounter
-	memberConns    map[string]map[*activeMemberConn]struct{}
-	sem            chan struct{}
-	telem          *telemCollector
-	startedAt      time.Time
-	activeSessions atomic.Int64
-	totalSessions  atomic.Uint64
-	totalStreams   atomic.Uint64
-	wg             sync.WaitGroup
+	cfg              ServerConfig
+	tlsCfg           *tls.Config
+	ownerPSK         [32]byte
+	keyRing          atomic.Pointer[KeyRing]
+	subKeyRing       atomic.Pointer[SubKeyRing]
+	serverPort       uint16
+	serverSNI        string
+	serverCertSHA256 string
+	serverVersion    string
+	membersMu        sync.Mutex
+	memberStats      map[string]*memberCounter
+	memberConns      map[string]map[*activeMemberConn]struct{}
+	sem              chan struct{}
+	telem            *telemCollector
+	startedAt        time.Time
+	activeSessions   atomic.Int64
+	totalSessions    atomic.Uint64
+	totalStreams     atomic.Uint64
+	wg               sync.WaitGroup
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -63,9 +76,29 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = DefaultIdleTimeout
 	}
+	serverCertSHA256 := strings.ToUpper(strings.TrimSpace(cfg.ServerCertSHA256))
+	if serverCertSHA256 == "" && len(cfg.Cert.Certificate) > 0 {
+		sum := sha256.Sum256(cfg.Cert.Certificate[0])
+		serverCertSHA256 = strings.ToUpper(hex.EncodeToString(sum[:]))
+	}
+	serverSNI := strings.ToLower(strings.TrimSpace(cfg.ServerSNI))
+	if serverSNI == "" {
+		if cfg.Cert.Leaf != nil && len(cfg.Cert.Leaf.DNSNames) > 0 {
+			serverSNI = strings.ToLower(strings.TrimSpace(cfg.Cert.Leaf.DNSNames[0]))
+		} else if len(cfg.Cert.Certificate) > 0 {
+			if leaf, err := x509.ParseCertificate(cfg.Cert.Certificate[0]); err == nil && len(leaf.DNSNames) > 0 {
+				serverSNI = strings.ToLower(strings.TrimSpace(leaf.DNSNames[0]))
+			}
+		}
+	}
+	serverVersion := strings.TrimSpace(cfg.ServerVersion)
+	if serverVersion == "" {
+		serverVersion = "0.8.0"
+	}
 	var ownerPSK [32]byte
 	copy(ownerPSK[:], cfg.PSK)
 	ring := newKeyRing(ownerPSK, cfg.Members)
+	subRing := newSubKeyRing(cfg.Members)
 	stats := make(map[string]*memberCounter, len(ring.entries))
 	for i := range ring.entries {
 		stats[ring.entries[i].MemberID] = &memberCounter{}
@@ -76,16 +109,21 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		Certificates: []tls.Certificate{cfg.Cert},
 	}
 	srv := &Server{
-		cfg:         cfg,
-		tlsCfg:      tlsCfg,
-		ownerPSK:    ownerPSK,
-		memberStats: stats,
-		memberConns: make(map[string]map[*activeMemberConn]struct{}),
-		sem:         make(chan struct{}, cfg.MaxSessions),
-		telem:       newTelemCollector(cfg.WanDev),
-		startedAt:   time.Now(),
+		cfg:              cfg,
+		tlsCfg:           tlsCfg,
+		ownerPSK:         ownerPSK,
+		serverPort:       cfg.ServerPort,
+		serverSNI:        serverSNI,
+		serverCertSHA256: serverCertSHA256,
+		serverVersion:    serverVersion,
+		memberStats:      stats,
+		memberConns:      make(map[string]map[*activeMemberConn]struct{}),
+		sem:              make(chan struct{}, cfg.MaxSessions),
+		telem:            newTelemCollector(cfg.WanDev),
+		startedAt:        time.Now(),
 	}
 	srv.keyRing.Store(ring)
+	srv.subKeyRing.Store(subRing)
 	return srv, nil
 }
 
@@ -163,6 +201,10 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	if _, err := io.ReadFull(tlsConn, magic[:]); err != nil {
 		return
 	}
+	if magic == AuthSubMagic {
+		s.handleSubAuth(tlsConn, ekm)
+		return
+	}
 	if magic != AuthMagic {
 		serveDecoyHTTPS(tlsConn)
 		return
@@ -214,6 +256,83 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	defer s.activeSessions.Add(-1)
 
 	s.sessionLoop(sessCtx, tlsConn, tcpConn, counter)
+}
+
+// handleSubAuth serves the authenticated TD-TLS-1 subscription payload and
+// closes the connection immediately. It never enters sessionLoop or allows any
+// TCP/UDP relay.
+func (s *Server) handleSubAuth(tlsConn *tls.Conn, ekm []byte) {
+	var authMeta [34]byte
+	if _, err := io.ReadFull(tlsConn, authMeta[:]); err != nil {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	gotMAC := authMeta[:32]
+	padLen := int(binary.BigEndian.Uint16(authMeta[32:34]))
+	if padLen < AuthPadMin || padLen > AuthPadMax {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	var padBuf [AuthPadMax]byte
+	if _, err := io.ReadFull(tlsConn, padBuf[:padLen]); err != nil {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	entry, ok := s.subKeyRing.Load().VerifySub(ekm, gotMAC)
+	if !ok {
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	pskHex := hex.EncodeToString(entry.PSK[:])
+	clear(entry.PSK[:])
+	clear(entry.SubToken[:])
+
+	payload := SubscriptionPayload{
+		Schema:        SubSchema,
+		ServerVersion: s.serverVersion,
+		MemberID:      entry.MemberID,
+		MemberLabel:   entry.Label,
+		UpdatedUTC:    time.Now().UTC().Format(time.RFC3339),
+		Nodes: []SubscriptionNode{
+			{
+				ID:             "node-" + entry.MemberID,
+				Name:           entry.Label,
+				Protocol:       "tls",
+				Host:           "",
+				Port:           int(s.serverPort),
+				SNI:            s.serverSNI,
+				CertSHA256:     s.serverCertSHA256,
+				PSKHex:         pskHex,
+				MinIdle:        3,
+				MaxIdle:        8,
+				IdleTimeoutSec: 90,
+				PaddingMin:     16,
+				PaddingMax:     256,
+				MinServerRev:   "1.8.0-M1",
+			},
+		},
+	}
+	jsonBytes, err := json.Marshal(payload)
+	payload.Nodes[0].PSKHex = ""
+	pskHex = ""
+	if err != nil || len(jsonBytes) == 0 || len(jsonBytes) > MaxSubPayloadBytes {
+		clear(jsonBytes)
+		serveDecoyHTTPS(tlsConn)
+		return
+	}
+	defer clear(jsonBytes)
+
+	respPad := randomPadLen(RespPadMin, RespPadMax)
+	resp := make([]byte, 4+2+respPad+4+len(jsonBytes))
+	defer clear(resp)
+	copy(resp[0:4], AuthSubOKMagic[:])
+	binary.BigEndian.PutUint16(resp[4:6], uint16(respPad))
+	_, _ = rand.Read(resp[6 : 6+respPad])
+	binary.BigEndian.PutUint32(resp[6+respPad:10+respPad], uint32(len(jsonBytes)))
+	copy(resp[10+respPad:], jsonBytes)
+
+	_ = tlsConn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	_, _ = tlsConn.Write(resp)
 }
 
 func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *net.TCPConn, counter *memberCounter) {

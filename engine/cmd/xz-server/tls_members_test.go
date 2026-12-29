@@ -313,11 +313,14 @@ func TestDecodeMemberLabelB64AndParseTLSMemberCmd(t *testing.T) {
 		t.Fatalf("prune-tls-member parse failed: %+v err=%v", cmd, err)
 	}
 	// Owner protected explicitly.
-	for _, act := range []string{"revoke-tls-member", "prune-tls-member"} {
+	for _, act := range []string{"revoke-tls-member", "prune-tls-member", "rotate-tls-member-sub"} {
 		_, err := parseTLSMemberCmd([]string{act, "--expect", tok, "--member", "owner"})
 		if err == nil || !strings.Contains(err.Error(), "OWNER_PROTECTED") {
 			t.Fatalf("%s owner error=%v want OWNER_PROTECTED", act, err)
 		}
+	}
+	if cmd, err := parseTLSMemberCmd([]string{"rotate-tls-member-sub", "--expect", tok, "--member", "m_0123456789ab"}); err != nil || cmd.Action != "rotate-tls-member-sub" || cmd.MemberID != "m_0123456789ab" {
+		t.Fatalf("rotate-tls-member-sub parse failed: %+v err=%v", cmd, err)
 	}
 	for _, badArgs := range [][]string{
 		{"list-tls-members"},
@@ -335,10 +338,11 @@ func TestDecodeMemberLabelB64AndParseTLSMemberCmd(t *testing.T) {
 func TestMergeMemberViewsNeverExposesPSKAndCtrlPayload(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	secretHex := makeTestPSKHex(t)
+	subTokHex := makeTestPSKHex(t)
 	store := membersFile{
 		Schema: 1,
 		Members: []memberRecord{
-			{ID: "m_0123456789ab", Label: "Bob", PSKHex: secretHex, Status: "active", CreatedUTC: now},
+			{ID: "m_0123456789ab", Label: "Bob", PSKHex: secretHex, SubTokenHex: subTokHex, Status: "active", CreatedUTC: now},
 		},
 	}
 	views := mergeMemberViews(store, []tdtls.MemberLiveStats{
@@ -351,10 +355,11 @@ func TestMergeMemberViewsNeverExposesPSKAndCtrlPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "psk_hex") || strings.Contains(string(raw), secretHex) {
-		t.Fatalf("list output leaked PSK: %s", string(raw))
+	if strings.Contains(string(raw), "psk_hex") || strings.Contains(string(raw), secretHex) ||
+		strings.Contains(string(raw), "sub_token_hex") || strings.Contains(string(raw), subTokHex) {
+		t.Fatalf("list output leaked secrets: %s", string(raw))
 	}
-	if len(views) != 2 || !views[0].IsOwner || views[0].ID != "owner" || views[1].RxBytes != 30 {
+	if len(views) != 2 || !views[0].IsOwner || views[0].HasSubscription || !views[1].HasSubscription || views[0].ID != "owner" || views[1].RxBytes != 30 {
 		t.Fatalf("unexpected merged views: %+v", views)
 	}
 
@@ -380,10 +385,10 @@ func TestMergeMemberViewsNeverExposesPSKAndCtrlPayload(t *testing.T) {
 
 	reloadReq, _ := json.Marshal(ctrlRequest{
 		Op:   "reload",
-		Keys: []ctrlKeyEntry{{MemberID: "m_0123456789ab", PSKHex: secretHex}},
+		Keys: []ctrlKeyEntry{{MemberID: "m_0123456789ab", Label: "Bob", PSKHex: secretHex, SubTokenHex: subTokHex}},
 	})
 	var reloadResp ctrlResponse
-	if err := json.Unmarshal(handleCtrlPayload(reloadReq, srv), &reloadResp); err != nil || !reloadResp.OK {
+	if err := json.Unmarshal(handleCtrlPayload(reloadReq, srv), &reloadResp); err != nil || !reloadResp.OK || reloadResp.DroppedConnections != 0 {
 		t.Fatalf("ctrl reload failed: %+v err=%v", reloadResp, err)
 	}
 	var statsResp ctrlResponse
@@ -395,12 +400,87 @@ func TestMergeMemberViewsNeverExposesPSKAndCtrlPayload(t *testing.T) {
 		`{"op":"stats","keys":[]}`,
 		`{"op":"reload","keys":[{"member_id":"owner","psk_hex":"` + secretHex + `"}]}`,
 		`{"op":"reload","keys":[{"member_id":"m_0123456789ab","psk_hex":"` + strings.Repeat("00", 32) + `"}]}`,
+		`{"op":"reload","keys":[{"member_id":"m_0123456789ab","psk_hex":"` + secretHex + `","sub_token_hex":"` + strings.Repeat("00", 32) + `"}]}`,
+		`{"op":"reload","keys":[{"member_id":"m_0123456789ab","psk_hex":"` + secretHex + `","sub_token_hex":"BAD"}]}`,
+		`{"op":"reload","keys":[{"member_id":"m_0123456789ab","label":"bad\nlabel","psk_hex":"` + secretHex + `"}]}`,
 		`{"op":"reload","keys":[],"extra":1}`,
 		`not-json`,
 	} {
 		var r ctrlResponse
 		if err := json.Unmarshal(handleCtrlPayload([]byte(bad), srv), &r); err != nil || r.OK {
 			t.Fatalf("bad ctrl payload %s accepted: %+v err=%v", bad, r, err)
+		}
+	}
+}
+
+func TestSubscriptionTokensAndLegacy070Compat(t *testing.T) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	legacyPSK := makeTestPSKHex(t)
+	// Legacy 0.7.0 members.json lacks sub_token_hex completely.
+	legacyJSON := fmt.Sprintf(`{"schema":1,"members":[{"id":"m_0000000000a1","label":"Legacy","psk_hex":"%s","status":"active","created_utc":"%s","revoked_utc":""}]}`, legacyPSK, now)
+	store, err := parseMembersFile([]byte(legacyJSON))
+	if err != nil {
+		t.Fatalf("legacy 0.7.0 members.json rejected: %v", err)
+	}
+	views := mergeMemberViews(store, nil)
+	if len(views) != 2 || views[1].HasSubscription {
+		t.Fatalf("legacy member should have HasSubscription=false: %+v", views)
+	}
+
+	// newMemberRecord generates distinct non-zero PSKHex and SubTokenHex.
+	rec, err := newMemberRecord(store, "Fresh Member", time.Now())
+	if err != nil {
+		t.Fatalf("newMemberRecord: %v", err)
+	}
+	if !lowerHex64RE.MatchString(rec.PSKHex) || !lowerHex64RE.MatchString(rec.SubTokenHex) || rec.PSKHex == rec.SubTokenHex {
+		t.Fatalf("invalid generated keys: psk=%q tok=%q", rec.PSKHex, rec.SubTokenHex)
+	}
+	store.Members = append(store.Members, rec)
+	encoded, err := encodeMembersFile(store)
+	if err != nil {
+		t.Fatalf("encodeMembersFile: %v", err)
+	}
+	keys, err := store.toKeyEntries()
+	if err != nil || len(keys) != 2 || keys[1].Label != "Fresh Member" {
+		t.Fatalf("toKeyEntries unexpected: len=%d err=%v", len(keys), err)
+	}
+	ctrlKeys := store.toCtrlKeys()
+	if len(ctrlKeys) != 2 || ctrlKeys[1].Label != "Fresh Member" || ctrlKeys[1].SubTokenHex != rec.SubTokenHex {
+		t.Fatalf("toCtrlKeys unexpected: %+v", ctrlKeys)
+	}
+	clearCtrlKeys(ctrlKeys)
+	clearKeyEntries(keys)
+	if ctrlKeys[1].PSKHex != "" || ctrlKeys[1].SubTokenHex != "" {
+		t.Fatal("clearCtrlKeys did not clear secrets")
+	}
+	if _, err := parseMembersFile(encoded); err != nil {
+		t.Fatalf("re-parse encoded store failed: %v", err)
+	}
+
+	// Invalid sub_token_hex rejected.
+	for _, bad := range []memberRecord{
+		{ID: "m_0000000000b2", Label: "Rev", Status: "revoked", CreatedUTC: now, RevokedUTC: now, SubTokenHex: rec.SubTokenHex},
+		{ID: "m_0000000000b2", Label: "Up", PSKHex: legacyPSK, Status: "active", CreatedUTC: now, SubTokenHex: strings.ToUpper(rec.SubTokenHex)},
+		{ID: "m_0000000000b2", Label: "Zero", PSKHex: legacyPSK, Status: "active", CreatedUTC: now, SubTokenHex: strings.Repeat("00", 32)},
+	} {
+		raw, _ := json.Marshal(membersFile{Schema: 1, Members: []memberRecord{bad}})
+		if _, err := parseMembersFile(raw); err == nil {
+			t.Fatalf("invalid sub_token_hex record accepted: %s", string(raw))
+		}
+	}
+
+	// Rollback guard helper checks.
+	for ver, want := range map[string]bool{
+		"0.5.0":      true,
+		"0.6.0":      true,
+		"0.7.0":      true,
+		"0.7.2":      true,
+		"0.8.0":      false,
+		"0.8.0-rc.1": false,
+		"1.0.0":      false,
+	} {
+		if got := isPre080Version(ver); got != want {
+			t.Fatalf("isPre080Version(%q)=%v want %v", ver, got, want)
 		}
 	}
 }

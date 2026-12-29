@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -37,25 +38,27 @@ type membersFile struct {
 }
 
 type memberRecord struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	PSKHex     string `json:"psk_hex"`
-	Status     string `json:"status"`
-	CreatedUTC string `json:"created_utc"`
-	RevokedUTC string `json:"revoked_utc"`
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	PSKHex      string `json:"psk_hex"`
+	SubTokenHex string `json:"sub_token_hex,omitempty"`
+	Status      string `json:"status"`
+	CreatedUTC  string `json:"created_utc"`
+	RevokedUTC  string `json:"revoked_utc"`
 }
 
 type memberPublicView struct {
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	Status         string `json:"status"`
-	IsOwner        bool   `json:"is_owner"`
-	CreatedUTC     string `json:"created_utc"`
-	RevokedUTC     string `json:"revoked_utc"`
-	ActiveSessions int    `json:"active_sessions"`
-	LastSeenUTC    string `json:"last_seen_utc"`
-	RxBytes        uint64 `json:"rx_bytes"`
-	TxBytes        uint64 `json:"tx_bytes"`
+	ID              string `json:"id"`
+	Label           string `json:"label"`
+	Status          string `json:"status"`
+	IsOwner         bool   `json:"is_owner"`
+	HasSubscription bool   `json:"has_subscription"`
+	CreatedUTC      string `json:"created_utc"`
+	RevokedUTC      string `json:"revoked_utc"`
+	ActiveSessions  int    `json:"active_sessions"`
+	LastSeenUTC     string `json:"last_seen_utc"`
+	RxBytes         uint64 `json:"rx_bytes"`
+	TxBytes         uint64 `json:"tx_bytes"`
 }
 
 type listMembersOutput struct {
@@ -72,6 +75,16 @@ type issueMemberOutput struct {
 	HotReloaded bool             `json:"hot_reloaded"`
 	Member      memberPublicView `json:"member"`
 	ClientJSON  string           `json:"client_json"`
+	ShareURI    string           `json:"share_uri,omitempty"`
+	SubURI      string           `json:"sub_uri,omitempty"`
+}
+
+type rotateMemberSubOutput struct {
+	Schema      int              `json:"schema"`
+	Stamp       string           `json:"stamp"`
+	HotReloaded bool             `json:"hot_reloaded"`
+	Member      memberPublicView `json:"member"`
+	SubURI      string           `json:"sub_uri"`
 }
 
 type revokeMemberOutput struct {
@@ -91,8 +104,10 @@ type pruneMemberOutput struct {
 }
 
 type ctrlKeyEntry struct {
-	MemberID string `json:"member_id"`
-	PSKHex   string `json:"psk_hex"`
+	MemberID    string `json:"member_id"`
+	Label       string `json:"label,omitempty"`
+	PSKHex      string `json:"psk_hex"`
+	SubTokenHex string `json:"sub_token_hex,omitempty"`
 }
 
 type ctrlRequest struct {
@@ -195,12 +210,23 @@ func parseMembersFile(data []byte) (membersFile, error) {
 				return membersFile{}, unsafeState
 			}
 			clear(psk)
+			if r.SubTokenHex != "" {
+				if !lowerHex64RE.MatchString(r.SubTokenHex) {
+					return membersFile{}, unsafeState
+				}
+				tok, err := hex.DecodeString(r.SubTokenHex)
+				if err != nil || len(tok) != 32 || isZeroKeyBytes(tok) {
+					clear(tok)
+					return membersFile{}, unsafeState
+				}
+				clear(tok)
+			}
 			active++
 			if active > tlsMaxMembers {
 				return membersFile{}, unsafeState
 			}
 		case "revoked":
-			if r.PSKHex != "" || r.RevokedUTC == "" {
+			if r.PSKHex != "" || r.SubTokenHex != "" || r.RevokedUTC == "" {
 				return membersFile{}, unsafeState
 			}
 			if _, err := time.Parse(time.RFC3339, r.RevokedUTC); err != nil {
@@ -260,8 +286,20 @@ func (f membersFile) toKeyEntries() ([]tdtls.KeyEntry, error) {
 		}
 		var entry tdtls.KeyEntry
 		entry.MemberID = r.ID
+		entry.Label = r.Label
 		copy(entry.PSK[:], raw)
 		clear(raw)
+		if r.SubTokenHex != "" {
+			tokRaw, err := hex.DecodeString(r.SubTokenHex)
+			if err != nil || len(tokRaw) != 32 || isZeroKeyBytes(tokRaw) {
+				clear(tokRaw)
+				clear(entry.PSK[:])
+				clearKeyEntries(out)
+				return nil, unsafeState
+			}
+			copy(entry.SubToken[:], tokRaw)
+			clear(tokRaw)
+		}
 		out = append(out, entry)
 	}
 	return out, nil
@@ -273,8 +311,10 @@ func (f membersFile) toCtrlKeys() []ctrlKeyEntry {
 		r := f.Members[i]
 		if r.Status == "active" {
 			out = append(out, ctrlKeyEntry{
-				MemberID: r.ID,
-				PSKHex:   r.PSKHex,
+				MemberID:    r.ID,
+				Label:       r.Label,
+				PSKHex:      r.PSKHex,
+				SubTokenHex: r.SubTokenHex,
 			})
 		}
 	}
@@ -284,13 +324,47 @@ func (f membersFile) toCtrlKeys() []ctrlKeyEntry {
 func clearKeyEntries(entries []tdtls.KeyEntry) {
 	for i := range entries {
 		clear(entries[i].PSK[:])
+		clear(entries[i].SubToken[:])
 	}
 }
 
 func clearCtrlKeys(keys []ctrlKeyEntry) {
 	for i := range keys {
 		keys[i].PSKHex = ""
+		keys[i].SubTokenHex = ""
 	}
+}
+
+func newSubTokenHex() (string, error) {
+	var tok [32]byte
+	for attempt := 0; attempt < 8; attempt++ {
+		if _, err := rand.Read(tok[:]); err != nil {
+			return "", err
+		}
+		if !isZeroKeyBytes(tok[:]) {
+			break
+		}
+	}
+	if isZeroKeyBytes(tok[:]) {
+		return "", errors.New("KEY_GEN_FAILED: CSPRNG returned zero subscription token")
+	}
+	tokHex := hex.EncodeToString(tok[:])
+	clear(tok[:])
+	return tokHex, nil
+}
+
+func isPre080Version(ver string) bool {
+	core, _, _ := strings.Cut(strings.TrimSpace(ver), "-")
+	parts := strings.Split(core, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major == 0 && minor < 8
 }
 
 func (f membersFile) hasID(id string) bool {
@@ -332,13 +406,28 @@ func newMemberRecord(existing membersFile, label string, now time.Time) (memberR
 	}
 	pskHex := hex.EncodeToString(psk[:])
 	clear(psk[:])
+	subTokenHex := ""
+	for attempt := 0; attempt < 4; attempt++ {
+		cand, err := newSubTokenHex()
+		if err != nil {
+			return memberRecord{}, err
+		}
+		if cand != pskHex {
+			subTokenHex = cand
+			break
+		}
+	}
+	if subTokenHex == "" {
+		return memberRecord{}, errors.New("KEY_GEN_FAILED: could not generate independent subscription token")
+	}
 	return memberRecord{
-		ID:         id,
-		Label:      label,
-		PSKHex:     pskHex,
-		Status:     "active",
-		CreatedUTC: now.UTC().Format(time.RFC3339),
-		RevokedUTC: "",
+		ID:          id,
+		Label:       label,
+		PSKHex:      pskHex,
+		SubTokenHex: subTokenHex,
+		Status:      "active",
+		CreatedUTC:  now.UTC().Format(time.RFC3339),
+		RevokedUTC:  "",
 	}, nil
 }
 
@@ -350,31 +439,33 @@ func mergeMemberViews(store membersFile, stats []tdtls.MemberLiveStats) []member
 	out := make([]memberPublicView, 0, 1+len(store.Members))
 	ownerStats := byID[tdtls.OwnerMemberID]
 	out = append(out, memberPublicView{
-		ID:             tdtls.OwnerMemberID,
-		Label:          "Owner",
-		Status:         "active",
-		IsOwner:        true,
-		CreatedUTC:     "",
-		RevokedUTC:     "",
-		ActiveSessions: ownerStats.ActiveSessions,
-		LastSeenUTC:    ownerStats.LastSeenUTC,
-		RxBytes:        ownerStats.RxBytes,
-		TxBytes:        ownerStats.TxBytes,
+		ID:              tdtls.OwnerMemberID,
+		Label:           "Owner",
+		Status:          "active",
+		IsOwner:         true,
+		HasSubscription: false,
+		CreatedUTC:      "",
+		RevokedUTC:      "",
+		ActiveSessions:  ownerStats.ActiveSessions,
+		LastSeenUTC:     ownerStats.LastSeenUTC,
+		RxBytes:         ownerStats.RxBytes,
+		TxBytes:         ownerStats.TxBytes,
 	})
 	for i := range store.Members {
 		r := store.Members[i]
 		st := byID[r.ID]
 		out = append(out, memberPublicView{
-			ID:             r.ID,
-			Label:          r.Label,
-			Status:         r.Status,
-			IsOwner:        false,
-			CreatedUTC:     r.CreatedUTC,
-			RevokedUTC:     r.RevokedUTC,
-			ActiveSessions: st.ActiveSessions,
-			LastSeenUTC:    st.LastSeenUTC,
-			RxBytes:        st.RxBytes,
-			TxBytes:        st.TxBytes,
+			ID:              r.ID,
+			Label:           r.Label,
+			Status:          r.Status,
+			IsOwner:         false,
+			HasSubscription: r.Status == "active" && r.SubTokenHex != "",
+			CreatedUTC:      r.CreatedUTC,
+			RevokedUTC:      r.RevokedUTC,
+			ActiveSessions:  st.ActiveSessions,
+			LastSeenUTC:     st.LastSeenUTC,
+			RxBytes:         st.RxBytes,
+			TxBytes:         st.TxBytes,
 		})
 	}
 	return out
@@ -400,13 +491,13 @@ func parseTLSMemberCmd(args []string) (tlsMemberCmd, error) {
 		}
 		cmd.LabelB64 = args[4]
 		return cmd, nil
-	case "revoke-tls-member", "prune-tls-member":
+	case "revoke-tls-member", "prune-tls-member", "rotate-tls-member-sub":
 		if len(args) != 5 || args[3] != "--member" || args[4] == "" {
 			return tlsMemberCmd{}, usage
 		}
 		cmd.MemberID = args[4]
 		if cmd.MemberID == tdtls.OwnerMemberID {
-			return tlsMemberCmd{}, errors.New("OWNER_PROTECTED: the owner key cannot be revoked or pruned")
+			return tlsMemberCmd{}, errors.New("OWNER_PROTECTED: the owner key cannot be revoked, rotated, or pruned")
 		}
 		if !memberIDRE.MatchString(cmd.MemberID) {
 			return tlsMemberCmd{}, errors.New("INVALID_MEMBER_ID: expected m_<12 lowercase hex>")
@@ -443,8 +534,32 @@ func parseCtrlKeys(keys []ctrlKeyEntry) ([]tdtls.KeyEntry, error) {
 		}
 		var entry tdtls.KeyEntry
 		entry.MemberID = id
+		if keys[i].Label != "" {
+			if !validMemberLabel(keys[i].Label) {
+				clear(raw)
+				clearKeyEntries(out)
+				return nil, errors.New("invalid member label")
+			}
+			entry.Label = keys[i].Label
+		}
 		copy(entry.PSK[:], raw)
 		clear(raw)
+		if keys[i].SubTokenHex != "" {
+			if !lowerHex64RE.MatchString(keys[i].SubTokenHex) {
+				clear(entry.PSK[:])
+				clearKeyEntries(out)
+				return nil, errors.New("invalid member subscription token")
+			}
+			tokRaw, err := hex.DecodeString(keys[i].SubTokenHex)
+			if err != nil || len(tokRaw) != 32 || isZeroKeyBytes(tokRaw) {
+				clear(tokRaw)
+				clear(entry.PSK[:])
+				clearKeyEntries(out)
+				return nil, errors.New("invalid member subscription token")
+			}
+			copy(entry.SubToken[:], tokRaw)
+			clear(tokRaw)
+		}
 		out = append(out, entry)
 	}
 	return out, nil
