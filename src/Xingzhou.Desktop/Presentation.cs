@@ -82,22 +82,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.8.1",
+            Version: "0.9.1",
             PublishedUtc: "2026-12-29T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.8.1.zip",
+            AssetName: "Xingzhou-Connect-0.9.1.zip",
             AssetSize: 54_810_240,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
-            MinClientVersion: "0.8.0",
+            MinClientVersion: "0.9.0",
             Notes:
             [
-                "优化复用 :443 专属订阅同步时的证书指纹校验与重试体验",
-                "增强旧版内核与过期暂存目录自动清理的磁盘占用统计精度",
+                "优化新手 4 步向导中的一次性内存管道密码转密钥提示与超时反馈",
+                "增强本机物理网卡直连 443 / 8443 端口 TLS 握手与证书指纹校验精度",
                 "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.8.0",
+            CurrentVersion: "0.9.0",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -107,7 +107,7 @@ public partial class Shell
         previewDirectDns = "192.0.2.53";
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.8.0 -> 0.8.1).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.9.0 -> 0.9.1).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -220,11 +220,23 @@ public partial class Shell
 #if XZ_LAB
         Go(5); Draw("server-tls");
 #else
+        // 0.9.0 Pure-Beginner 4-Step Guided Deploy Preview (password-to-key mode, collapsed SNI/WanDev, inherit rules).
+        previewBeginnerMode = true;
+        previewHostOverride = "";
+        previewDeployment = null;
+        previewMemberList = null;
+        previewPreProbe = null;
+        previewPostProbe = null;
+        previewBootstrapResult = null;
+        Go(5); Draw("server-beginner");
+        previewBeginnerMode = false;
+        previewHostOverride = null;
+
         var tlsTarget = new DeployTarget("192.0.2.45", 22, "root", "", "", "tls", 443, DeployTarget.DefaultTlsSni, "");
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.8.0",
+            Version = "0.9.0",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -233,7 +245,27 @@ public partial class Shell
             BbrEnabled = true
         };
         previewDeployment = new DeploymentPlan(tlsTarget, "example-gateway", "arm64", new string('a', 64), tlsPlanned);
+        previewBootstrapResult = new SshBootstrapResult(
+            IdentityPath: "",
+            KnownHostsPath: "",
+            HostFingerprint: "SHA256:9xExampleSyntheticHostFingerprint090Preview",
+            PubkeyAuthFixed: false,
+            PasswordAuthLocked: true,
+            KeyVerified: true,
+            Summary: "已完成免密 Ed25519 密钥部署、纯密钥登录验通，并安全关闭 SSH 密码登录。");
+        previewPreProbe = new PortProbeResult(
+            PortProbeStatus.PortClosedRefused,
+            tlsTarget.Host,
+            tlsTarget.Port,
+            26,
+            -1,
+            UsedPhysicalUplink: true,
+            ServerCertPrefix: "",
+            CertMatched: false,
+            Summary: "国内直连畅通（端口暂未监听，部署后即可连接）",
+            Detail: "经物理网卡直连探测收到明确 RST 响应。");
         Go(5); Draw("server-tls");
+        previewPreProbe = null;
 
         var tlsActiveState = tlsPlanned with
         {
@@ -244,7 +276,7 @@ public partial class Shell
             Enabled = true,
             SHA256 = new string('a', 64),
             CertSHA256 = new string('C', 64),
-            Previous = "0.7.2",
+            Previous = "0.8.0",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
             SupportsSubscriptions = true,
@@ -252,6 +284,17 @@ public partial class Shell
             MaxMembers = Deployment.MaxTlsMembers
         };
         previewDeployment = previewDeployment with { Remote = tlsActiveState };
+        previewPostProbe = new PortProbeResult(
+            PortProbeStatus.TlsMatched,
+            tlsTarget.Host,
+            tlsTarget.Port,
+            24,
+            51,
+            UsedPhysicalUplink: true,
+            ServerCertPrefix: new string('C', 16),
+            CertMatched: true,
+            Summary: "国内直连 TLS 畅通，证书指纹完全匹配（TCP 24 ms · TLS 51 ms）",
+            Detail: "经物理网卡直连完成 TLS 握手，证书指纹完全一致。");
         previewMemberList = new TlsMemberListResult(
             Stamp: new string('d', 32),
             MaxMembers: Deployment.MaxTlsMembers,
@@ -306,6 +349,7 @@ public partial class Shell
                     TxBytes: 0)
             ]);
         Go(5); Draw("server-tls-members", scrollBottom: true);
+        Draw("server-tls-ready");
         Draw("server-tls-active");
 
         // Offline render of the one-time member credential handover panel (strictly synthetic RFC 5737 data).
@@ -368,13 +412,15 @@ public partial class Shell
 
         previewMemberList = null;
         previewDeployment = null;
+        previewPostProbe = null;
+        previewBootstrapResult = null;
 
         // Switch back to a WG node so server WG/AWG deploy renders match existing preview coverage.
         current = backupId;
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.8.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.9.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -387,7 +433,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.7.2",
+                Previous = "0.8.0",
                 PreviousHash = new string('b', 64)
             }
         };

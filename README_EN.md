@@ -30,7 +30,7 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 | --- | --- | --- |
 | **Dedicated Exit & Host Compatibility** | Shared public IPs, unpredictable reputation | **100% dedicated & self-controlled**: single static `xz-server` binary (`amd64` & `arm64`) runs on clean Linux VPS hosts, static residential ISP servers, or home ARM64 SBCs (e.g., Raspberry Pi) |
 | **Cost Efficiency** | Per-person recurring fees on crowded exits | A single clean Linux host paired with AnyTLS (`TD-TLS-1 · BBR`) delivers hundreds of Mbps; **2–4 trusted friends or teammates sharing one self-hosted server often costs less per person than shared subscriptions** while keeping the exit strictly clean |
-| **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **1-minute GUI SSH deploy / upgrade / rollback / uninstall**: credentials flow over SSH directly into **Windows DPAPI** memory storage and the temporary server staging copy is deleted immediately — zero plaintext keys on disk |
+| **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **Beginner 4-Step Guided Wizard**: enter IP, port, and one-time initial password to mint a dedicated Ed25519 key in memory over an ACL-protected Windows Named Pipe, lock SSH password auth safely after pure-key verification, auto-open `ufw`/`firewalld` + BBR/4MiB, verify `:443` over the physical uplink, and store credentials directly in **Windows DPAPI** with zero plaintext on disk |
 | **Multi-Device & Trusted-Circle Sharing** | Everyone shares one key; rotation breaks all clients | **Per-member 32B PSK, `:443` hosted subscriptions & zero-downtime revoke**: up to 16 active isolated credentials with zero extra ports or domains; revocation kills both tunnel and subscription, showing only session counts & aggregate bytes with **zero domain/IP logging** |
 | **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML required**: native Windows app icons across 3 clean tabs, interactive browser per-site prompt, and **zero-UAC hot policy reload** while connected |
 | **Local LAN & Debugging NIC Protection** | Frequently disrupts secondary NICs / mDNS | Native passthrough for private subnets and secondary Ethernet/debugging adapters shown directly on the home screen; verified zero Win32 handle leaks during long sessions |
@@ -40,9 +40,15 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.8.0`)
+## Key Capabilities (`v0.9.0`)
 
-- **Hosted `:443` Per-Member Subscriptions, Offline Share Codes & Automatic Cache Cleanup (`0.8.0`)**:
+- **Beginner 4-Step Guided Deployment Wizard, Zero-Disk Password-to-Ed25519 Bootstrap, Auto Firewall/BBR & Physical-Uplink `:443` Verification (`0.9.0`)**:
+  - **4-Step Visual Progress Stepper & Dual Auth Modes**: guides beginners cleanly through `① Server Info → ② Init Security Key → ③ Deploy AnyTLS → ④ Verify Port & Connect`. Defaults to **Beginner Password-to-Key (Burn After Use)** using a WPF `PasswordBox` (never `TextBox`), collapses advanced SNI/WAN-NIC fields until needed, auto-detects previously managed Ed25519 keys for 1-click reuse, and lets advanced users switch to **Existing SSH Private Key** anytime.
+  - **Zero-Disk-Persistence Named Pipe Bootstrap & Anti-Lockout SSH Hardening**: prompts an explicit **TOFU host fingerprint confirmation dialog** (`SHA256:...`) before sending any secret; passes the one-time password strictly in RAM via an ACL-protected Windows Named Pipe (`XINGZHOU_ASKPASS_PIPE` + `SSH_ASKPASS`) and immediately zeros memory (`CryptographicOperations.ZeroMemory`). Generates a dedicated Ed25519 keypair under `%LOCALAPPDATA%\XingzhouConnect\ssh` (strictly excluded from `StorageCleaner`), enforces a **mandatory pure-key login verification gate** before locking SSH password auth (`/etc/ssh/sshd_config.d/00-xingzhou-pubkey.conf`), and performs a **second pure-key re-verification** after `sshd` reload with automatic rollback on failure.
+  - **Automatic Host Firewall & BBR/4MiB Tuning (`xz-server 0.9.0`)**: best-effort opens the chosen AnyTLS TCP port on an active `ufw` or `firewalld` (never modifying SSH `:22` or enabling an inactive firewall) and writes `/etc/sysctl.d/99-xingzhou-tls.conf` (`fq + bbr` + `4 MiB` buffers, automatically removed on `uninstall-tls`).
+  - **Physical-Uplink `:443` TLS Verification + 1-Click `8443` Fallback**: binds `IP_UNICAST_IF` directly to the real physical Ethernet/Wi-Fi adapter (excluding Wintun/WireGuard/Tailscale/ZeroTier/VPN tunnels) to run pre-deploy quick reachability checks and post-deploy TLS handshake + leaf certificate SHA-256 verification. Passes unlock a 1-click **Go Connect →** CTA; timeouts offer a 1-click **Redeploy on 8443** workflow.
+  - **Automatic Rule Inheritance**: when an existing local node already has custom app/site routing rules, deployment automatically inherits them (opt-out checkbox checked by default) without manual export/import.
+- **Hosted `:443` Per-Member Subscriptions, Offline Share Codes & Automatic Cache Cleanup (`0.8.0+`)**:
   - **Hosted per-member subscriptions (`xingzhou://sub?...`)**: `0.8.0+` AnyTLS servers serve read-only `XZS1`-authenticated subscription payloads over the **same `:443` port** (zero extra ports, zero domains). Clients verify the pinned certificate SHA-256 fingerprint under non-relay minimal privilege. Refreshing a subscription **strictly preserves local split-routing rules** (`Apps`, `Sites`, `Default`, `AskBrowser`, `InterfaceId`); revoking a member **terminates both tunnel sessions and subscription access**, and tokens can be rotated anytime without downtime.
   - **One-line offline share code (`xingzhou://tls?...`)**: copy a compact share code from the handover dialog or node editor (compatible with `0.7.0+` servers) so trusted friends can paste and store it directly in Windows DPAPI.
   - **Old-version engine & staging cache cleanup**: quietly cleans obsolete hashed `engines/*.exe` and stale updater staging/backup directories on startup (never touching an active update), plus a manual **Old Cache & Junk Cleanup** card on the **Protocol Components (协议组件)** page.
@@ -62,13 +68,17 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
   - Silently checks once every **24 hours** (never auto-downloads, never interrupts active tunnels, never forces a restart), surfacing a subtle emerald `发现新版 x.y.z` badge in the sidebar until the user explicitly clicks **Download & Update**.
   - **Connection-aware smart source routing**: prefers **GitHub Releases** when connected (falling back to the mirror) and prefers the **domestic/custom HTTPS mirror** (`https://dl.xiao.uno/xingzhou/` by default) when disconnected (falling back to GitHub Releases). Users can switch to any community HTTPS mirror or click **Restore Default** at any time.
   - Every manifest (`latest.json` + `latest.json.sig`) is verified against the embedded **ECDSA P-256** public key (`"xingzhou-update/v1\n"` domain separation) before JSON parsing, followed by streaming ZIP SHA-256, full `SHA256SUMS`, and staged `--verify-packages` self-checks. Applies atomically with automatic rollback on failure while preserving all DPAPI profiles and routing rules.
-- **1-Click GUI Server Lifecycle (`xz-server 0.8.0`)**:
-  - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover, in-place upgrade (preserving certificates and owner PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
+- **1-Click GUI Server Lifecycle (`xz-server 0.9.0`)**:
+  - Automated SSH architecture (`amd64` / `arm64`) & kernel BBR inspection, best-effort `ufw`/`firewalld` port opening and `fq + bbr` / 4 MiB sysctl tuning, hardened `xingzhou-tls.service` setup, zero-plaintext DPAPI handover with automatic rule inheritance, in-place upgrade (preserving certificates and owner PSKs so clients need zero reconfiguration), restart, rollback, and isolated uninstall (never modifies SSH `:22` or unrelated WireGuard gateways).
 - **Modern Windows Split-Tunneling**:
   - Three clean tabs (Apps / Websites / Running Apps), native Windows `.exe` icon extraction, optional installed-app scanning (`F5`), instant search (`Ctrl+F`), quick add (`Ctrl+N`), multi-step undo (`Ctrl+Z`), clean portable rule export/import (`xingzhou-rules/v1` with zero server/key fields), Chromium Manifest V3 per-site interactive ask prompt, and zero-UAC hot policy reload.
 - **Cross-Protocol Primary/Backup Failover & Client/Cloud Telemetry**:
   - Pair any primary protocol with a different backup protocol (e.g., AnyTLS + WireGuard/AWG/SSH TCP) with 5-state health probing, TUN-free pre-flight checks, and session-locked policy consistency.
   - Read-only `XINGZHOU_TELEM_PIPE` displays live client TLS session pool metrics alongside server Linux kernel BBR metrics (`RTT`, `minRTT`, `cwnd`, retransmit rate, `fq_dropped`) directly on the dashboard, plus local redacted diagnostic report export.
+
+![Beginner 4-Step Guided Deployment Wizard](docs/images/server-beginner.png)
+
+![Physical-Uplink 443 TLS Verification & Member Management](docs/images/server-tls-ready.png)
 
 ![Multi-Member Credential Issuance & Zero-Downtime Revocation](docs/images/server-tls-members.png)
 
@@ -85,7 +95,7 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 ## Quick Start
 
 1. Download `Xingzhou-Connect-x.y.z.zip` from [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest), extract it, and run `Xingzhou.Connect.exe`.
-2. **Deploy your own Linux host**: Open **Server Deployment (服务器部署)**, enter your Linux host's IPv4, SSH user, key file, and `known_hosts`, then click **Inspect** → **Deploy & Import**.
+2. **Beginner 4-Step Server Deploy**: Open **Server Deployment (服务器部署)**, enter your Linux host's public IPv4, SSH port, user, and one-time initial password (or switch to your existing SSH key), click **① Init Key & Inspect Server** → verify host fingerprint → **Deploy & Import**, wait for the automatic `:443` physical-uplink TLS verification pass, and click **Go Connect →**.
 3. **Import existing configs**: Paste a hosted subscription link (`xingzhou://sub?...`) or offline share code (`xingzhou://tls?...`), or drag and drop `tls-nodes.json` or a WireGuard / AmneziaWG `.conf` file onto the window to store it encrypted in Windows DPAPI.
 
 ---
@@ -101,12 +111,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.8.0.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.0.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.8.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---
@@ -115,8 +125,8 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 | Path | Responsibility |
 | --- | --- |
-| `src/Xingzhou.Desktop/` | WPF desktop UI, per-member credential, subscription & share-code dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 1-click SSH deployment page, 3-tab hot-reload rules page, native app icons, cache cleanup card, live throughput charts, LAN passthrough strip, and redacted diagnostics |
-| `src/Xingzhou.Core/` | Zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment orchestration, Broker hot-reload & failover supervisor, telemetry client |
+| `src/Xingzhou.Desktop/` | WPF desktop UI, 4-step beginner deploy wizard & physical-uplink `:443` verification UI (`ServerPage.cs`), early Named Pipe `SSH_ASKPASS` handler (`App.xaml.cs`), per-member credential/subscription dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 3-tab hot-reload rules page, native app icons, cache cleanup card, live throughput charts, LAN passthrough strip, and redacted diagnostics |
+| `src/Xingzhou.Core/` | Zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
 | `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |
 | `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |

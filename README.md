@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | **出口纯净度与主机兼容** | 多人混用出口，IP 不可控 | **100% 独享可控**：内置静态二进制 `xz-server`（`amd64` / `arm64`），兼容常规干净 Linux VPS、静态住宅 ISP 主机、以及家庭/海外 ARM64 树莓派与 Linux 盒子 |
 | **实际使用成本** | 单人按月持续付费，出口依然共享 | 1 台普通纯净 Linux 主机（约 ￥30–￥40/月）即可跑出数百 Mbps 级吞吐；**2–4 位亲友或同事自建合用，人均成本反而低于常见共享订阅**，且出口完全独立干净 |
-| **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | 客户端 GUI **1 分钟一键 SSH 部署 / 升级 / 回滚 / 卸载**，凭据经加密通道在内存直拉并写入本机 **Windows DPAPI**，服务端副本立即清除，全程零明文落盘 |
+| **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | **新手 4 步零门槛向导**：填 IP、端口与一次性初始密码，经 Windows **一次性命名管道在内存转专属 Ed25519 密钥**、防锁死关闭 SSH 密码登录、自动放行防火墙与开启 BBR/4MiB、物理直连校验 443 并直入 **Windows DPAPI**，全程零明文落盘 |
 | **多设备与熟人合租** | 全员共用一把钥匙，泄露只能全员重配 | **独立 32B PSK 成员签发、`:443` 托管专属订阅与零中断一键吊销**：最多支持 16 个活跃副机/亲友独立凭据，复用 `:443` 端口零新端口零域名分发，吊销同时切断隧道与订阅，仅统计连接数与总流量，**零域名/IP 隐私日志** |
 | **Windows 分流体验** | 全局一刀切，或手写复杂 YAML 规则 | **无需写 YAML**：原生应用图标三标签分流 + 浏览器新网站即时弹窗一键选出口 + 连接中**零 UAC 规则热重载** |
 | **多网卡与调试口保护** | 接管后常致本地调试口/mDNS 异常 | 首页直观展示主上网口与次级/调试网卡**原生直通**状态，私有网段自动直通，长时运行零句柄泄漏 |
@@ -40,9 +40,15 @@
 
 ---
 
-## 核心特性（当前版本 `0.8.0`）
+## 核心特性（当前版本 `0.9.0`）
 
-- **成员专属托管订阅（`:443` 复用 · `xingzhou://sub?...`）、一行分享码与旧缓存自动清理（`0.8.0` 新增）**：
+- **纯新手 4 步零门槛自建向导、零落盘密码转密钥、自动防火墙/BBR 与 443 物理直连校验（`0.9.0` 新增）**：
+  - **4 步引导式进度条与双认证模式**：顶部清晰呈现 `① 填服务器信息 → ② 初始化安全密钥 → ③ 部署 AnyTLS → ④ 校验端口并连接`。默认进入「新手推荐：初始密码转密钥（用后即毁）」模式，仅需填入云商公网 IPv4、SSH 端口（支持自定义端口）、SSH 用户与一次性初始密码（强制使用 WPF `PasswordBox`），折叠 SNI / 遥测网卡等高级选项，并自动识别同主机已托管的 Ed25519 密钥一键复用；老用户可随时一键切换「进阶：已有 SSH 私钥」。
+  - **零落盘一次性内存管道转 Ed25519 密钥与防锁死加固**：发密码前强制弹出 **TOFU 主机指纹核验窗**确认 `SHA256:...` 指纹；随后仅通过当前用户 SID 受限的 Windows 一次性命名管道（`XINGZHOU_ASKPASS_PIPE` + `SSH_ASKPASS`）在内存中向 OpenSSH 交付单次密码，用完立即 `ZeroMemory` 销毁，**绝不落盘、绝不写日志**。本机自动生成专用 Ed25519 密钥对写入受 ACL 保护的 `%LOCALAPPDATA%\XingzhouConnect\ssh`（旧缓存清理器永久排除），并强制通过**纯密钥免密登录验证闸门**后才写入 `/etc/ssh/sshd_config.d/00-xingzhou-pubkey.conf` 关闭 SSH 密码登录，重载 `sshd` 后执行**二次纯密钥复核**，异常自动回滚，绝不锁死服务器。
+  - **自动系统防火墙放行与 BBR/4MiB 内核调优（`xz-server 0.9.0`）**：部署 AnyTLS 时自动检测已启用的 `ufw` / `firewalld` 并放行所选 TCP 端口（绝不触碰 SSH 22、绝不强开已关闭的防火墙），同时写入 `/etc/sysctl.d/99-xingzhou-tls.conf` 开启 `fq + bbr` 与 `4 MiB` 套接字缓冲（卸载时自动清理）。
+  - **本机物理网卡直连 `:443` 端口与证书指纹实测 + 一键 8443 回退**：通过 `IP_UNICAST_IF` 强制经本机真实物理网卡（自动排除 Wintun/WireGuard/Tailscale/ZeroTier/VPN 虚拟网卡）执行部署前快速探活与部署后真实 TLS 握手 + 叶子证书 SHA-256 指纹比对；通过后直接展示延迟并一键 **「立即前往连接 →」**；若遇单端口阻断或超时，一键 **「改用 8443 端口重部署」** 自动完成卸载、切换 `8443`、重装与复测。
+  - **自动沿用已有分流规则**：若本机已有配置好分流规则的节点，部署时默认勾选「部署后自动沿用当前节点分流规则」，换机或扩建免手动导出导入。
+- **成员专属托管订阅（`:443` 复用 · `xingzhou://sub?...`）、一行分享码与旧缓存自动清理（`0.8.0+`）**：
   - **复用 `:443` 的成员专属托管订阅（`xingzhou://sub?...`）**：`0.8.0+` AnyTLS 服务端直接在同一 `:443` 端口承载基于 `XZS1` 认证的只读订阅分发（**零新增端口、零新增域名**），客户端强制锚定证书 SHA-256 指纹验证，以非中继最小权限响应。成员刷新订阅时**严格保留本地分流规则**（应用 / 网站 / 默认出口 / 浏览器询问 / 网卡）；服务端一键吊销成员时**同步切断隧道与订阅访问**，也支持随时单独轮换订阅令牌。
   - **离线一行分享码（`xingzhou://tls?...`）**：支持在交付弹窗或节点设置页一键复制紧凑分享码（兼容 `0.7.0+` 服务端），好友粘贴即可快速导入并经 DPAPI 加密保存。
   - **旧版引擎与暂存缓存自动清理**：启动后后台静默清理旧版本哈希 `engines/*.exe` 与过期更新暂存/备份（不影响正在进行的更新），并在「协议组件」页提供「旧版缓存与垃圾清理」卡片实时查看占用与一键手动清理。
@@ -59,6 +65,10 @@
 - **零 YAML 极简分流与热更新**：三标签清晰管理（「应用分流」「网站分流」「运行中应用」），原生提取 Windows `.exe` 图标与友好名称，支持扫描「包含本机已安装应用」（`F5`）、实时搜索（`Ctrl+F`）、快速添加（`Ctrl+N`）、多步撤销（`Ctrl+Z`）、纯通用版规则包导出/导入（`xingzhou-rules/v1`，绝不含节点地址与密钥）以及连接中**零 UAC 热重载**。
 - **跨协议主备容灾与端云分层遥测**：支持将不同协议节点（AnyTLS / WireGuard / AmneziaWG / SSH TCP）绑定为主备通道，30s/5s 五态探活、无 TUN 预检、切后回执核验与有界应急重试；通过独立只读命名管道 `XINGZHOU_TELEM_PIPE` 在首页原位展示端侧会话池与云端内核 BBR 指标（`RTT`、`minRTT`、`cwnd`、重传率、`fq_dropped`），并提供本地脱敏诊断报告预览。
 
+![纯新手 4 步零门槛自建向导示例](docs/images/server-beginner.png)
+
+![443 物理直连校验通过与成员凭据管理示例](docs/images/server-tls-ready.png)
+
 ![多设备成员凭据签发与零中断吊销示例](docs/images/server-tls-members.png)
 
 ![签名双源智能更新示例](docs/images/update.png)
@@ -74,7 +84,7 @@
 ## 快速上手
 
 1. 前往 [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest)（或通过已安装客户端内一键检查更新）下载最新 `Xingzhou-Connect-x.y.z.zip` 并解压，运行 `Xingzhou.Connect.exe`。
-2. **从零部署自己的主机**：打开左侧「服务器部署」，输入一台干净 Linux 主机（常规 VPS、静态住宅 ISP 主机或 ARM64 树莓派均可）的 SSH 信息，点击「检查服务器」→「部署并导入」，约 1 分钟自动完成。
+2. **纯新手 4 步自建自己的主机**：打开左侧「服务器部署」，填入云商公网 IPv4、SSH 端口与一次性初始密码（或切至已有私钥），点击「① 初始化密钥并检查服务器」→ 核对主机指纹 →「部署并导入」，自动完成转密钥防爆破、防火墙/BBR 优化、DPAPI 入库与 443 物理直连校验，点「立即前往连接 →」即可使用。
 3. **已有节点配置**：直接粘贴成员专属订阅（`xingzhou://sub?...`）或离线分享码（`xingzhou://tls?...`），或将 `tls-nodes.json` / WireGuard / AmneziaWG `.conf` 拖入窗口即可加密入库，首次导入自动附带常用分流预设。
 4. 详细操作、浏览器扩展安装与接管验收说明请参阅 [Windows 快速开始](START.md)、[服务器部署](docs/SERVER.md) 与 [接管验收工具](docs/TAKEOVER.md)。
 
@@ -91,12 +101,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.8.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。
+离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。
 
 维护者离线签发更新清单（首次通过 `-GenerateKey` 在 `%LOCALAPPDATA%\XingzhouReleaseKeys\` 生成 Windows DPAPI 密封私钥，绝不落盘明文、绝不进仓库）：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.8.0.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.0.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
 ```
 
 ---
@@ -105,8 +115,8 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/Xingzhou.Desktop/` | WPF 桌面端、多成员独立凭据与订阅/分享码交付导入弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）与每日静默查新、AnyTLS/WG/AWG 一键 SSH 部署页、三标签热更新规则页、原生应用图标与已安装应用扫描、旧版缓存清理卡片、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
-| `src/Xingzhou.Core/` | 零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与零明文入库编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
+| `src/Xingzhou.Desktop/` | WPF 桌面端、纯新手 4 步部署向导与 443 物理直连校验页（`ServerPage.cs`）、一次性命名管道 `SSH_ASKPASS` 入口（`App.xaml.cs`）、多成员独立凭据与订阅/分享码交付导入弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）、三标签热更新规则页、原生应用图标与已安装应用扫描、旧版缓存清理卡片、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
+| `src/Xingzhou.Core/` | 零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
 | `engine/` | 四协议 Go 内核（`wg` / `awg` / `tcp` / `tls`）、精确上/下行流量计数、五态探活与 `XINGZHOU_TELEM_PIPE` 只读遥测 IPC |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、uTLS 预热会话池、服务端中继、ECDSA 凭据生成与零子进程 BBR/fq 遥测 |
 | `engine/cmd/xz-server/` | Linux 双架构（`amd64`/`arm64`）单程序托管服务端，覆盖 AnyTLS 与 WG/AWG 全生命周期 |

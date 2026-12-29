@@ -15,7 +15,7 @@ public enum ServerCompatState
 public static class XingzhouContract
 {
     public const string Schema = "xingzhou-contract/v1";
-    public const string ClientVersion = "0.8.0";
+    public const string ClientVersion = "0.9.0";
     public const string DefaultMinServerRev = "1.8.0-M1";
 
     internal readonly record struct SemRev(int Major, int Minor, int Patch, string Pre) : IComparable<SemRev>

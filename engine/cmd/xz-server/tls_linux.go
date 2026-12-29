@@ -715,6 +715,7 @@ func uninstallTLS(expected tlsRegistry) error {
 			return recovery
 		}
 	}
+	_ = removeTLSNetworkTuning()
 	if syncDir(filepath.Dir(tlsImagesDir)) != nil || syncDir(filepath.Dir(tlsConfigDir)) != nil {
 		return recovery
 	}
@@ -742,6 +743,7 @@ func removeTLSDeployment(m tlsRegistry) error {
 	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsClientPath, tlsMembersPath, tlsRegistryPath, tlsConfigDir} {
 		_ = os.Remove(p)
 	}
+	_ = removeTLSNetworkTuning()
 	_ = syncDir(filepath.Dir(tlsImagesDir))
 	_ = syncDir(filepath.Dir(tlsConfigDir))
 	return freeTLSLayout()
@@ -853,6 +855,7 @@ func installTLS(opts tlsInstallOpts) (err error) {
 			if err = os.Symlink(tlsUnitPath, tlsBootLink); err == nil {
 				if err = syncDir(wantsDir); err == nil {
 					if _, err = ctl("daemon-reload"); err == nil {
+						_ = ensureTLSNetworkTuning()
 						err = restartTLSAndCheck(info, opts.Port)
 					}
 				}
@@ -865,6 +868,7 @@ func installTLS(opts tlsInstallOpts) (err error) {
 		}
 		return errors.New("INSTALL_TLS_ROLLED_BACK: activation failed; removed attempt and verified absence")
 	}
+	_ = ensureTLSFirewall(opts.Port)
 	return nil
 }
 

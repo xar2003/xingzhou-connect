@@ -477,6 +477,7 @@ func TestSubscriptionTokensAndLegacy070Compat(t *testing.T) {
 		"0.7.2":      true,
 		"0.8.0":      false,
 		"0.8.0-rc.1": false,
+		"0.9.0":      false,
 		"1.0.0":      false,
 	} {
 		if got := isPre080Version(ver); got != want {

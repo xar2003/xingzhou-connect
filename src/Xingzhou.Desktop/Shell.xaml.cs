@@ -831,7 +831,7 @@ public partial class Shell : Window
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 8, 0, 8) };
             Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ 复用 :443 专属订阅（xingzhou://sub）与 0.7.0+ 一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
             rows.Children.Add(SlimDivider());
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.8.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.0 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());

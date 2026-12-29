@@ -6,12 +6,13 @@ public sealed class Storage
     public string Root { get; }
     public string Folder(string name)
     {
-        if (name is not ("engines" or "profiles" or "inbox" or "logs" or "updates")) throw new InputError("未知数据目录。");
+        if (name is not ("engines" or "profiles" or "inbox" or "logs" or "updates" or "ssh")) throw new InputError("未知数据目录。");
         return PrivateDirectory(Path.Combine(PrivateDirectory(Root), name));
     }
     public string LogsFolder => Folder("logs");
     public string ProfilesFolder => Folder("profiles");
     public string UpdatesFolder => Folder("updates");
+    public string SshFolder => Folder("ssh");
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XingzhouConnect");
     public Storage(string? root = null) => Root = Path.GetFullPath(root ?? DefaultRoot);
 

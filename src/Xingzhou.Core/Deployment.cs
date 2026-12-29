@@ -307,7 +307,7 @@ public sealed class Deployment
                a.PublicKey == b.PublicKey && a.PrivateKey == b.PrivateKey && a.PresharedKey == b.PresharedKey &&
                a.Parameters.Count == b.Parameters.Count && a.Parameters.All(kv => b.Parameters.TryGetValue(kv.Key, out var val) && val == kv.Value);
     }
-    async Task<ServerState> Receive(IRemoteServerLink link, byte[] image, ServerState s, CancellationToken ct)
+    async Task<ServerState> Receive(IRemoteServerLink link, byte[] image, ServerState s, Node? policyDonor, CancellationToken ct)
     {
         if (!s.Running || !s.CanClaim) throw new InputError("服务端没有待取配置，无法重新生成原私钥。");
         var data = await link.Invoke(image, ClaimArgs(link.Target, s.Stamp), ct);
@@ -317,6 +317,7 @@ public sealed class Deployment
             try { text = new UTF8Encoding(false, true).GetString(data); }
             catch (DecoderFallbackException) { throw new InputError("远端返回的配置编码无效，已保留服务器导出。"); }
 
+            bool hasDonorRules = policyDonor != null && (policyDonor.Apps.Length > 0 || policyDonor.Sites.Length > 0);
             Node node;
             if (s.Mode == "tls")
             {
@@ -327,13 +328,27 @@ public sealed class Deployment
                 if (rawNode.Protocol != Protocol.AnyTls || rawNode.Host != s.Host || rawNode.Port != s.Port ||
                     rawNode.TlsSni != s.SNI || rawNode.TlsCertSha256 != s.CertSHA256)
                     throw new InputError("AnyTLS 节点凭据与部署计划不一致，已保留服务器导出。");
-                (node, _, _) = RulePresets.ApplyStarter(rawNode with { Name = $"{s.Host} · AnyTLS" });
+                var namedNode = rawNode with { Name = $"{s.Host} · AnyTLS" };
+                if (hasDonorRules)
+                {
+                    node = namedNode.WithPolicyFrom(policyDonor!);
+                    Validation.Rules(node);
+                }
+                else
+                {
+                    (node, _, _) = RulePresets.ApplyStarter(namedNode);
+                }
             }
             else
             {
                 node = Import.Parse(text, $"{s.Host} · {s.Mode.ToUpperInvariant()}");
                 if (node.Host != s.Host || node.Port != s.Port || node.Mode != s.Mode || node.Address != "10.99.0.2" || node.DNS != "1.1.1.1")
                     throw new InputError("节点内容与部署计划不一致，已保留服务器导出。");
+                if (hasDonorRules)
+                {
+                    node = node.WithPolicyFrom(policyDonor!);
+                    Validation.Rules(node);
+                }
             }
 
             if (nodeChecker != null) await nodeChecker(node, ct);
@@ -365,7 +380,10 @@ public sealed class Deployment
         return await new Engine(parts).VerifyLan(node, nic, ct);
     }
 
-    public async Task<ServerState> Apply(DeploymentPlan plan, string operation, IProgress<string>? progress = null, CancellationToken ct = default)
+    public Task<ServerState> Apply(DeploymentPlan plan, string operation, IProgress<string>? progress, CancellationToken ct) =>
+        Apply(plan, operation, progress, ct, policyDonor: null);
+
+    public async Task<ServerState> Apply(DeploymentPlan plan, string operation, IProgress<string>? progress = null, CancellationToken ct = default, Node? policyDonor = null)
     {
         var t = plan.Target;
         var s = plan.Remote;
@@ -416,7 +434,7 @@ public sealed class Deployment
         if (operation is "install" or "collect")
         {
             progress?.Report("正在加密保存节点并回读核对…");
-            try { s = await Receive(link, image, s, ct); }
+            try { s = await Receive(link, image, s, policyDonor, ct); }
             catch (Exception ex) when (ex is InputError or IOException or CryptographicException or JsonException or UnauthorizedAccessException)
             {
                 throw new InputError("服务已安装。节点交付待确认，请重新检查并取回节点，勿重装。" + (ex is InputError ? ex.Message : ""));

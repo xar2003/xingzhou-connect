@@ -174,7 +174,7 @@ public partial class Shell
             bool tls = mode == Protocol.AnyTls;
             info.Text = mode switch
             {
-                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发与隧道 TLS 853 DNS，可导入 1.8.0 / 0.8.0 服务端 tls-nodes.json、专属订阅或一行分享码。",
+                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发与隧道 TLS 853 DNS，可导入 1.8.0 / 0.9.0 服务端 tls-nodes.json、专属订阅或一行分享码。",
                 Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端，隧道内走 TCP 53 解析。",
                 Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 混淆参数，支持 i1–i5 CPS 参数。",
                 _ => "仅在 UDP 不可用时使用，游戏、通话等 UDP 流量将被阻断。"

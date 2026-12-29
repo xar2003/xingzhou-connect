@@ -1,6 +1,11 @@
 using System.Text;
 using Xingzhou;
 
+if (Environment.GetEnvironmentVariable(SshBootstrap.AskpassPipeEnv) is { Length: > 0 } askpassPipe)
+{
+    Environment.ExitCode = SshBootstrap.RunAskpassClient(askpassPipe);
+    return;
+}
 if (args.Length>0 && args[0]=="--service-lab")
 {
     Environment.ExitCode=await ServiceLab.Run(args[1..]);
@@ -187,6 +192,8 @@ await CoreV072Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.7.2 version bump, expanded domestic direct preset & starter preservation ({assertions})");
 await CoreV080Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.8.0 share/sub URIs, subscription sync, storage cleaner & server sub rotation ({assertions})");
+await CoreV090Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.9.0 SSH bootstrap, physical-uplink port/TLS probe, ssh folder protection & policy inheritance ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.
@@ -259,7 +266,7 @@ try
         }
         finally
         {
-            foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "" })
+            foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "ssh", "" })
             {
                 string folder = Path.Combine(repairRoot, leaf);
                 if (!Directory.Exists(folder)) continue;
@@ -278,7 +285,7 @@ try
 finally
 {
     // Remove only our synthetic files and the directories created by this run.
-    foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "" })
+    foreach (string leaf in new[] { "profiles", "inbox", "engines", "logs", "updates", "ssh", "" })
     {
         string folder = Path.Combine(root, leaf);
         if (!Directory.Exists(folder)) continue;

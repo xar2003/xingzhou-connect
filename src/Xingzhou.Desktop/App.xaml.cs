@@ -6,6 +6,9 @@ internal static class Entry
     [STAThread]
     public static int Main(string[] args)
     {
+        string? askpassPipe = Environment.GetEnvironmentVariable(SshBootstrap.AskpassPipeEnv);
+        if (!string.IsNullOrEmpty(askpassPipe))
+            return SshBootstrap.RunAskpassClient(askpassPipe);
         try
         {
             if (args.Length > 0 && args[0].StartsWith("chrome-extension://", StringComparison.Ordinal))

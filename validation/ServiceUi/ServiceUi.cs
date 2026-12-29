@@ -101,6 +101,15 @@ internal static class ServiceUi
         try
         {
             await Press("服务器部署");
+            Expect(Has("① 初始化密钥并检查服务器") && !Has("部署并导入") && !Has("卸载"), "beginner mode default, no write before inspection");
+            var pwdField = Tree(panel).Single(e => AutomationProperties.GetName(e) == "云商一次性初始密码");
+            Expect(pwdField is PasswordBox, "initial password uses WPF PasswordBox, never TextBox");
+            Expect(Tree(panel).OfType<TextBlock>().Any(tb => tb.Text == "填服务器信息") &&
+                   Tree(panel).OfType<TextBlock>().Any(tb => tb.Text == "初始化安全密钥") &&
+                   Tree(panel).OfType<TextBlock>().Any(tb => tb.Text == "部署 AnyTLS") &&
+                   Tree(panel).OfType<TextBlock>().Any(tb => tb.Text == "校验端口并连接"), "4-step beginner stepper visible");
+
+            await Press("进阶：已有 SSH 私钥");
             Expect(Has("检查服务器") && !Has("部署并导入") && !Has("卸载"), "no write before inspection");
             var protocol = Tree(panel).OfType<ComboBox>().Single();
             protocol.SelectedIndex = 2;
@@ -119,11 +128,15 @@ internal static class ServiceUi
                 Expect(Has("检查服务器") && !Has("部署并导入") && !Has("卸载"), "AnyTLS no write before inspection");
                 var tcpPortBox = Tree(Tree(panel).Single(e => AutomationProperties.GetName(e) == "TCP 端口")).OfType<TextBox>().Single();
                 Expect(tcpPortBox.Text == "443", "AnyTLS auto port switch to 443");
+                await Press("展开高级选项");
                 Fill("TCP 端口", "8443");
                 Fill("伪装域名 (SNI)", "edge.example.org");
                 Fill("遥测网卡", "enp1s0");
                 Expect(Has("检查服务器") && !Has("部署并导入") && !Has("卸载"), "AnyTLS field wiring and target reset");
                 Fill("TCP 端口", "443");
+                await Press("新手推荐：初始密码转密钥（用后即毁）");
+                Expect(Has("① 初始化密钥并检查服务器") && !Has("部署并导入"), "switch back to beginner mode cleanly");
+                await Press("进阶：已有 SSH 私钥");
                 protocol.SelectedIndex = 0;
                 var udpPortBox = Tree(Tree(panel).Single(e => AutomationProperties.GetName(e) == "UDP 端口")).OfType<TextBox>().Single();
                 Expect(udpPortBox.Text == "51820", "WG auto port switch back to 51820");

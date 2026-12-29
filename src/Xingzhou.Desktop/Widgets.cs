@@ -205,6 +205,56 @@ internal static class Widgets
         grid.Children.Add(prompt);
         return (grid, box, prompt);
     }
+    public static (Grid Container, PasswordBox Input, TextBlock Prompt) PlaceholderPassword(string placeholder, int max = 256, double height = 38)
+    {
+        var box = new PasswordBox
+        {
+            MaxLength = max,
+            Height = height,
+            FontSize = 14,
+            Background = Brushes.White,
+            Padding = new Thickness(10, 5, 10, 5)
+        };
+        var prompt = new TextBlock
+        {
+            Text = placeholder,
+            FontSize = 13,
+            Foreground = BrushOf("#8398A1"),
+            IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 12, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap
+        };
+        box.PasswordChanged += (_, _) =>
+        {
+            using var sec = box.SecurePassword;
+            prompt.Visibility = sec.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        };
+        var grid = new Grid();
+        grid.Children.Add(box);
+        grid.Children.Add(prompt);
+        return (grid, box, prompt);
+    }
+    public static byte[] ReadPasswordUtf8(PasswordBox box)
+    {
+        using var sec = box.SecurePassword;
+        if (sec.Length == 0) return [];
+        IntPtr ptr = IntPtr.Zero;
+        char[] chars = new char[sec.Length];
+        try
+        {
+            ptr = System.Runtime.InteropServices.Marshal.SecureStringToGlobalAllocUnicode(sec);
+            System.Runtime.InteropServices.Marshal.Copy(ptr, chars, 0, chars.Length);
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(chars);
+        }
+        finally
+        {
+            Array.Clear(chars);
+            if (ptr != IntPtr.Zero)
+                System.Runtime.InteropServices.Marshal.ZeroFreeGlobalAllocUnicode(ptr);
+        }
+    }
     static readonly string[] MonogramInk = ["#2F598B", "#0E6F5E", "#675197", "#23688A", "#9B4D29", "#3B526B", "#1A7B69", "#724E8E"];
     static readonly string[] MonogramBg = ["#EDF2FA", "#EAF5F1", "#F2EFF9", "#EAF3F8", "#FAF1EC", "#EEF2F6", "#E8F6F2", "#F3EFF8"];
     public static Border RuleIconBadge(string match, bool isSite, int index)

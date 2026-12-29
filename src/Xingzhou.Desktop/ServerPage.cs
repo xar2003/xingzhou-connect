@@ -11,6 +11,17 @@ public partial class Shell
            managementTlsWanDev = "";
     DeploymentPlan? previewDeployment;
     TlsMemberListResult? previewMemberList;
+    bool previewBeginnerMode;
+    string? previewHostOverride;
+    PortProbeResult? previewPreProbe;
+    PortProbeResult? previewPostProbe;
+    SshBootstrapResult? previewBootstrapResult;
+    SshBootstrapResult? lastBootstrapResult;
+    string lastBootstrapHost = "";
+    int lastBootstrapSshPort;
+    bool lastSshPasswordLocked;
+    string lastSshLockedHost = "";
+    int lastSshLockedPort;
 #endif
     void ServerPage()
     {
@@ -20,28 +31,56 @@ public partial class Shell
         var initialPlan = preview ? previewDeployment : null;
         int initialProtocol = initialPlan != null
             ? initialPlan.Target.Mode switch { "awg" => 1, "tls" => 3, _ => 0 }
-            : (Selected != null ? (int)Selected.Protocol : (int)Protocol.AnyTls);
-        string initialHost = initialPlan != null ? initialPlan.Target.Host : (Selected?.Host ?? "");
+            : (preview && previewBeginnerMode
+                ? (int)Protocol.AnyTls
+                : (Selected != null ? (int)Selected.Protocol : (int)Protocol.AnyTls));
+        string initialHost = preview && previewHostOverride != null
+            ? previewHostOverride
+            : initialPlan != null
+                ? initialPlan.Target.Host
+                : (Selected?.Host ?? "");
         int initialPort = initialPlan != null
             ? initialPlan.Target.Port
-            : Selected?.Protocol switch
-            {
-                Protocol.Tcp => 51820,
-                Protocol.AnyTls => Selected.Port,
-                Protocol.WireGuard or Protocol.AmneziaWG => Selected.Port,
-                _ => 443
-            };
-        string initialSni = initialPlan is { Target.Mode: "tls" }
-            ? initialPlan.Target.EffectiveSni
-            : Selected?.Protocol == Protocol.AnyTls && !string.IsNullOrWhiteSpace(Selected.TlsSni)
-                ? Selected.TlsSni
-                : (string.IsNullOrWhiteSpace(managementTlsSni) ? DeployTarget.DefaultTlsSni : managementTlsSni);
-        string initialWanDev = initialPlan is { Target.Mode: "tls" } ? initialPlan.Target.WanDev : managementTlsWanDev;
+            : preview && previewBeginnerMode
+                ? 443
+                : Selected?.Protocol switch
+                {
+                    Protocol.Tcp => 51820,
+                    Protocol.AnyTls => Selected.Port,
+                    Protocol.WireGuard or Protocol.AmneziaWG => Selected.Port,
+                    _ => 443
+                };
+        string initialSni = preview && previewBeginnerMode
+            ? DeployTarget.DefaultTlsSni
+            : initialPlan is { Target.Mode: "tls" }
+                ? initialPlan.Target.EffectiveSni
+                : Selected?.Protocol == Protocol.AnyTls && !string.IsNullOrWhiteSpace(Selected.TlsSni)
+                    ? Selected.TlsSni
+                    : (string.IsNullOrWhiteSpace(managementTlsSni) ? DeployTarget.DefaultTlsSni : managementTlsSni);
+        string initialWanDev = preview && previewBeginnerMode
+            ? ""
+            : initialPlan is { Target.Mode: "tls" } ? initialPlan.Target.WanDev : managementTlsWanDev;
 
-        var host = Input(initialHost, 15);
+        int authMode = preview && previewBeginnerMode
+            ? 0
+            : initialPlan != null || !string.IsNullOrWhiteSpace(managementIdentity)
+                ? 1
+                : 0;
+        bool tlsAdvancedExpanded =
+            !string.Equals(initialSni, DeployTarget.DefaultTlsSni, StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrWhiteSpace(initialWanDev);
+        bool runningConfigExpanded = false;
+
+        var (hostBox, host, _) = PlaceholderInput("云商面板显示的公网 IPv4", 15, 38);
+        host.FontSize = 14;
+        host.Text = initialHost;
+        AutomationProperties.SetName(host, "服务器 IPv4");
+
         var user = Input(managementUser, 32);
         var sshPort = Input(managementSshPort, 5);
+        sshPort.ToolTip = "Vultr / 阿里云 / 腾讯云多为 22；丽萨等请看面板自定义端口（如 19255）";
         var port = Input(initialPort.ToString(CultureInfo.InvariantCulture), 5);
+        port.ToolTip = "AnyTLS 默认 443，如遇国内阻断可改 8443";
         var protocol = Dropdown(["WireGuard", "AmneziaWG", "纯 TCP · SSH", "AnyTLS (TD-TLS-1 · BBR)"], initialProtocol);
         var identity = Input(managementIdentity, 1024);
         var known = Input(preview ? "" : managementHosts, 1024);
@@ -50,6 +89,22 @@ public partial class Shell
         wanDev.FontSize = 14;
         wanDev.Text = initialWanDev;
         AutomationProperties.SetName(wanDev, "遥测网卡");
+
+        var (pwdBox, initialPwd, _) = PlaceholderPassword("粘贴云商面板提供的一次性初始密码", 256, 38);
+        AutomationProperties.SetName(initialPwd, "云商一次性初始密码");
+        initialPwd.ToolTip = "仅经 Windows 一次性命名管道在内存中传递给 OpenSSH，转密钥后立即清零销毁，绝不落盘。";
+
+        var lockPasswordCheck = new CheckBox
+        {
+            Content = "验证密钥可用后自动关闭 SSH 密码登录（防暴力破解 · 强烈推荐）",
+            IsChecked = true,
+            FontSize = 12.6,
+            Foreground = BrushOf(Ink),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 6, 0, 0),
+            ToolTip = "仅在纯 Ed25519 密钥免密登录实测通过后才关闭密码登录，并在重载 sshd 后二次验证，防锁死。"
+        };
+        AutomationProperties.SetName(lockPasswordCheck, "验证密钥可用后自动关闭 SSH 密码登录");
 
         identity.ToolTip = "私钥文件仅由本机 OpenSSH 读取。";
         known.ToolTip = "请使用已核对过主机指纹的 known_hosts 文件。";
@@ -64,7 +119,16 @@ public partial class Shell
         bool memberLoading = false;
         string? memberError = null;
         int memberRequestGen = 0;
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.8.0";
+
+        PortProbeResult? preProbeResult = preview ? previewPreProbe : null;
+        bool preProbeLoading = false;
+        int preProbeGen = 0;
+
+        PortProbeResult? postProbeResult = preview ? previewPostProbe : null;
+        bool postProbeLoading = false;
+        int postProbeGen = 0;
+
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.0";
 
         void ResetMembers()
         {
@@ -73,6 +137,38 @@ public partial class Shell
             memberListServerId = null;
             memberLoading = false;
             memberError = null;
+        }
+
+        void ResetProbes()
+        {
+            preProbeGen++;
+            preProbeResult = null;
+            preProbeLoading = false;
+            postProbeGen++;
+            postProbeResult = null;
+            postProbeLoading = false;
+        }
+
+        Node? GetPolicyDonor() =>
+            Selected is { } donor && (donor.Apps.Length > 0 || donor.Sites.Length > 0) ? donor : null;
+
+        bool MatchesCurrentTarget(string h, int sp) =>
+            string.Equals(host.Text.Trim(), h, StringComparison.Ordinal) &&
+            int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int curSp) &&
+            curSp == sp;
+
+        SshBootstrapResult? ActiveBootstrapResult()
+        {
+            if (preview && previewBootstrapResult != null) return previewBootstrapResult;
+            if (lastBootstrapResult != null && MatchesCurrentTarget(lastBootstrapHost, lastBootstrapSshPort))
+                return lastBootstrapResult;
+            return null;
+        }
+
+        bool IsSshLockedForCurrent()
+        {
+            if (ActiveBootstrapResult() is { PasswordAuthLocked: true }) return true;
+            return lastSshPasswordLocked && MatchesCurrentTarget(lastSshLockedHost, lastSshLockedPort);
         }
 
         DeployTarget ReadTarget()
@@ -111,27 +207,286 @@ public partial class Shell
             if (file != null) box.Text = file;
         }));
 
+        // ---- Top 4-Step Visual Progress Stepper ----
+        var stepperHost = new Border
+        {
+            Background = BrushOf("#FFFFFF"),
+            BorderBrush = BrushOf(Light),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 8, 14, 8),
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+
+        void UpdateStepper(bool isTls)
+        {
+            bool hasHost = Validation.IsV4(host.Text.Trim()) &&
+                           int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int spVal) &&
+                           spVal is >= 1 and <= 65535 &&
+                           !string.IsNullOrWhiteSpace(user.Text);
+            bool hasKeyReady = checkedPlan != null ||
+                               ActiveBootstrapResult() != null ||
+                               (authMode == 1 && !string.IsNullOrWhiteSpace(identity.Text) && !string.IsNullOrWhiteSpace(known.Text));
+            bool deployedRunning = checkedPlan is { Remote: { Running: true, CanClaim: false } };
+            bool portVerified = isTls
+                ? postProbeResult is { Status: PortProbeStatus.TlsMatched }
+                : deployedRunning;
+
+            int activeStep;
+            if (deployedRunning && portVerified) activeStep = 4;
+            else if (deployedRunning) activeStep = 3;
+            else if (checkedPlan != null || hasKeyReady) activeStep = 2;
+            else if (hasHost) activeStep = 1;
+            else activeStep = 0;
+
+            string[] names = isTls
+                ? ["填服务器信息", "初始化安全密钥", "部署 AnyTLS", "校验端口并连接"]
+                : ["填服务器信息", "初始化安全密钥", "部署网关", "完成并连接"];
+
+            var grid = new Grid();
+            for (int i = 0; i < 4; i++)
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                if (i < 3)
+                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 14 });
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                bool done = i < activeStep;
+                bool currentStep = i == activeStep || (activeStep >= 4 && i == 3);
+                string circleBg = done ? "#0E6F5E" : currentStep ? Green : "#EAF0F2";
+                string circleFg = done || currentStep ? "#FFFFFF" : "#6D838C";
+                string textColor = done ? "#0E6F5E" : currentStep ? Ink : "#6D838C";
+
+                var circle = new Border
+                {
+                    Width = 20,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(10),
+                    Background = BrushOf(circleBg),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = done ? "✓" : (i + 1).ToString(CultureInfo.InvariantCulture),
+                        FontSize = done ? 11.5 : 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = BrushOf(circleFg),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                var stepLabel = new TextBlock
+                {
+                    Text = names[i],
+                    FontSize = 12.2,
+                    FontWeight = done || currentStep ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = BrushOf(textColor),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextWrapping = TextWrapping.NoWrap,
+                    Margin = new Thickness(6, 0, 0, 0)
+                };
+                var pill = new Border
+                {
+                    Background = BrushOf(currentStep ? "#E8F6F2" : "Transparent"),
+                    BorderBrush = BrushOf(currentStep ? "#B6DFD2" : "Transparent"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(7, 3, 9, 3),
+                    Child = Row(circle, stepLabel)
+                };
+                Grid.SetColumn(pill, i * 2);
+                grid.Children.Add(pill);
+
+                if (i < 3)
+                {
+                    var line = new Border
+                    {
+                        Height = 2,
+                        CornerRadius = new CornerRadius(1),
+                        Background = BrushOf(i < activeStep ? "#0E6F5E" : "#DCE6E8"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(6, 0, 6, 0)
+                    };
+                    Grid.SetColumn(line, i * 2 + 1);
+                    grid.Children.Add(line);
+                }
+            }
+
+            stepperHost.Child = grid;
+        }
+
+        // ---- Segmented Auth Mode Switch (No ComboBox so ServiceUi ComboBox.Single() stays exact) ----
+        var authBeginnerBtn = new Button
+        {
+            Content = "新手推荐：初始密码转密钥（用后即毁）",
+            MinHeight = 32,
+            Padding = new Thickness(12, 4, 12, 4),
+            FontSize = 13,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        AutomationProperties.SetName(authBeginnerBtn, "新手推荐：初始密码转密钥（用后即毁）");
+
+        var authAdvancedBtn = new Button
+        {
+            Content = "进阶：已有 SSH 私钥",
+            MinHeight = 32,
+            Padding = new Thickness(12, 4, 12, 4),
+            FontSize = 13,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        AutomationProperties.SetName(authAdvancedBtn, "进阶：已有 SSH 私钥");
+
+        var modeGrid = new Grid();
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(authBeginnerBtn, 0);
+        Grid.SetColumn(authAdvancedBtn, 2);
+        modeGrid.Children.Add(authBeginnerBtn);
+        modeGrid.Children.Add(authAdvancedBtn);
+
+        var modeSwitchCard = new Border
+        {
+            Background = BrushOf("#EFF5F6"),
+            BorderBrush = BrushOf("#DCE6E8"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(3),
+            Margin = new Thickness(0, 5, 0, 5),
+            Child = modeGrid
+        };
+
+        void StyleModeSwitch()
+        {
+            bool beginner = authMode == 0;
+            authBeginnerBtn.Background = BrushOf(beginner ? "#FFFFFF" : "#EFF5F6");
+            authBeginnerBtn.BorderBrush = BrushOf(beginner ? "#BFDCD3" : "#EFF5F6");
+            authBeginnerBtn.Foreground = BrushOf(beginner ? Green : Muted);
+            authBeginnerBtn.FontWeight = beginner ? FontWeights.SemiBold : FontWeights.Normal;
+
+            authAdvancedBtn.Background = BrushOf(!beginner ? "#FFFFFF" : "#EFF5F6");
+            authAdvancedBtn.BorderBrush = BrushOf(!beginner ? "#BFDCD3" : "#EFF5F6");
+            authAdvancedBtn.Foreground = BrushOf(!beginner ? Green : Muted);
+            authAdvancedBtn.FontWeight = !beginner ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        // ---- Login Card Contents ----
+        var hostField = Stack(Label("服务器 IPv4", 13, Muted, true), Gap(0, 5), hostBox);
+        var sshPortField = Field("SSH 端口", sshPort);
+        var userField = Field("SSH 用户", user);
+        var sshRow = Pair(hostField, Pair(sshPortField, userField, 1.0, 12), 1.18, 14);
+
+        var sshPortHint = Label("提示：Vultr / 阿里云 / 腾讯云多为 22；丽萨等请看云商面板自定义 SSH 端口（如 19255）。", 11.5, Muted);
+        sshPortHint.Margin = new Thickness(0, 4, 0, 0);
+
+        // Auto-detect managed credentials helper strip
+        var managedCredHost = new Border
+        {
+            Background = BrushOf("#E8F6F1"),
+            BorderBrush = BrushOf("#B8E1D3"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 6, 10, 6),
+            Margin = new Thickness(0, 6, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+
+        // Beginner Mode PasswordBox panel (NEVER TextBox!)
+        var pwdHeader = Apart(
+            Label("云商一次性初始密码", 13, Muted, true),
+            MiniBadge("仅内存单次使用 · 转密钥后立即销毁 · 绝不落盘", "#0E6F5E", "#E2F4EE"));
+        var beginnerPanel = Stack(
+            Gap(0, 6),
+            pwdHeader,
+            Gap(0, 5),
+            pwdBox,
+            lockPasswordCheck);
+
+        // Advanced Mode key picker panel (kept in logical tree for automation)
         var auth = Pair(
             Field("SSH 私钥文件", Apart(identity, Row(Gap(8), FilePicker(identity, "选择用于登录的 SSH 私钥")))),
             Field("主机公钥记录  ·  known_hosts", Apart(known, Row(Gap(8), FilePicker(known, "选择已核验的主机记录")))));
-        var ssh = Pair(Field("服务器 IPv4", host), Pair(Field("SSH 用户", user), Field("SSH 端口", sshPort), 1.25), 1.05);
-        var loginTip = Label("只需填写服务器 IPv4、SSH 账号（通常为 root）、免密私钥与 known_hosts，其余安装、证书与加密入库均由行舟自动完成。", 12, Muted);
-        var login = PanelCard(Stack(Apart(Label("管理连接", 15.5, Ink, true), Badge("SSH  ·  公钥验证")), Gap(0, 2), loginTip, Gap(0, 7), ssh, Gap(0, 7), auth), 16);
-        login.Padding = new Thickness(16, 10, 16, 11);
-        login.Margin = new Thickness(0, 0, 0, 9);
+        var bootstrapSummaryHost = new Border
+        {
+            Background = BrushOf("#E8F6F1"),
+            BorderBrush = BrushOf("#B8E1D3"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 5, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        var advancedPanel = Stack(Gap(0, 6), auth, bootstrapSummaryHost);
 
+        var loginBadge = Badge("SSH · 内存转密钥");
+        var loginHeader = Apart(Label("管理连接", 14.5, Ink, true), loginBadge);
+        var login = PanelCard(Stack(loginHeader, modeSwitchCard, sshRow, sshPortHint, managedCredHost, beginnerPanel, advancedPanel), 14);
+        login.Padding = new Thickness(16, 8, 16, 9);
+        login.Margin = new Thickness(0, 0, 0, 7);
+
+        // Compact 1-line summary bar shown when a running AnyTLS deployment is inspected/ready so Step 4 cards fit above the fold
+        var compactTargetHost = new Border
+        {
+            Background = BrushOf("#FFFFFF"),
+            BorderBrush = BrushOf(Light),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(14, 7, 14, 7),
+            Margin = new Thickness(0, 0, 0, 7),
+            Visibility = Visibility.Collapsed
+        };
+
+        // ---- Service Card Contents ----
         var portTitle = Label(initialProtocol == 3 ? "TCP 端口" : "UDP 端口", 13, Muted, true);
         AutomationProperties.SetName(port, initialProtocol == 3 ? "TCP 端口" : "UDP 端口");
-        var portField = Stack(portTitle, Gap(0, 6), port);
+        var portField = Stack(portTitle, Gap(0, 4), port);
         var protoRow = Pair(Field("协议", protocol), portField, 1.65);
-        var wanField = Stack(Label("遥测网卡（可选）", 13, Muted, true), Gap(0, 6), wanBox);
-        var tlsExtraRow = Pair(Field("伪装域名 (SNI)", sni), wanField, 1.65);
-        tlsExtraRow.Margin = new Thickness(0, 6, 0, 0);
-        var hint = Label("", 12, Muted);
-        var service = PanelCard(Stack(protoRow, tlsExtraRow, Gap(0, 5), hint), 16);
-        service.Padding = new Thickness(16, 10, 16, 10);
-        service.Margin = new Thickness(0, 0, 0, 9);
 
+        var advancedToggleBtn = new Button
+        {
+            Content = "▸ 展开高级选项：伪装域名 SNI / 遥测网卡（默认即可）",
+            MinHeight = 24,
+            Padding = new Thickness(4, 1, 6, 1),
+            FontSize = 12,
+            Foreground = BrushOf(Green),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(-4, 0, 0, 0)
+        };
+        AutomationProperties.SetName(advancedToggleBtn, "展开高级选项");
+
+        var tlsInlineHint = Label("默认 443，如遇阻断可改 8443 · 自动配置防火墙与 BBR 4MiB", 11.6, Muted);
+        tlsInlineHint.HorizontalAlignment = HorizontalAlignment.Right;
+        var tlsToolsRow = Apart(advancedToggleBtn, tlsInlineHint);
+        tlsToolsRow.Margin = new Thickness(0, 4, 0, 0);
+
+        var wanField = Stack(Label("遥测网卡（可选）", 13, Muted, true), Gap(0, 4), wanBox);
+        var tlsExtraRow = Pair(Field("伪装域名 (SNI)", sni), wanField, 1.65);
+        tlsExtraRow.Margin = new Thickness(0, 4, 0, 0);
+
+        var inheritRulesCheck = new CheckBox
+        {
+            IsChecked = true,
+            FontSize = 12.4,
+            Foreground = BrushOf(Ink),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 5, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        AutomationProperties.SetName(inheritRulesCheck, "部署后自动沿用当前节点分流规则");
+
+        var hint = Label("", 11.8, Muted);
+        hint.Margin = new Thickness(0, 3, 0, 0);
+
+        var service = PanelCard(Stack(protoRow, tlsToolsRow, tlsExtraRow, inheritRulesCheck, hint), 14);
+        service.Padding = new Thickness(16, 8, 16, 8);
+        service.Margin = new Thickness(0, 0, 0, 7);
+
+        Body.Children.Add(stepperHost);
+        Body.Children.Add(compactTargetHost);
         Body.Children.Add(login);
         Body.Children.Add(service);
         Body.Children.Add(details);
@@ -151,6 +506,147 @@ public partial class Shell
                     ActiveMembers = activeMembers ?? cur.Remote.ActiveMembers
                 }
             };
+        }
+
+        bool ConfirmSshHostFingerprint(SshHostFingerprint fp, string sshUser, bool willLockPwd)
+        {
+            bool accepted = false;
+            var dlg = new Window
+            {
+                Title = "首次连接主机指纹核验 · 行舟 Connect",
+                Owner = this,
+                Width = 560,
+                MinWidth = 500,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = BrushOf("#F5F8F9"),
+                FontFamily = FontFamily,
+                Icon = Icon
+            };
+
+            var header = Apart(
+                Label("首次连接主机指纹核验（TOFU）", 16.5, Ink, true),
+                Badge("发密码前必须确认", "#0E6F5E", "#E2F4EE"));
+
+            var fpBox = new Border
+            {
+                Background = BrushOf("#F3F8F7"),
+                BorderBrush = BrushOf("#CBE3DC"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 10, 0, 10),
+                Child = Stack(
+                    Label($"目标主机：{sshUser}@{fp.Host}:{fp.SshPort}    ·    密钥算法：{fp.KeyType}", 12.8, Ink, true),
+                    Gap(0, 5),
+                    new TextBlock
+                    {
+                        Text = fp.Sha256Fingerprint,
+                        FontFamily = new FontFamily("Consolas, Cascadia Mono, Courier New"),
+                        FontSize = 12.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = BrushOf("#0E6F5E"),
+                        TextWrapping = TextWrapping.Wrap
+                    })
+            };
+
+            string lockNote = willLockPwd
+                ? "随后在纯密钥登录验通后，将自动关闭 SSH 密码登录（并在重载后二次复核，绝不锁死服务器）。"
+                : "随后将验证纯密钥免密登录并保留当前 SSH 密码登录设置。";
+            var explain = Label(
+                $"确认信任后，行舟会将此指纹固定写入本机私有 known_hosts，再通过一次性内存管道发送初始密码（绝不写盘），为本机生成并部署专属 Ed25519 密钥。{lockNote}",
+                12.5, Muted);
+
+            var card = PanelCard(Stack(header, fpBox, explain), 16, "#FFFFFF", 13);
+            card.Margin = new Thickness(0, 0, 0, 12);
+
+            var cancelBtn = Btn("取消", () => dlg.Close());
+            cancelBtn.IsCancel = true;
+            var confirmBtn = Btn("信任此指纹并继续", () =>
+            {
+                accepted = true;
+                dlg.DialogResult = true;
+                dlg.Close();
+            }, primary: true);
+            confirmBtn.IsDefault = true;
+
+            var footRight = Row();
+            AddActions(footRight, cancelBtn, confirmBtn);
+            var footer = Apart(Label("新购主机核对 IP 与端口无误后点击继续即可。", 12, Muted), footRight);
+
+            dlg.Content = new Border
+            {
+                Padding = new Thickness(18),
+                Child = Stack(card, footer)
+            };
+            return dlg.ShowDialog() == true && accepted;
+        }
+
+        async Task RunPreDeployProbeAsync(DeployTarget target)
+        {
+            if (preview || target.Mode != "tls") return;
+            int gen = ++preProbeGen;
+            preProbeLoading = true;
+            preProbeResult = null;
+            if (PageAlive()) Refresh();
+            try
+            {
+                var res = await Task.Run(() => PortReachabilityProbe.ProbePreDeployAsync(target.Host, target.Port));
+                if (!PageAlive() || gen != preProbeGen || checkedPlan?.Target != target) return;
+                preProbeResult = res;
+            }
+            catch
+            {
+                if (!PageAlive() || gen != preProbeGen) return;
+                preProbeResult = null;
+            }
+            finally
+            {
+                if (PageAlive() && gen == preProbeGen)
+                {
+                    preProbeLoading = false;
+                    Refresh();
+                }
+            }
+        }
+
+        async Task RunPostDeployTlsProbeAsync(DeployTarget target, ServerState state, bool userInitiated)
+        {
+            if (preview || target.Mode != "tls" || !state.Running || state.CanClaim) return;
+            int gen = ++postProbeGen;
+            postProbeLoading = true;
+            postProbeResult = null;
+            if (PageAlive()) Refresh();
+            if (userInitiated)
+                Say($"正在经本机物理网卡直连校验 {target.Host}:{target.Port} 的 TLS 握手与证书指纹…");
+            try
+            {
+                string effectiveSni = string.IsNullOrWhiteSpace(state.SNI) ? target.EffectiveSni : state.SNI;
+                var res = await Task.Run(() => PortReachabilityProbe.ProbePostDeployTlsAsync(
+                    target.Host, target.Port, effectiveSni, state.CertSHA256));
+                if (!PageAlive() || gen != postProbeGen || checkedPlan?.Remote.ID != state.ID) return;
+                postProbeResult = res;
+                if (userInitiated)
+                    Say(res.Summary, res.Status != PortProbeStatus.TlsMatched);
+            }
+            catch (Exception ex)
+            {
+                if (!PageAlive() || gen != postProbeGen) return;
+                postProbeResult = new PortProbeResult(
+                    PortProbeStatus.Error, target.Host, target.Port, -1, -1, false, "", false,
+                    "端口直连校验异常", Message(ex));
+                if (userInitiated)
+                    Say("端口直连校验异常：" + Message(ex), true);
+            }
+            finally
+            {
+                if (PageAlive() && gen == postProbeGen)
+                {
+                    postProbeLoading = false;
+                    Refresh();
+                }
+            }
         }
 
         async Task LoadMembersAsync(DeploymentPlan plan, bool userInitiated)
@@ -195,7 +691,7 @@ public partial class Shell
             if (session != null)
                 throw new InputError("请先断开当前连接，再将新签发凭据导入本机保险库。");
             var imported = Import.TlsNodesJson(jsonText);
-            Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
+            Node? policyDonor = GetPolicyDonor();
             var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
             var prepared = new (Guid Id, Node Node)[imported.Nodes.Length];
             for (int i = 0; i < imported.Nodes.Length; i++)
@@ -227,16 +723,122 @@ public partial class Shell
             return msg;
         }
 
-        async Task Inspect()
+        bool syncing = false;
+
+        async Task InspectCore()
         {
             if (preview || session != null) return;
             checkedPlan = null;
             ResetMembers();
+            ResetProbes();
             Refresh();
             Remember();
             var target = ReadTarget();
             checkedPlan = await Task.Run(() => manager.Inspect(target, progress));
             Refresh();
+            if (checkedPlan is { Target.Mode: "tls", CanInstall: true } readyToInstall)
+                _ = RunPreDeployProbeAsync(readyToInstall.Target);
+        }
+
+        async Task BootstrapAndInspect()
+        {
+            if (preview || session != null) return;
+            string hostText = host.Text.Trim();
+            if (!Validation.IsV4(hostText) || hostText is "1.1.1.1" or "10.99.0.2")
+                throw new InputError("请填写云商面板显示的公网 IPv4 地址。");
+            int parsedSshPort = Validation.Number(sshPort.Text, 1, 65535, "SSH 端口");
+            string userText = user.Text.Trim();
+            if (string.IsNullOrEmpty(userText))
+                throw new InputError("请填写 SSH 登录用户名（通常为 root）。");
+
+            byte[] pwdBytes = ReadPasswordUtf8(initialPwd);
+            bool lockPwd = lockPasswordCheck.IsChecked == true;
+            try
+            {
+                if (pwdBytes.Length == 0)
+                    throw new InputError("请填写云商提供的一次性初始密码，或切换到「进阶：已有 SSH 私钥」。");
+
+                // Validate service port early so user doesn't bootstrap with a bad port field.
+                if (protocol.SelectedIndex == 3)
+                {
+                    int p = Validation.Number(port.Text, 1, 65535, "TCP 端口");
+                    if (p == 22) throw new InputError("TCP 端口不能使用 22（保留给 SSH）。");
+                }
+                else if (protocol.SelectedIndex is 0 or 1)
+                {
+                    _ = Validation.Number(port.Text, 1024, 65535, "UDP 端口");
+                }
+
+                Say($"正在连接 {hostText}:{parsedSshPort} 获取 SSH 主机公钥指纹…");
+                var trustedHost = await Task.Run(() => SshBootstrap.FetchHostFingerprintAsync(hostText, parsedSshPort));
+
+                if (!ConfirmSshHostFingerprint(trustedHost, userText, lockPwd))
+                {
+                    Say("已取消指纹确认，初始密码已从内存立即销毁，未发送任何凭据。");
+                    return;
+                }
+
+                Say("正在通过一次性内存管道生成专属 Ed25519 密钥并写入服务器…");
+                var result = await Task.Run(() => SshBootstrap.BootstrapWithPasswordAsync(
+                    storage, hostText, parsedSshPort, userText, trustedHost, pwdBytes, lockPwd, progress));
+
+                initialPwd.Clear();
+                syncing = true;
+                try
+                {
+                    identity.Text = result.IdentityPath;
+                    known.Text = result.KnownHostsPath;
+                    authMode = 1;
+                }
+                finally { syncing = false; }
+
+                Remember();
+                lastBootstrapResult = result;
+                lastBootstrapHost = hostText;
+                lastBootstrapSshPort = parsedSshPort;
+                if (result.PasswordAuthLocked)
+                {
+                    lastSshPasswordLocked = true;
+                    lastSshLockedHost = hostText;
+                    lastSshLockedPort = parsedSshPort;
+                }
+                Refresh();
+
+                Say("专属 Ed25519 密钥已验通，正在检查服务器状态…");
+                await InspectCore();
+            }
+            finally
+            {
+                initialPwd.Clear();
+                CryptographicOperations.ZeroMemory(pwdBytes);
+            }
+        }
+
+        async Task LockSshPasswordFlow(DeploymentPlan plan)
+        {
+            if (preview || session != null) return;
+            if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
+            var answer = MessageBox.Show(
+                this,
+                $"{plan.Name}   ·   {plan.Target.Host}:{plan.Target.SshPort}\n\n" +
+                "行舟会先验证当前 SSH 私钥能否免密登录，验证通过后才写入 /etc/ssh/sshd_config.d/00-xingzhou-pubkey.conf 关闭密码登录，" +
+                "并在重载 sshd 后二次复核纯密钥登录（若复核失败将自动回滚，绝不锁死服务器）。\n\n确认锁死为仅密钥登录吗？",
+                "锁死 SSH 仅密钥登录",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) return;
+
+            await During(async () =>
+            {
+                Say("正在复核纯密钥登录并关闭 SSH 密码登录…");
+                await Task.Run(() => SshBootstrap.LockSshPasswordAuthAsync(plan.Target, progress));
+                lastSshPasswordLocked = true;
+                lastSshLockedHost = plan.Target.Host;
+                lastSshLockedPort = plan.Target.SshPort;
+                Refresh();
+                Say("已安全关闭服务器 SSH 密码登录，并完成重载后二次纯密钥登录复核。");
+            });
         }
 
         async Task Apply(string operation, string text)
@@ -263,10 +865,13 @@ public partial class Shell
             };
             if (warning != "" && MessageBox.Show(this, $"{before.Name}   ·   {before.Target.Host}:{before.Target.Port}\n\n{warning}", text,
                 MessageBoxButton.YesNo, operation == "uninstall" ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+            Node? donor = operation is "install" or "collect" && inheritRulesCheck.IsChecked == true ? GetPolicyDonor() : null;
             checkedPlan = null;
             ResetMembers();
+            ResetProbes();
             ServerState state;
-            try { state = await Task.Run(() => manager.Apply(before, operation, progress)); }
+            try { state = await Task.Run(() => manager.Apply(before, operation, progress, CancellationToken.None, donor)); }
             catch { Refresh(); throw; }
             if (state.State == "absent")
             {
@@ -285,13 +890,78 @@ public partial class Shell
                 FootName.Text = nodes[id].Name;
             }
             Refresh();
-            Say(operation is "install" or "collect"
-                ? (isTls
-                    ? "AnyTLS 服务端已部署，凭据已直接加密入库（全程未落盘明文），服务端副本已移除，并已附带常用分流预设。点「查看节点」即可连接。"
-                    : "已加密保存节点，服务器导出已移除。尚未连接。")
-                : (isTls
+            if (operation is "install" or "collect")
+            {
+                string ruleNote = donor != null ? "已沿用原有节点分流规则" : "已附带常用分流预设";
+                Say(isTls
+                    ? $"AnyTLS 服务端已部署，凭据已直接加密入库（{ruleNote}），正在执行本机物理直连 {before.Target.Port} 端口 TLS 校验…"
+                    : $"已加密保存节点（{ruleNote}），服务器导出已移除。尚未连接。");
+                if (isTls && state.Running && !state.CanClaim)
+                    _ = RunPostDeployTlsProbeAsync(before.Target, state, userInitiated: false);
+            }
+            else
+            {
+                Say(isTls
                     ? "AnyTLS 服务状态与运行版本已核对，现有证书与 PSK 保持不变。"
-                    : "服务状态与运行版本已核对，原有配对保持不变。"));
+                    : "服务状态与运行版本已核对，原有配对保持不变。");
+            }
+        }
+
+        async Task RedeployOn8443Async(DeploymentPlan currentPlan)
+        {
+            if (preview || session != null) return;
+            if (currentPlan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
+            var confirm = MessageBox.Show(
+                this,
+                $"{currentPlan.Name}   ·   当前端口 TCP {currentPlan.Target.Port} → 改用 TCP 8443\n\n" +
+                "将自动依次执行：\n" +
+                $"1. 干净卸载 TCP {currentPlan.Target.Port} 上的 AnyTLS 服务（不改动 SSH 或其他服务）\n" +
+                "2. 将端口切换为 TCP 8443 并重新预检服务器\n" +
+                "3. 重新部署 AnyTLS 服务（自动放行 ufw/firewalld 8443 端口与 BBR 优化）并加密入库\n" +
+                "4. 自动复测本机物理直连 8443 端口的 TLS 握手与证书指纹\n\n确认执行吗？",
+                "改用 8443 端口重部署",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.No);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            Node? donor = inheritRulesCheck.IsChecked == true ? GetPolicyDonor() : null;
+            checkedPlan = null;
+            ResetMembers();
+            ResetProbes();
+            Refresh();
+
+            Say($"正在卸载 TCP {currentPlan.Target.Port} 上的旧 AnyTLS 服务…");
+            var removed = await Task.Run(() => manager.Apply(currentPlan, "uninstall", progress));
+            if (removed.State != "absent")
+                throw new InputError("原端口卸载未确认，已停止切换端口，请刷新检查服务器。");
+
+            syncing = true;
+            try { port.Text = "8443"; }
+            finally { syncing = false; }
+            Remember();
+
+            var newTarget = ReadTarget();
+            Say("正在检查 TCP 8443 端口与主机环境…");
+            var newPlan = await Task.Run(() => manager.Inspect(newTarget, progress));
+            if (!newPlan.CanInstall)
+            {
+                checkedPlan = newPlan;
+                Refresh();
+                throw new InputError("TCP 8443 端口未处于可安装状态，请核对服务器当前状态。");
+            }
+
+            Say("正在于 TCP 8443 重新部署 AnyTLS 服务并加密入库…");
+            var installed = await Task.Run(() => manager.Apply(newPlan, "install", progress, CancellationToken.None, donor));
+            var newId = Guid.ParseExact(installed.ID, "N");
+            nodes[newId] = storage.Load(newId);
+            current = newId;
+            FootName.Text = nodes[newId].Name;
+            checkedPlan = newPlan with { Remote = installed };
+            Refresh();
+
+            Say("TCP 8443 部署完成，正在执行本机物理直连 TLS 校验…");
+            await RunPostDeployTlsProbeAsync(newTarget, installed, userInitiated: true);
         }
 
         async Task IssueMemberFlow()
@@ -540,6 +1210,195 @@ public partial class Shell
             Say("请在已上传并核对 xz-server 的 Linux 目录运行。");
         });
 
+        UIElement? BuildPreProbeBanner(DeployTarget target)
+        {
+            if (preProbeLoading)
+            {
+                return new Border
+                {
+                    Background = BrushOf("#F2F7F8"),
+                    BorderBrush = BrushOf("#D8E3E6"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Margin = new Thickness(0, 4, 0, 0),
+                    Padding = new Thickness(10, 4, 10, 4),
+                    Child = Label($"正在经本机物理网卡直连探测 {target.Host}:{target.Port} 端口连通性…", 12, Muted)
+                };
+            }
+            if (preProbeResult is not { } res) return null;
+
+            string bg, border, fg, text;
+            switch (res.Status)
+            {
+                case PortProbeStatus.PortClosedRefused:
+                    bg = "#E8F6F1";
+                    border = "#B8E1D3";
+                    fg = "#0E6F5E";
+                    text = $"✓ 本机物理直连 {res.Port} 端口畅通（部署后可直接连接 · {res.TcpMs} ms）";
+                    break;
+                case PortProbeStatus.TimeoutBlocked:
+                    bg = "#FFF8EC";
+                    border = "#F0D6A8";
+                    fg = "#8F5700";
+                    text = $"⚠ 本机直连 {res.Port} 端口超时（可能是服务器防火墙/安全组拦截，或国内单端口阻断；部署时会自动放行系统防火墙并在部署后复测）";
+                    break;
+                case PortProbeStatus.TcpOpenOnly:
+                    bg = "#F2F7F8";
+                    border = "#CFDCE0";
+                    fg = "#445F68";
+                    text = $"ℹ 本机直连 {res.Port} 端口当前已有服务响应（TCP {res.TcpMs} ms），请确认该端口未被其他程序占用。";
+                    break;
+                default:
+                    bg = "#F5F8F9";
+                    border = "#DCE6E8";
+                    fg = Muted;
+                    text = $"ℹ 预探测提示：{res.Summary}";
+                    break;
+            }
+
+            return new Border
+            {
+                Background = BrushOf(bg),
+                BorderBrush = BrushOf(border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 4, 0, 0),
+                Child = Label(text, 12, fg, res.Status is PortProbeStatus.PortClosedRefused or PortProbeStatus.TimeoutBlocked)
+            };
+        }
+
+        UIElement? BuildPostProbeCard(DeploymentPlan plan, bool hasLocal, Guid localId)
+        {
+            if (!postProbeLoading && postProbeResult == null) return null;
+
+            if (postProbeLoading)
+            {
+                var loadingCard = PanelCard(
+                    Apart(
+                        Stack(
+                            Row(Label("端口直连与指纹校验", 14.5, Ink, true), Gap(8), Badge("检测中…", Muted, "#EFF4F6")),
+                            Gap(0, 4),
+                            Label($"正在经本机物理网卡直连校验 {plan.Target.Host}:{plan.Target.Port} 的 TLS 握手与服务端证书指纹…", 12.5, Muted)),
+                        Gap(0)),
+                    14, "#F7FBFA", 13);
+                loadingCard.BorderBrush = BrushOf("#D2E6E1");
+                loadingCard.Padding = new Thickness(16, 9, 16, 9);
+                loadingCard.Margin = new Thickness(0, 8, 0, 0);
+                return loadingCard;
+            }
+
+            var res = postProbeResult!;
+            string effectiveSni = string.IsNullOrWhiteSpace(plan.Remote.SNI) ? plan.Target.EffectiveSni : plan.Remote.SNI;
+
+            if (res.Status == PortProbeStatus.TlsMatched)
+            {
+                var retryBtn = SmallBtn("复测", () => { _ = RunPostDeployTlsProbeAsync(plan.Target, plan.Remote, userInitiated: true); });
+                retryBtn.MinHeight = 32;
+                retryBtn.Padding = new Thickness(10, 3, 10, 3);
+
+                var goConnectBtn = SmallBtn("立即前往连接 →", () =>
+                {
+                    if (hasLocal) current = localId;
+                    Go(0);
+                }, primary: true);
+                goConnectBtn.MinHeight = 34;
+                goConnectBtn.Padding = new Thickness(14, 4, 14, 4);
+                goConnectBtn.FontSize = 13;
+                goConnectBtn.Background = BrushOf("#0E6F5E");
+                goConnectBtn.BorderBrush = BrushOf("#0E6F5E");
+
+                string routeTag = res.UsedPhysicalUplink ? "物理网卡直连通过" : "直连校验通过";
+                var header = Apart(
+                    Row(Label("端口直连与指纹校验", 14.5, Ink, true), Gap(8), Badge(routeTag, "#0E6F5E", "#D8F2E8")),
+                    Row(retryBtn, Gap(8), goConnectBtn));
+
+                var passDot = new Border
+                {
+                    Width = 18,
+                    Height = 18,
+                    CornerRadius = new CornerRadius(9),
+                    Background = BrushOf("#0E6F5E"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = "✓",
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = Brushes.White,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                var passRow = Row(
+                    passDot,
+                    Gap(7),
+                    Label($"本机物理网络直连 {res.Port} 端口校验通过 · TCP {res.TcpMs}ms · TLS {res.TlsMs}ms · 证书指纹完全匹配", 12.8, "#0E6F5E", true));
+                var subLine = Label(
+                    $"SNI {effectiveSni} · 证书前缀 {res.ServerCertPrefix}… · 已绕开本机虚拟网卡实测，可直接回到首页一键连接。",
+                    11.6, Muted);
+
+                var okCard = PanelCard(Stack(header, Gap(0, 5), passRow, Gap(0, 2), subLine), 14, "#ECF8F4", 13);
+                okCard.BorderBrush = BrushOf("#A8DBC9");
+                okCard.Padding = new Thickness(16, 9, 16, 9);
+                okCard.Margin = new Thickness(0, 7, 0, 0);
+                return okCard;
+            }
+
+            bool isDanger = res.Status is PortProbeStatus.TlsFingerprintMismatch or PortProbeStatus.Error;
+            string cardBg = isDanger ? "#FFF4F2" : "#FFF8EC";
+            string cardBorder = isDanger ? "#EBC4BC" : "#F0D6A8";
+            string accentFg = isDanger ? "#AA3B2C" : "#8F5700";
+            string badgeBg = isDanger ? "#FCE8E4" : "#FFF0D1";
+            string badgeLabel = res.Status switch
+            {
+                PortProbeStatus.TimeoutBlocked => "超时 / 疑似阻断",
+                PortProbeStatus.PortClosedRefused => "端口被拒绝",
+                PortProbeStatus.TlsFingerprintMismatch => "证书指纹不匹配",
+                _ => "校验未通过"
+            };
+
+            string headline = res.Status switch
+            {
+                PortProbeStatus.TimeoutBlocked => $"⚠️ 服务端已正常运行，但本机物理直连 {res.Port} 端口超时",
+                PortProbeStatus.PortClosedRefused => $"⚠️ 服务端已配置，但本机物理直连 {res.Port} 端口被拒绝（RST）",
+                PortProbeStatus.TlsFingerprintMismatch => $"⚠️ 端口可连通，但 TLS 证书指纹不匹配（收到 {res.ServerCertPrefix}…）",
+                _ => $"⚠️ {res.Summary}"
+            };
+
+            string detailCopy = res.Status == PortProbeStatus.TimeoutBlocked
+                ? $"部署时已自动尝试放行系统 ufw/firewalld；请检查云商控制台安全组是否放行 TCP {res.Port}。若已放行仍超时，可能是国内单端口阻断，可点击「改用 8443 端口重部署」或在云商后台更换公网 IP。"
+                : res.Detail;
+
+            var recheckBtn = SmallBtn("重试端口校验", () => { _ = RunPostDeployTlsProbeAsync(plan.Target, plan.Remote, userInitiated: true); });
+            recheckBtn.MinHeight = 31;
+            recheckBtn.Padding = new Thickness(11, 3, 11, 3);
+
+            var actionList = new List<UIElement> { recheckBtn };
+            if (res.Port != 8443)
+            {
+                var switch8443Btn = SmallBtn("改用 8443 端口重部署", () => { _ = During(() => RedeployOn8443Async(plan)); }, primary: true);
+                switch8443Btn.MinHeight = 31;
+                switch8443Btn.Padding = new Thickness(12, 3, 12, 3);
+                switch8443Btn.Background = BrushOf("#A15308");
+                switch8443Btn.BorderBrush = BrushOf("#A15308");
+                actionList.Add(Gap(8));
+                actionList.Add(switch8443Btn);
+            }
+
+            var failHeader = Apart(
+                Row(Label("端口直连与指纹校验", 14.8, Ink, true), Gap(8), Badge(badgeLabel, accentFg, badgeBg)),
+                Row([.. actionList]));
+
+            var failCard = PanelCard(
+                Stack(failHeader, Gap(0, 5), Label(headline, 12.8, accentFg, true), Gap(0, 2), Label(detailCopy, 12, Muted)),
+                14, cardBg, 13);
+            failCard.BorderBrush = BrushOf(cardBorder);
+            failCard.Padding = new Thickness(16, 10, 16, 10);
+            failCard.Margin = new Thickness(0, 8, 0, 0);
+            return failCard;
+        }
+
         UIElement BuildMembersCard(DeploymentPlan plan)
         {
             var r = plan.Remote;
@@ -554,7 +1413,7 @@ public partial class Shell
                 var upgradeCard = PanelCard(Stack(upgradeHeader, Gap(0, 6), upgradeBody), 14, "#FFFBF2", 14);
                 upgradeCard.BorderBrush = BrushOf("#F0D6A8");
                 upgradeCard.Padding = new Thickness(16, 10, 16, 10);
-                upgradeCard.Margin = new Thickness(0, 9, 0, 0);
+                upgradeCard.Margin = new Thickness(0, 8, 0, 0);
                 return upgradeCard;
             }
 
@@ -731,7 +1590,7 @@ public partial class Shell
 
             var card = PanelCard(Stack(header, subtitle, rows), 14, "#FFFFFF", 14);
             card.Padding = new Thickness(16, 9, 16, 9);
-            card.Margin = new Thickness(0, 9, 0, 0);
+            card.Margin = new Thickness(0, 8, 0, 0);
             return card;
         }
 
@@ -741,15 +1600,149 @@ public partial class Shell
             catch (Exception ex) { Say(Message(ex), true); }
         }
 
+        void UpdateManagedCredentialStrip()
+        {
+            if (authMode != 0 || preview)
+            {
+                managedCredHost.Visibility = Visibility.Collapsed;
+                managedCredHost.Child = null;
+                return;
+            }
+            string h = host.Text.Trim();
+            if (!int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int sp))
+            {
+                managedCredHost.Visibility = Visibility.Collapsed;
+                managedCredHost.Child = null;
+                return;
+            }
+            var found = SshBootstrap.FindManagedSshCredentials(storage, h, sp);
+            if (found is not { } creds)
+            {
+                managedCredHost.Visibility = Visibility.Collapsed;
+                managedCredHost.Child = null;
+                return;
+            }
+
+            var useBtn = SmallBtn("使用已存密钥", () =>
+            {
+                syncing = true;
+                try
+                {
+                    identity.Text = creds.IdentityPath;
+                    known.Text = creds.KnownHostsPath;
+                    authMode = 1;
+                }
+                finally { syncing = false; }
+                Remember();
+                Refresh();
+                Say("已自动加载此服务器的托管 Ed25519 密钥与主机指纹，点击「检查服务器」即可继续。");
+            }, primary: true);
+            useBtn.MinHeight = 27;
+            useBtn.Padding = new Thickness(10, 2, 10, 2);
+            useBtn.FontSize = 12;
+            useBtn.Background = BrushOf("#0E6F5E");
+            useBtn.BorderBrush = BrushOf("#0E6F5E");
+
+            managedCredHost.Child = Apart(
+                Label("✓ 已检测到此服务器的托管 Ed25519 密钥，可直接切换使用，无需再填密码", 12.2, "#0E6F5E", true),
+                useBtn);
+            managedCredHost.Visibility = Visibility.Visible;
+        }
+
+        void UpdateBootstrapSummaryStrip()
+        {
+            var activeBoot = ActiveBootstrapResult();
+            if (authMode != 1 || activeBoot == null)
+            {
+                bootstrapSummaryHost.Visibility = Visibility.Collapsed;
+                bootstrapSummaryHost.Child = null;
+                return;
+            }
+            string lockTag = activeBoot.PasswordAuthLocked || IsSshLockedForCurrent()
+                ? "✓ 已生成专属 Ed25519 密钥 · 已锁死仅密钥登录 · 初始密码已销毁"
+                : "✓ 已生成专属 Ed25519 密钥 · 纯密钥免密已验通 · 初始密码已销毁";
+            string shortFp = activeBoot.HostFingerprint.Length > 28
+                ? activeBoot.HostFingerprint[..28] + "…"
+                : activeBoot.HostFingerprint;
+            var fpLabel = Label(shortFp, 11.2, Muted);
+            fpLabel.ToolTip = activeBoot.HostFingerprint;
+            bootstrapSummaryHost.Child = Apart(
+                Label(lockTag, 12, "#0E6F5E", true),
+                fpLabel);
+            bootstrapSummaryHost.Visibility = Visibility.Visible;
+        }
+
         void Refresh()
         {
             bool tcp = protocol.SelectedIndex == 2;
             bool tls = protocol.SelectedIndex == 3;
+            bool beginner = authMode == 0;
+            bool collapseConfigForReadyTls =
+                !tcp && tls && checkedPlan is { Target.Mode: "tls", Remote: { Running: true, CanClaim: false } } && !runningConfigExpanded;
+
             portTitle.Text = tls ? "TCP 端口" : "UDP 端口";
             AutomationProperties.SetName(port, tls ? "TCP 端口" : "UDP 端口");
-            login.Visibility = tcp ? Visibility.Collapsed : Visibility.Visible;
-            tlsExtraRow.Visibility = tls ? Visibility.Visible : Visibility.Collapsed;
+
+            stepperHost.Visibility = tcp ? Visibility.Collapsed : Visibility.Visible;
+            login.Visibility = tcp || collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
+            service.Visibility = collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
+            beginnerPanel.Visibility = beginner ? Visibility.Visible : Visibility.Collapsed;
+            advancedPanel.Visibility = beginner ? Visibility.Collapsed : Visibility.Visible;
+            sshPortHint.Visibility = beginner ? Visibility.Visible : Visibility.Collapsed;
+            loginBadge.Child = Label(beginner ? "SSH · 一次性密码转密钥" : "SSH · 公钥验证", 12, Green, true);
+            StyleModeSwitch();
+
+            if (!tcp && tls && checkedPlan is { Target.Mode: "tls", Remote: { Running: true, CanClaim: false } } activeTlsPlan)
+            {
+                string lockSummary = IsSshLockedForCurrent() ? " · 已锁死 SSH 仅密钥" : "";
+                var toggleCfgBtn = SmallBtn(runningConfigExpanded ? "收起连接参数 ▴" : "修改连接与端口参数 ▾", () =>
+                {
+                    runningConfigExpanded = !runningConfigExpanded;
+                    Refresh();
+                });
+                toggleCfgBtn.MinHeight = 26;
+                toggleCfgBtn.Padding = new Thickness(9, 2, 9, 2);
+                toggleCfgBtn.FontSize = 11.8;
+
+                compactTargetHost.Child = Apart(
+                    Row(
+                        Badge("已连接目标", Green, "#E2F4EE"),
+                        Gap(8),
+                        Label($"{activeTlsPlan.Target.User}@{activeTlsPlan.Target.Host}:{activeTlsPlan.Target.SshPort}  ·  AnyTLS TCP :{activeTlsPlan.Target.Port}{lockSummary}", 12.5, Ink, true)),
+                    toggleCfgBtn);
+                compactTargetHost.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                compactTargetHost.Visibility = Visibility.Collapsed;
+                compactTargetHost.Child = null;
+            }
+
+            if (!tcp)
+            {
+                UpdateStepper(tls);
+                UpdateManagedCredentialStrip();
+                UpdateBootstrapSummaryStrip();
+            }
+
             port.IsEnabled = !tcp;
+            tlsToolsRow.Visibility = tls ? Visibility.Visible : Visibility.Collapsed;
+            advancedToggleBtn.Content = tlsAdvancedExpanded
+                ? "▾ 收起高级选项：伪装域名 SNI / 遥测网卡"
+                : "▸ 展开高级选项：伪装域名 SNI / 遥测网卡（默认即可）";
+            tlsExtraRow.Visibility = tls && tlsAdvancedExpanded ? Visibility.Visible : Visibility.Collapsed;
+            hint.Visibility = tls ? Visibility.Collapsed : Visibility.Visible;
+
+            var donor = GetPolicyDonor();
+            if (!tcp && donor != null)
+            {
+                inheritRulesCheck.Content = $"部署后自动沿用当前节点分流规则（共 {donor.Apps.Length} 条应用 / {donor.Sites.Length} 条网站，免手动导出导入）";
+                inheritRulesCheck.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                inheritRulesCheck.Visibility = Visibility.Collapsed;
+            }
 
             Tools.Children.Clear();
             if (tls) AddActions(Tools, Btn("导入已有 tls-nodes.json", PickTlsNodes));
@@ -777,30 +1770,48 @@ public partial class Shell
             }
 
             hint.Text = tls
-                ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，支持多成员独立凭据与零中断吊销；请放行所选 TCP 端口。"
+                ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，自动放行系统防火墙并开启 BBR 4MiB 优化。"
                 : DeployTarget.PrivateV4(host.Text.Trim())
-                    ? $"私网模式  ·  仅监听所填地址，仅接受本机直连网卡的 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1 与 0.7.2 升级与回滚。"
-                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 / 0.3.0 / 0.4.0 / 0.4.1 / 0.5.0 / 0.5.1 / 0.6.0 / 0.7.0 / 0.7.1 / 0.7.2 升级）。请按需放行所选 UDP 端口。";
+                    ? $"私网模式 · 仅监听所填地址，仅接受本机直连网卡 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3 至 0.8.0 升级与回滚。"
+                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 至 0.8.0 升级）。请按需放行所选 UDP 端口。";
 
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
             if (checkedPlan is not { } plan)
             {
-                if (tls)
+                if (beginner)
                 {
-                    details.Children.Add(PanelCard(Stack(
-                        Apart(Label("AnyTLS 一键部署与维护", 16, Ink, true), Badge("全程零明文落盘")),
-                        Gap(0, 6),
-                        Label($"自动识别 ARM64 / x86-64，上传内置 xz-server {bundle}、生成独立 ECDSA 证书与 PSK、配置受限 systemd 服务，并通过加密 SSH 通道直接将凭据写入本机 DPAPI 保险库（服务器待交付副本随即销毁）；支持为副机/亲友独立签发与零中断一键吊销。", 13.5, Muted)),
-                        16, "#F0F8F6"));
-                    AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
+                    var guideCard = PanelCard(Stack(
+                        Apart(Label("新手 4 步零门槛自建向导", 15, Ink, true), Badge("零明文落盘 · 自动防爆破")),
+                        Gap(0, 4),
+                        Label($"填入云商提供的公网 IPv4、SSH 端口与一次性初始密码后，点右下角「① 初始化密钥并检查服务器」：行舟将在内存完成密码转专属 Ed25519 密钥、防锁死关闭密码登录，并一键部署 {bundle} AnyTLS（自动配置防火墙、BBR 优化与 443 物理直连校验）。", 12.5, Muted)),
+                        13, "#F0F8F6", 13);
+                    guideCard.Padding = new Thickness(16, 9, 16, 9);
+                    guideCard.Margin = new Thickness(0);
+                    details.Children.Add(guideCard);
+                    AddActions(Buttons, ActionButton("① 初始化密钥并检查服务器", () => During(BootstrapAndInspect), true));
+                    Say("初始密码仅经 Windows 一次性内存管道单次使用，核对主机指纹后自动转为专属 Ed25519 密钥并立即销毁。");
+                }
+                else if (tls)
+                {
+                    var tlsIntro = PanelCard(Stack(
+                        Apart(Label("AnyTLS 一键部署与维护", 15.5, Ink, true), Badge("全程零明文落盘")),
+                        Gap(0, 5),
+                        Label($"自动识别 ARM64 / x86-64，上传内置 xz-server {bundle}、生成独立 ECDSA 证书与 PSK、配置受限 systemd 服务、自动放行 ufw/firewalld 并开启 BBR 4MiB 调优，经加密 SSH 通道直接写入本机 DPAPI 保险库并校验物理直连端口。", 13, Muted)),
+                        14, "#F0F8F6", 13);
+                    tlsIntro.Padding = new Thickness(16, 10, 16, 10);
+                    tlsIntro.Margin = new Thickness(0);
+                    details.Children.Add(tlsIntro);
+                    AddActions(Buttons, ActionButton("检查服务器", () => During(InspectCore), true));
                     Say("检查会临时上传校验程序，不安装服务；若已有 AnyTLS 部署将显示更新、回滚与成员凭据管理。");
                 }
                 else
                 {
-                    details.Children.Add(PanelCard(Stack(Label("首次部署或维护", 16, Ink, true), Gap(0, 5),
-                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.7.2 或 {bundle} 部署会显示版本、更新与回滚操作。", 14, Muted)), 18, "#F0F8F6"));
-                    AddActions(Buttons, ActionButton("检查服务器", () => During(Inspect), true));
+                    var wgIntro = PanelCard(Stack(Label("首次部署或维护", 15.5, Ink, true), Gap(0, 5),
+                        Label($"检查主机后可一键安装并导入节点。已有 0.1.0-preview.3、0.3.0、0.4.0、0.4.1、0.5.0、0.5.1、0.6.0、0.7.0、0.7.1、0.7.2、0.8.0 或 {bundle} 部署会显示版本、更新与回滚操作。", 13.5, Muted)), 16, "#F0F8F6");
+                    wgIntro.Margin = new Thickness(0);
+                    details.Children.Add(wgIntro);
+                    AddActions(Buttons, ActionButton("检查服务器", () => During(InspectCore), true));
                     Say("检查会临时上传校验程序，不安装服务。");
                 }
                 return;
@@ -810,14 +1821,14 @@ public partial class Shell
             bool isTls = plan.Target.Mode == "tls";
             string label = plan.CanInstall ? "可以安装" : r.Recoverable ? "待回滚" : r.Running ? "运行中" : "待检查";
             var title = Label($"{plan.Name}   /   {plan.Architecture}", 15.5, Ink, true);
-            title.MaxWidth = 420;
+            title.MaxWidth = 380;
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.TextWrapping = TextWrapping.NoWrap;
             title.HorizontalAlignment = HorizontalAlignment.Left;
 
             var statusBadge = Badge(label, r.Running || plan.CanInstall ? Green : Warning, r.Running || plan.CanInstall ? "#E2F4EE" : "#FFF2DA");
             UIElement headerRight = isTls
-                ? Row(r.BbrEnabled ? Badge("内核 BBR 已开启", Green, "#E2F4EE") : Badge("建议开启 BBR", Warning, "#FFF2DA"), Gap(8), statusBadge)
+                ? Row(r.BbrEnabled ? Badge("内核 BBR 已开启", Green, "#E2F4EE") : Badge("安装时自动开启 BBR", Warning, "#FFF2DA"), Gap(8), statusBadge)
                 : statusBadge;
             var header = Apart(title, headerRight);
 
@@ -830,7 +1841,9 @@ public partial class Shell
                     : r.WanDev;
                 if (plan.CanInstall)
                 {
-                    info.Children.Add(Label($"将安装 AnyTLS 服务端 {r.Version}（TCP :{r.Port} · SNI {sniShown} · 网卡 {wanShown}）并开机自启。凭据加密入库后立即清除服务端副本。", 13, Muted));
+                    info.Children.Add(Label($"将安装 AnyTLS {r.Version}（TCP :{r.Port} · SNI {sniShown} · 网卡 {wanShown}），自动放行防火墙、开启 BBR 4MiB，入库后销毁副本。", 12.3, Muted));
+                    if (BuildPreProbeBanner(plan.Target) is { } preBanner)
+                        info.Children.Add(preBanner);
                 }
                 else
                 {
@@ -841,55 +1854,90 @@ public partial class Shell
                     string prevPart = !plan.CanInstall && r.Previous != "" ? $" · 可回滚 {r.Previous}" : "";
                     info.Children.Add(Label($"SNI {sniShown} · 证书指纹 {fp} · 网卡 {wanShown}{prevPart}", 12.2, Muted));
                 }
-                if (!r.BbrEnabled)
-                    info.Children.Add(Label("提示：远端当前未使用 BBR 拥塞控制，如带宽未跑满可在服务器启用 net.ipv4.tcp_congestion_control=bbr。", 12, Muted));
+                if (!r.BbrEnabled && !plan.CanInstall)
+                    info.Children.Add(Label("提示：远端当前未使用 BBR 拥塞控制，升级至 0.9.0 或重新部署将自动写入 BBR/4MiB 优化。", 11.8, Muted));
             }
             else
             {
                 info.Children.Add(Label(plan.CanInstall
                     ? $"将安装 {r.Version} 并设为开机启动。配置交付后仅保留本机加密副本。"
-                    : $"版本 {r.Version}    ·    自启{(r.Enabled ? "已开启" : "未开启")}    ·    {(r.Active ? "PID " + r.PID : "未运行或检查未通过")}", 14, Muted));
-                if (r.Source != "") info.Children.Add(Label("允许的来源    " + r.Source, 13, Muted));
-                if (!plan.CanInstall && r.Previous != "") info.Children.Add(Label("可回滚版本    " + r.Previous, 13, Muted));
+                    : $"版本 {r.Version}    ·    自启{(r.Enabled ? "已开启" : "未开启")}    ·    {(r.Active ? "PID " + r.PID : "未运行或检查未通过")}", 13.5, Muted));
+                if (r.Source != "") info.Children.Add(Label("允许的来源    " + r.Source, 12.8, Muted));
+                if (!plan.CanInstall && r.Previous != "") info.Children.Add(Label("可回滚版本    " + r.Previous, 12.8, Muted));
             }
 
-            if (plan.CanUpgrade) info.Children.Add(Label("可切换至内置版本    " + bundle, 12.5, Muted));
+            if (plan.CanUpgrade) info.Children.Add(Label("可切换至内置版本    " + bundle, 12.3, Muted));
 
             Node? localNode = null;
             bool hasLocal = Guid.TryParseExact(r.ID, "N", out var localId) && nodes.TryGetValue(localId, out localNode);
-            Button? quickBtn = null;
+
+            // Compact inline tool strip on already-running server summary cards
+            var quickActions = new List<UIElement>();
             if (!isTls && r.Source != "" && r.Running && !r.CanClaim && hasLocal)
             {
-                quickBtn = ActionButton("测试通道", () => During(TestLan));
-                quickBtn.ToolTip = "只通过当前直连网卡收发测试数据并检查两个公网目标的 DNS 和 TLS。不切换网络。";
+                var testLanBtn = SmallBtn("测试通道", () => { _ = During(TestLan); });
+                testLanBtn.ToolTip = "只通过当前直连网卡收发测试数据并检查两个公网目标的 DNS 和 TLS。不切换网络。";
+                quickActions.Add(testLanBtn);
             }
-            else if (isTls && r.Running && !r.CanClaim && hasLocal && localNode != null)
+            else if (isTls && r.Running && !r.CanClaim)
             {
-                var targetNode = localNode;
-                quickBtn = ActionButton("测试出口", () => CheckEgress(targetNode));
-                quickBtn.ToolTip = "直接通过已加密保存的 AnyTLS 节点验证真实 TLS 出口，不接管本机网络。";
+                if (hasLocal && localNode != null)
+                {
+                    var targetNode = localNode;
+                    var egressBtn = SmallBtn("测试出口", () => { _ = CheckEgress(targetNode); });
+                    egressBtn.ToolTip = "直接通过已加密保存的 AnyTLS 节点验证真实 TLS 出口，不接管本机网络。";
+                    quickActions.Add(egressBtn);
+                }
+                var verifyPortBtn = SmallBtn(postProbeLoading ? "校验中…" : "校验端口连通性", () =>
+                {
+                    _ = RunPostDeployTlsProbeAsync(plan.Target, r, userInitiated: true);
+                });
+                verifyPortBtn.IsEnabled = !postProbeLoading;
+                verifyPortBtn.ToolTip = "强制经本机物理网卡直连探测该 TCP 端口并校验 TLS 证书 SHA-256 指纹（绕开本机代理/虚拟网卡）。";
+                if (quickActions.Count > 0) quickActions.Add(Gap(7));
+                quickActions.Add(verifyPortBtn);
+            }
+
+            if (!plan.CanInstall && r.Running)
+            {
+                if (IsSshLockedForCurrent())
+                {
+                    if (quickActions.Count > 0) quickActions.Add(Gap(7));
+                    quickActions.Add(Badge("SSH 已锁死仅密钥", "#0E6F5E", "#E2F4EE"));
+                }
+                else
+                {
+                    var lockBtn = SmallBtn("锁死 SSH 仅密钥登录", () => { _ = TryAsync(() => LockSshPasswordFlow(plan)); });
+                    lockBtn.ToolTip = "先验证纯密钥免密登录，再关闭 SSH 密码登录防暴力破解（重载后二次复核，防锁死）。";
+                    if (quickActions.Count > 0) quickActions.Add(Gap(7));
+                    quickActions.Add(lockBtn);
+                }
             }
 
             UIElement cardBody;
-            if (quickBtn != null)
+            if (quickActions.Count > 0)
             {
-                quickBtn.Margin = new Thickness(14, 0, 0, 0);
-                quickBtn.VerticalAlignment = VerticalAlignment.Center;
-                cardBody = Stack(header, Gap(0, 3), Apart(info, quickBtn));
+                var actionBar = Row([.. quickActions]);
+                actionBar.Margin = new Thickness(0, 7, 0, 0);
+                cardBody = Stack(header, Gap(0, 3), info, actionBar);
             }
             else
             {
                 cardBody = Stack(header, Gap(0, 3), info);
             }
+
             var summaryCard = PanelCard(cardBody, 14, "#F0F8F6");
             summaryCard.Padding = new Thickness(16, 9, 16, 9);
             summaryCard.Margin = new Thickness(0);
             details.Children.Add(summaryCard);
 
+            if (isTls && r.Running && !r.CanClaim && BuildPostProbeCard(plan, hasLocal, localId) is { } probeCard)
+                details.Children.Add(probeCard);
+
             if (isTls && r.Running && !r.CanClaim)
                 details.Children.Add(BuildMembersCard(plan));
 
-            AddActions(Buttons, ActionButton("刷新", () => During(Inspect)));
+            AddActions(Buttons, ActionButton("刷新", () => During(InspectCore)));
             if (plan.CanInstall) Action("部署并导入", "install", true);
             else if (r.Recoverable) Action("恢复上次版本", "rollback", true);
             else
@@ -905,21 +1953,41 @@ public partial class Shell
 
             Say(plan.CanInstall
                 ? (isTls
-                    ? "已核对主机与端口，不会改动防火墙、SSH (22) 或已有 WireGuard 网关。"
+                    ? "已核对主机与端口，部署将自动放行 ufw/firewalld 并开启 BBR 4MiB 优化，不改动 SSH 或既有 WireGuard 网关。"
                     : "不会改动防火墙、SSH 或默认路由。")
                 : r.CanClaim
                     ? "节点待取回，请先完成交付。"
                     : "已核对服务端记录。");
         }
 
-        bool syncing = false;
         void Invalidate()
         {
             if (syncing) return;
             checkedPlan = null;
+            runningConfigExpanded = false;
             ResetMembers();
+            ResetProbes();
             Refresh();
         }
+
+        authBeginnerBtn.Click += (_, _) =>
+        {
+            if (authMode == 0) return;
+            authMode = 0;
+            Refresh();
+        };
+        authAdvancedBtn.Click += (_, _) =>
+        {
+            if (authMode == 1) return;
+            authMode = 1;
+            initialPwd.Clear();
+            Refresh();
+        };
+        advancedToggleBtn.Click += (_, _) =>
+        {
+            tlsAdvancedExpanded = !tlsAdvancedExpanded;
+            Refresh();
+        };
 
         foreach (var box in new[] { host, port, user, sshPort, identity, known, sni, wanDev })
             box.TextChanged += (_, _) => Invalidate();
