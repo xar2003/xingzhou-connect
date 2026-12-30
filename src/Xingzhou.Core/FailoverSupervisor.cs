@@ -652,3 +652,59 @@ public sealed class FailoverSupervisor : IDisposable
 
     public void Dispose() => gate.Dispose();
 }
+
+// Deterministic, one-shot-per-outage alert gate for dual-exit sessions.
+// Fires once when a dual-exit session's primary exit stays persistently non-VERIFIED
+// for >= persistMs (default 18s, after the engine's 10s self-heal reset has had a chance
+// to recover), so UI can ask the user whether to manually switch — NEVER auto-switching.
+public sealed class PrimaryExitAlertGate(int persistMs = PrimaryExitAlertGate.DefaultPersistMs)
+{
+    public const int DefaultPersistMs = 18_000;
+
+    readonly long persistMs = persistMs >= 0
+        ? persistMs
+        : throw new ArgumentOutOfRangeException(nameof(persistMs), "Persist duration must be non-negative.");
+    long unhealthySinceMs = long.MinValue;
+    bool alerted;
+
+    public long PersistMs => persistMs;
+    public bool Alerted => alerted;
+
+    public void Reset()
+    {
+        unhealthySinceMs = long.MinValue;
+        alerted = false;
+    }
+
+    public bool Observe(string primaryState, long nowMs, bool hasSecondaryExit)
+    {
+        if (string.IsNullOrEmpty(primaryState) ||
+            primaryState == "VERIFIED" ||
+            primaryState == "DISCONNECTED")
+        {
+            Reset();
+            return false;
+        }
+
+        if (!hasSecondaryExit)
+        {
+            unhealthySinceMs = long.MinValue;
+            return false;
+        }
+
+        if (primaryState is "STARTED" or "STARTING" or "RECHECKING")
+            return false;
+
+        if (alerted)
+            return false;
+
+        if (unhealthySinceMs == long.MinValue || nowMs < unhealthySinceMs)
+            unhealthySinceMs = nowMs;
+
+        if ((ulong)(nowMs - unhealthySinceMs) < (ulong)persistMs)
+            return false;
+
+        alerted = true;
+        return true;
+    }
+}

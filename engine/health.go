@@ -203,24 +203,29 @@ func probeHost(
 	return probeResult{state: best, ms: elapsedMS(started)}
 }
 
-// Query the configured tunnel DNS transport. Never fall back to the system
-// resolver and never contact local, special-use, server-reflected or metadata addresses.
-func probe(ctx context.Context, b *engineBox, report io.Writer) probeResult {
-	out, ok := b.Outbound().Outbound("proxy")
+func probeOutbound(
+	ctx context.Context,
+	b *engineBox,
+	outboundTag string,
+	dnsTransport adapter.DNSTransport,
+	serverHost netip.Addr,
+	report io.Writer,
+) probeResult {
+	out, ok := b.Outbound().Outbound(outboundTag)
 	if !ok {
 		return probeResult{state: "TCP_FAILED"}
 	}
-	if b.dnsRouter == nil || b.privateDNS == nil {
+	if b.dnsRouter == nil || dnsTransport == nil {
 		return probeResult{state: "DNS_FAILED"}
 	}
 	return assess(ctx, func(ctx context.Context, host string) probeResult {
 		return probeHost(
 			ctx,
 			host,
-			b.serverHost,
+			serverHost,
 			func(ctx context.Context, domain string) ([]netip.Addr, error) {
 				return b.dnsRouter.Lookup(ctx, domain, adapter.DNSQueryOptions{
-					Transport:             b.privateDNS,
+					Transport:             dnsTransport,
 					Strategy:              C.DomainStrategyIPv4Only,
 					DisableCache:          true,
 					DisableReverseMapping: true,
@@ -230,4 +235,14 @@ func probe(ctx context.Context, b *engineBox, report io.Writer) probeResult {
 			nil,
 		)
 	}, report)
+}
+
+// Query the configured tunnel DNS transport. Never fall back to the system
+// resolver and never contact local, special-use, server-reflected or metadata addresses.
+func probe(ctx context.Context, b *engineBox, report io.Writer) probeResult {
+	return probeOutbound(ctx, b, "proxy", b.privateDNS, b.serverHost, report)
+}
+
+func probeSecondary(ctx context.Context, b *engineBox) probeResult {
+	return probeOutbound(ctx, b, "secondary", b.secondaryDNS, b.secondaryHost, nil)
 }

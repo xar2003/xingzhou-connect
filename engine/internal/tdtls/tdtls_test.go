@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -575,5 +576,215 @@ func TestParseNetlinkFqDropped(t *testing.T) {
 	got, ok := parseNetlinkFqDropped(stream, 2)
 	if !ok || got != 42 {
 		t.Fatalf("parseNetlinkFqDropped got=%d ok=%v want=42/true", got, ok)
+	}
+}
+
+type stallableConn struct {
+	net.Conn
+	stall  atomic.Bool
+	closed atomic.Bool
+
+	mu           sync.Mutex
+	readDeadline time.Time
+	wakeCh       chan struct{}
+	closeCh      chan struct{}
+	closeOnce    sync.Once
+}
+
+func newStallableConn(c net.Conn) *stallableConn {
+	return &stallableConn{
+		Conn:    c,
+		wakeCh:  make(chan struct{}),
+		closeCh: make(chan struct{}),
+	}
+}
+
+func (s *stallableConn) notifyDeadline() {
+	close(s.wakeCh)
+	s.wakeCh = make(chan struct{})
+}
+
+func (s *stallableConn) SetDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.readDeadline = t
+	s.notifyDeadline()
+	s.mu.Unlock()
+	return s.Conn.SetDeadline(t)
+}
+
+func (s *stallableConn) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.readDeadline = t
+	s.notifyDeadline()
+	s.mu.Unlock()
+	return s.Conn.SetReadDeadline(t)
+}
+
+func (s *stallableConn) Write(p []byte) (int, error) {
+	if s.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	if s.stall.Load() {
+		// Simulate a half-open TCP socket: client writes succeed into kernel send
+		// buffer while the remote side never acknowledges or replies.
+		return len(p), nil
+	}
+	return s.Conn.Write(p)
+}
+
+func (s *stallableConn) Read(p []byte) (int, error) {
+	if !s.stall.Load() {
+		return s.Conn.Read(p)
+	}
+	for {
+		s.mu.Lock()
+		dl := s.readDeadline
+		wake := s.wakeCh
+		s.mu.Unlock()
+
+		var timerCh <-chan time.Time
+		var timer *time.Timer
+		if !dl.IsZero() {
+			wait := time.Until(dl)
+			if wait <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(wait)
+			timerCh = timer.C
+		}
+		select {
+		case <-s.closeCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, net.ErrClosed
+		case <-timerCh:
+			return 0, os.ErrDeadlineExceeded
+		case <-wake:
+			if timer != nil {
+				timer.Stop()
+			}
+		}
+	}
+}
+
+func (s *stallableConn) Close() error {
+	s.closed.Store(true)
+	s.closeOnce.Do(func() {
+		close(s.closeCh)
+	})
+	return s.Conn.Close()
+}
+
+func TestDialTCPHalfOpenPooledSessionEvictionAndRecovery(t *testing.T) {
+	env := startTestServer(t, true)
+	tcpEcho := startTCPEcho(t)
+
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		minWant time.Duration
+		maxWant time.Duration
+	}{
+		{
+			name:    "5s_probe_budget_caps_pool_at_2200ms",
+			timeout: 5 * time.Second,
+			minWant: 1900 * time.Millisecond,
+			maxWant: 3600 * time.Millisecond,
+		},
+		{
+			name:    "1s_short_budget_caps_pool_at_600ms_floor",
+			timeout: 1100 * time.Millisecond,
+			minWant: 450 * time.Millisecond,
+			maxWant: 1050 * time.Millisecond,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dials atomic.Int32
+			var firstConn *stallableConn
+			var firstMu sync.Mutex
+
+			cli, err := NewClient(ClientConfig{
+				Server:          "127.0.0.1",
+				ServerPort:      env.port,
+				SNI:             env.sni,
+				CertSHA256:      env.certPinHex,
+				PSKHex:          env.pskHex,
+				MinIdleSessions: 0,
+				MaxIdleSessions: 4,
+				IdleTimeoutSec:  90,
+				PaddingMin:      16,
+				PaddingMax:      64,
+				DialTCP: func(ctx context.Context, addr string) (net.Conn, error) {
+					d := net.Dialer{Timeout: 5 * time.Second}
+					raw, err := d.DialContext(ctx, "tcp4", addr)
+					if err != nil {
+						return nil, err
+					}
+					if dials.Add(1) == 1 {
+						sc := newStallableConn(raw)
+						firstMu.Lock()
+						firstConn = sc
+						firstMu.Unlock()
+						return sc, nil
+					}
+					return raw, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			defer cli.Close()
+
+			// Populate a real authenticated TLS 1.3 session in the idle pool, then freeze it half-open.
+			seedCtx, seedCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			sess, err := cli.openSession(seedCtx)
+			seedCancel()
+			if err != nil {
+				t.Fatalf("seed openSession: %v", err)
+			}
+			cli.putIdle(sess)
+			if cli.IdleCount() != 1 {
+				t.Fatalf("expected 1 idle session, got %d", cli.IdleCount())
+			}
+
+			firstMu.Lock()
+			stalled := firstConn
+			firstMu.Unlock()
+			if stalled == nil {
+				t.Fatal("missing first stallable conn")
+			}
+			stalled.stall.Store(true)
+
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			conn, err := cli.DialTCP(ctx, Target{Addr: tcpEcho.Addr(), Port: tcpEcho.Port()})
+			elapsed := time.Since(start)
+			if err != nil {
+				t.Fatalf("DialTCP did not recover from half-open pooled session (elapsed=%v): %v", elapsed, err)
+			}
+			defer conn.Close()
+
+			if elapsed < tc.minWant || elapsed > tc.maxWant {
+				t.Fatalf("recovery elapsed=%v outside expected [%v, %v]", elapsed, tc.minWant, tc.maxWant)
+			}
+			if !stalled.closed.Load() {
+				t.Fatal("dead half-open pooled session was not closed/evicted")
+			}
+			if cli.PoolHits() < 1 || cli.PoolOpens() != 2 || dials.Load() != 2 {
+				t.Fatalf("unexpected counters: hits=%d opens=%d dials=%d", cli.PoolHits(), cli.PoolOpens(), dials.Load())
+			}
+
+			msg := []byte("recovered-after-half-open-pool")
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err := conn.Write(msg); err != nil {
+				t.Fatalf("write recovered stream: %v", err)
+			}
+			got := make([]byte, len(msg))
+			if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, msg) {
+				t.Fatalf("echo on recovered stream failed: got=%q err=%v", got, err)
+			}
+		})
 	}
 }

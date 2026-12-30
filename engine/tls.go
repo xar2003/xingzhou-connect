@@ -75,6 +75,7 @@ var (
 	_ adapter.Lifecycle               = (*tlsOutbound)(nil)
 	_ adapter.InterfaceUpdateListener = (*tlsOutbound)(nil)
 	_ tlsTelemetrySource              = (*tlsOutbound)(nil)
+	_ poolResetter                    = (*tlsOutbound)(nil)
 )
 
 type xzTLSOptions struct {
@@ -103,7 +104,7 @@ func register(o *outbound.Registry, _ *endpoint.Registry) {
 }
 
 func (p profile) outlet(c obj) {
-	c["outbounds"] = append(c["outbounds"].([]obj), obj{
+	outbounds := append(c["outbounds"].([]obj), obj{
 		"type":                    "xz-tls",
 		"tag":                     "proxy",
 		"server":                  p.Host,
@@ -121,6 +122,28 @@ func (p profile) outlet(c obj) {
 		"tcp_keep_alive":          "30s",
 		"tcp_keep_alive_interval": "15s",
 	})
+	if p.Secondary != nil {
+		s := p.Secondary
+		outbounds = append(outbounds, obj{
+			"type":                    "xz-tls",
+			"tag":                     "secondary",
+			"server":                  s.Host,
+			"server_port":             s.Port,
+			"sni":                     s.TlsSni,
+			"cert_sha256":             s.TlsCertSha256,
+			"psk_hex":                 s.TlsPskHex,
+			"min_idle_sessions":       s.TlsMinIdle,
+			"max_idle_sessions":       s.TlsMaxIdle,
+			"idle_timeout_sec":        s.TlsIdleTimeoutSec,
+			"padding_min":             s.TlsPaddingMin,
+			"padding_max":             s.TlsPaddingMax,
+			"bind_interface":          p.Uplink,
+			"connect_timeout":         "8s",
+			"tcp_keep_alive":          "30s",
+			"tcp_keep_alive_interval": "15s",
+		})
+	}
+	c["outbounds"] = outbounds
 }
 
 func newTLSOutbound(ctx context.Context, tag string, opt xzTLSOptions) (*tlsOutbound, error) {
@@ -166,6 +189,10 @@ func (t *tlsOutbound) Start(stage adapter.StartStage, scope *adapter.Scope) erro
 }
 
 func (t *tlsOutbound) InterfaceUpdated(_ context.Context) {
+	t.client.ResetPool()
+}
+
+func (t *tlsOutbound) ResetPool() {
 	t.client.ResetPool()
 }
 

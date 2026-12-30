@@ -5,7 +5,7 @@ const waiting = new Map();
 const temporary = new Map();
 const loading = new Set();
 const retryDelays = [2000, 4000, 8000, 16000, 30000];
-let pipe, state = {active:false, sites:[]}, queue = Promise.resolve(), next = 10000;
+let pipe, state = {active:false, sites:[], dual_exit:false, primary_label:"", secondary_label:""}, queue = Promise.resolve(), next = 10000;
 let wasConnected = false, retryAttempt = 0, retryTimer = null, retryGen = 0;
 const hostPattern = h => "^https?://"+h.replaceAll(".","\\.")+"(:[0-9]+)?/";
 const base = {resourceTypes:["main_frame"], requestMethods:["get"]};
@@ -33,7 +33,14 @@ async function set(snapshot){
   // A host from a previous install cannot distinguish concurrent browsers.
   const compatible=snapshot.version===2;
   const ready=compatible && snapshot.active===true;
-  const updated={active:ready,sites:ready?snapshot.sites:[]};
+  const dual=ready && snapshot.dual_exit===true;
+  const updated={
+    active:ready,
+    sites:ready?snapshot.sites:[],
+    dual_exit:dual,
+    primary_label:dual && typeof snapshot.primary_label==="string" ? snapshot.primary_label.slice(0,24) : "",
+    secondary_label:dual && typeof snapshot.secondary_label==="string" ? snapshot.secondary_label.slice(0,24) : ""
+  };
   const live=await api.getSessionRules();
   const keep=ready&&state.active?new Set(temporary.values()):new Set();
   await api.updateSessionRules({removeRuleIds:live.filter(r=>!keep.has(r.id)).map(r=>r.id),addRules:rules(updated)});
@@ -153,7 +160,17 @@ function connect(manual=false){
 chrome.runtime.onMessage.addListener((m,sender,finish)=>{
   const tabId=sender.tab?.id;
   if(sender.id!==chrome.runtime.id || sender.frameId!==0 || tabId===undefined ||
-     !sender.url?.startsWith(ask+"#") || m?.op!=="ask")return false;
+     !sender.url?.startsWith(ask+"#"))return false;
+  if(m?.op==="info"){
+    finish({
+      active:!!(pipe && state.active),
+      dual_exit:!!(pipe && state.active && state.dual_exit),
+      primary_label:state.primary_label,
+      secondary_label:state.secondary_label
+    });
+    return false;
+  }
+  if(m?.op!=="ask")return false;
   let host;
   try{
     const target=new URL(sender.url.substring(ask.length+1));
@@ -162,11 +179,17 @@ chrome.runtime.onMessage.addListener((m,sender,finish)=>{
     if(host!==m.host || host.length>253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(host) ||
        /(?:^|\.)(?:localhost|local|lan|home\.arpa)$/.test(host) || host.endsWith("-"))throw Error();
   }catch{finish({allow:false,reason:"invalid"});return false;}
+  const via=m.via;
+  if(via!==undefined && via!==null){
+    const allowedVia=via==="proxy" || via==="direct" || via==="once" || (via==="secondary" && state.dual_exit===true);
+    if(!allowedVia){finish({allow:false,reason:"invalid"});return false;}
+  }
   if(!pipe || !state.active){finish({allow:false,reason:"offline"});return false;}
   if(waiting.size>=8){finish({allow:false,reason:"busy"});return false;}
   const qid=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("");
   waiting.set(qid,{host,tabId,finish});
-  try{pipe.postMessage({op:"ask",host,qid});}
+  const payload=via?{op:"ask",host,qid,via}:{op:"ask",host,qid};
+  try{pipe.postMessage(payload);}
   catch{waiting.delete(qid);finish({allow:false,reason:"offline"});return false;}
   return true;
 });

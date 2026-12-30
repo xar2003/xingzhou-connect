@@ -41,18 +41,57 @@ var (
 )
 
 var (
-	healthSteadyInterval = 30 * time.Second
-	healthRetryInterval  = 5 * time.Second
+	healthSteadyInterval         = 30 * time.Second
+	healthRetryInterval          = 5 * time.Second
+	secondaryHealthRetryInterval = 10 * time.Second
 	// subDialTCP is overridden solely in loopback unit tests.
 	subDialTCP func(ctx context.Context, addr string) (net.Conn, error)
 )
 
+type poolResetter interface {
+	ResetPool()
+}
+
 type engineBox struct {
 	*box.Box
-	dnsRouter  adapter.DNSRouter
-	privateDNS adapter.DNSTransport
-	serverHost netip.Addr
-	tracker    *connTrackerManager
+	dnsRouter     adapter.DNSRouter
+	privateDNS    adapter.DNSTransport
+	secondaryDNS  adapter.DNSTransport
+	serverHost    netip.Addr
+	secondaryHost netip.Addr
+	tracker       *connTrackerManager
+}
+
+func (b *engineBox) resetPrimaryStall() {
+	if b == nil {
+		return
+	}
+	if b.privateDNS != nil {
+		b.privateDNS.Reset()
+	}
+	if b.Box != nil {
+		if out, ok := b.Outbound().Outbound("proxy"); ok {
+			if r, ok := out.(poolResetter); ok {
+				r.ResetPool()
+			}
+		}
+	}
+}
+
+func (b *engineBox) resetSecondaryStall() {
+	if b == nil {
+		return
+	}
+	if b.secondaryDNS != nil {
+		b.secondaryDNS.Reset()
+	}
+	if b.Box != nil {
+		if out, ok := b.Outbound().Outbound("secondary"); ok {
+			if r, ok := out.(poolResetter); ok {
+				r.ResetPool()
+			}
+		}
+	}
 }
 
 func (p profile) config(tunEnabled bool) obj {
@@ -60,10 +99,21 @@ func (p profile) config(tunEnabled bool) obj {
 	lanDirectOut := obj{"type": "direct", "tag": "lan-direct"}
 	resolver := obj{"type": "tcp", "tag": "private-dns", "server": p.DNS, "server_port": 53, "detour": "proxy"}
 	if p.Mode == "tcp" || p.Mode == "tls" {
-		resolver = obj{"type": "tls", "tag": "private-dns", "server": "1.1.1.1", "server_port": 853, "detour": "proxy", "tls": obj{"enabled": true, "server_name": "one.one.one.one"}}
+		resolver = obj{"type": "tls", "tag": "private-dns", "server": "1.1.1.1", "server_port": 853, "detour": "proxy", "connect_timeout": "4s", "tls": obj{"enabled": true, "server_name": "one.one.one.one"}}
 	}
 	useDirectDNS := p.DirectDNS != "" && p.Uplink != ""
 	dnsServers := []obj{resolver, {"type": "local", "tag": "lan-dns"}}
+	if p.hasSecondary() {
+		dnsServers = append(dnsServers, obj{
+			"type":            "tls",
+			"tag":             "secondary-dns",
+			"server":          "1.1.1.1",
+			"server_port":     853,
+			"detour":          "secondary",
+			"connect_timeout": "4s",
+			"tls":             obj{"enabled": true, "server_name": "one.one.one.one"},
+		})
+	}
 	if useDirectDNS {
 		dnsServers = append(dnsServers, obj{
 			"type":        "udp",
@@ -154,12 +204,25 @@ func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, e
 	tracker := newConnTrackerManager()
 	b.Router().AppendTracker(tracker)
 	dnsRouter := singservice.FromContext[adapter.DNSRouter](ctx)
-	var privateDNS adapter.DNSTransport
+	var privateDNS, secondaryDNS adapter.DNSTransport
 	if transports := singservice.FromContext[adapter.DNSTransportManager](ctx); transports != nil {
 		privateDNS, _ = transports.Transport("private-dns")
+		secondaryDNS, _ = transports.Transport("secondary-dns")
 	}
 	serverHost, _ := netip.ParseAddr(p.Host)
-	return &engineBox{Box: b, dnsRouter: dnsRouter, privateDNS: privateDNS, serverHost: serverHost, tracker: tracker}, nil
+	var secondaryHost netip.Addr
+	if p.hasSecondary() {
+		secondaryHost, _ = netip.ParseAddr(p.Secondary.Host)
+	}
+	return &engineBox{
+		Box:           b,
+		dnsRouter:     dnsRouter,
+		privateDNS:    privateDNS,
+		secondaryDNS:  secondaryDNS,
+		serverHost:    serverHost,
+		secondaryHost: secondaryHost,
+		tracker:       tracker,
+	}, nil
 }
 
 func manage(mode string, r io.Reader, w io.Writer) error {
@@ -211,17 +274,112 @@ func manage(mode string, r io.Reader, w io.Writer) error {
 		_, err = fmt.Fprintln(w, res.state, flavor, res.ms)
 		return err
 	}
-	var tlsSrc tlsTelemetrySource
+	var tlsSrc, secTlsSrc tlsTelemetrySource
 	if out, ok := b.Outbound().Outbound("proxy"); ok {
 		if src, ok := out.(tlsTelemetrySource); ok {
 			tlsSrc = src
 		}
 	}
-	startTelemetryIPC(ctx, newTelemetryProvider(time.Now(), b.tracker, tlsSrc))
-	return controlLoop(ctx, cancel, reader, w, b.Box, func(ctx context.Context) probeResult { return probe(ctx, b, nil) })
+	hasSecondary := false
+	if out, ok := b.Outbound().Outbound("secondary"); ok {
+		hasSecondary = true
+		if src, ok := out.(tlsTelemetrySource); ok {
+			secTlsSrc = src
+		}
+	}
+	telemProv := newTelemetryProvider(time.Now(), b.tracker, tlsSrc, secTlsSrc)
+	startTelemetryIPC(ctx, telemProv)
+	var secWG sync.WaitGroup
+	var secTrigger chan struct{}
+	if hasSecondary {
+		secTrigger = make(chan struct{}, 1)
+		secCtx, secCancel := context.WithCancel(ctx)
+		defer func() {
+			secCancel()
+			secWG.Wait()
+		}()
+		secWG.Add(1)
+		go func() {
+			defer secWG.Done()
+			runSecondaryHealthLoop(
+				secCtx,
+				secTrigger,
+				func(ctx context.Context) probeResult { return probeSecondary(ctx, b) },
+				func(res probeResult) { telemProv.UpdateSecondaryHealth(res.state, res.ms) },
+				b.resetSecondaryStall,
+			)
+		}()
+	}
+	return controlLoop(
+		ctx,
+		cancel,
+		reader,
+		w,
+		b.Box,
+		func(ctx context.Context) probeResult { return probe(ctx, b, nil) },
+		controlHooks{
+			onStallReset: b.resetPrimaryStall,
+			onManualProbe: func() {
+				if secTrigger != nil {
+					select {
+					case secTrigger <- struct{}{}:
+					default:
+					}
+				}
+			},
+		},
+	)
 }
 
-func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.Reader, w io.Writer, b *box.Box, check func(context.Context) probeResult) error {
+type controlHooks struct {
+	onStallReset  func()
+	onManualProbe func()
+}
+
+func runSecondaryHealthLoop(
+	ctx context.Context,
+	trigger <-chan struct{},
+	check func(context.Context) probeResult,
+	onResult func(probeResult),
+	onStallReset func(),
+) {
+	consecFail := 0
+	for ctx.Err() == nil {
+		res := check(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		if res.state == "VERIFIED" {
+			consecFail = 0
+		} else {
+			consecFail++
+			if consecFail >= 2 && consecFail%2 == 0 && onStallReset != nil {
+				onStallReset()
+			}
+		}
+		if onResult != nil {
+			onResult(res)
+		}
+		wait := healthSteadyInterval
+		if res.state != "VERIFIED" {
+			wait = secondaryHealthRetryInterval
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-trigger:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.Reader, w io.Writer, b *box.Box, check func(context.Context) probeResult, hooks ...controlHooks) error {
+	var hook controlHooks
+	if len(hooks) > 0 {
+		hook = hooks[0]
+	}
 	var err error
 	if _, err = fmt.Fprintln(w, "STARTED", flavor); err != nil {
 		return err
@@ -253,6 +411,9 @@ func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.R
 				case trigger <- struct{}{}:
 				default:
 				}
+				if hook.onManualProbe != nil {
+					hook.onManualProbe()
+				}
 				continue
 			}
 			ack, rejectReason, e := state.add(text)
@@ -270,10 +431,19 @@ func controlLoop(ctx context.Context, cancel context.CancelFunc, reader *bufio.R
 			}
 		}
 	}()
+	consecFail := 0
 	for ctx.Err() == nil {
 		res := check(ctx)
 		if ctx.Err() != nil {
 			break
+		}
+		if res.state == "VERIFIED" {
+			consecFail = 0
+		} else {
+			consecFail++
+			if consecFail >= 2 && consecFail%2 == 0 && hook.onStallReset != nil {
+				hook.onStallReset()
+			}
 		}
 		if err = report("HEALTH", flavor, res.state, res.ms); err != nil {
 			return err

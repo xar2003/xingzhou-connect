@@ -1,8 +1,8 @@
 namespace Xingzhou;
 
 // Mullvad-style local-preview redacted diagnostic report.
-// Contains client version (0.9.0), 3-state server compat, transport/failover state,
-// rule COUNTS ONLY, layered telemetry (BBR/RTT/cwnd/retrans%/AWG), and sanitized
+// Contains client version (0.9.5), 3-state server compat, transport/failover/dual-exit state,
+// rule COUNTS ONLY, layered telemetry (BBR/RTT/cwnd/retrans%/AWG/secondary TLS), and sanitized
 // HealthJournal entries.
 // ZERO domains, ZERO exe paths, ZERO IPs, ZERO keys/64-hex secrets, ZERO usernames.
 public static class DiagnosticReport
@@ -42,7 +42,8 @@ public static class DiagnosticReport
         string report,
         Node? primary = null,
         Node? backup = null,
-        IEnumerable<string>? extraForbidden = null)
+        IEnumerable<string>? extraForbidden = null,
+        Node? secondary = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         if (UserPathRx.IsMatch(report) || AnyWinPathRx.IsMatch(report))
@@ -73,7 +74,7 @@ public static class DiagnosticReport
             report.Contains(user, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Diagnostic report contains current username.");
 
-        foreach (var node in new[] { primary, backup })
+        foreach (var node in new[] { primary, backup, secondary })
         {
             if (node == null) continue;
             CheckNoLeak(report, node.Host, "node host");
@@ -127,12 +128,27 @@ public static class DiagnosticReport
             : FormattableString.Invariant($"{value:F1} {units[idx]}");
     }
 
+    static string SanitizeRoleLabel(string label, params Node?[] nodes)
+    {
+        string s = Sanitize(label);
+        foreach (var n in nodes)
+        {
+            if (n == null) continue;
+            if (!string.IsNullOrWhiteSpace(n.TlsSni) && s.Contains(n.TlsSni, StringComparison.OrdinalIgnoreCase))
+                return "[REDACTED_LABEL]";
+            if (!string.IsNullOrWhiteSpace(n.Host) && s.Contains(n.Host, StringComparison.OrdinalIgnoreCase))
+                return "[REDACTED_LABEL]";
+        }
+        return s;
+    }
+
     public static string BuildRedactedReport(
         Node? primary,
         Node? backup = null,
         SessionSnapshot? snapshot = null,
         TelemetryView? telemetry = null,
-        HealthJournal? journal = null)
+        HealthJournal? journal = null,
+        Node? secondary = null)
     {
         var effectiveTelem = telemetry ?? snapshot?.Telemetry;
         var snap = effectiveTelem?.Snapshot;
@@ -164,13 +180,33 @@ public static class DiagnosticReport
         }
         else
         {
+            string primaryRole = SanitizeRoleLabel(primary.PrimaryExitLabel, primary, backup, secondary);
             string tlsPool = primary.Protocol == Protocol.AnyTls
                 ? FormattableString.Invariant($"，空闲池 {primary.TlsMinIdle}-{primary.TlsMaxIdle}，超时 {primary.TlsIdleTimeoutSec}s，填充 {primary.TlsPaddingMin}-{primary.TlsPaddingMax}B")
                 : "";
-            sb.AppendLine($"- 主节点协议：{primary.Protocol}（mode={primary.Mode}{tlsPool}）");
+            sb.AppendLine($"- 主节点协议：{primary.Protocol}（mode={primary.Mode}，角色={primaryRole}{tlsPool}）");
             sb.AppendLine(backup == null
                 ? "- 备用节点：未配置"
                 : $"- 备用节点协议：{backup.Protocol}（mode={backup.Mode}，自动容灾={(primary.AutoFailover ? "开启" : "关闭")}）");
+        }
+        if (secondary != null || snap?.SecondaryTls?.Configured == true)
+        {
+            string secRole = SanitizeRoleLabel(Node.SecondaryExitLabelOf(secondary), primary, backup, secondary);
+            Protocol secProto = secondary?.Protocol ?? Protocol.AnyTls;
+            string secMode = secondary?.Mode ?? "tls";
+            string secPool = secondary?.Protocol == Protocol.AnyTls
+                ? FormattableString.Invariant($"，空闲池 {secondary.TlsMinIdle}-{secondary.TlsMaxIdle}，超时 {secondary.TlsIdleTimeoutSec}s，填充 {secondary.TlsPaddingMin}-{secondary.TlsPaddingMax}B")
+                : "";
+            string secRuntime = snap?.SecondaryTls is { Configured: true } st2Sec
+                ? FormattableString.Invariant($"，状态={(string.IsNullOrWhiteSpace(snap.SecondaryHealth) ? (st2Sec.Ready ? "READY" : "UNREADY") : Sanitize(snap.SecondaryHealth))}，RTT={(snap.SecondaryLatencyMs is >= 0 ? snap.SecondaryLatencyMs.Value.ToString(CultureInfo.InvariantCulture) + "ms" : FormattableString.Invariant($"{st2Sec.LastRttMs:F1}ms"))}")
+                : "";
+            sb.AppendLine($"- 副出口协议（双出口并行）：{secProto}（mode={secMode}，角色={secRole}{secPool}{secRuntime}）");
+        }
+        else if (primary != null)
+        {
+            sb.AppendLine(primary.SecondaryNodeId.HasValue
+                ? "- 副出口（双出口并行）：已配置"
+                : "- 副出口（双出口并行）：未配置");
         }
         if (snapshot == null)
         {
@@ -191,15 +227,17 @@ public static class DiagnosticReport
         else
         {
             int appProxy = primary.Apps.Count(a => a.Via == "proxy");
+            int appSecondary = primary.Apps.Count(a => a.Via == "secondary");
             int appDirect = primary.Apps.Count(a => a.Via == "direct");
             int appDeny = primary.Apps.Count(a => a.Via == "deny");
             int appWeb = primary.Apps.Count(a => a.Via == "web");
             int siteProxy = primary.Sites.Count(s => s.Via == "proxy");
+            int siteSecondary = primary.Sites.Count(s => s.Via == "secondary");
             int siteDirect = primary.Sites.Count(s => s.Via == "direct");
             int siteDeny = primary.Sites.Count(s => s.Via == "deny");
             sb.AppendLine($"- 会话默认出口：{Sanitize(primary.Default)}    浏览器新网站询问：{(primary.AskBrowser ? "开启" : "关闭")}");
-            sb.AppendLine($"- 应用规则总数：{primary.Apps.Length}（proxy={appProxy}, direct={appDirect}, deny={appDeny}, web={appWeb}）");
-            sb.AppendLine($"- 网站规则总数：{primary.Sites.Length}（proxy={siteProxy}, direct={siteDirect}, deny={siteDeny}）");
+            sb.AppendLine($"- 应用规则总数：{primary.Apps.Length}（proxy={appProxy}, secondary={appSecondary}, direct={appDirect}, deny={appDeny}, web={appWeb}）");
+            sb.AppendLine($"- 网站规则总数：{primary.Sites.Length}（proxy={siteProxy}, secondary={siteSecondary}, direct={siteDirect}, deny={siteDeny}）");
         }
         sb.AppendLine();
 
@@ -213,6 +251,19 @@ public static class DiagnosticReport
                 sb.AppendLine(FormattableString.Invariant($"- 端侧 TLS 会话池：Configured={st.Configured}，Ready={st.Ready}，ActiveStreams={st.ActiveStreams}，IdleSessions={st.IdleSessions}，PoolHits={st.PoolHits}，PoolOpens={st.PoolOpens}，LastRTT={st.LastRttMs:F1}ms"));
                 sb.AppendLine(FormattableString.Invariant($"- 云侧内核 BBR/TCP：ServerTelemOk={st.ServerTelemOk}，CC={(string.IsNullOrEmpty(st.SrvCc) ? "—" : Sanitize(st.SrvCc))}，RTT={st.SrvRttMs:F1}ms，minRTT={st.SrvMinRttMs:F1}ms，cwnd={st.SrvCwnd}，Retrans={st.SrvRetransPct:F1}%"));
                 sb.AppendLine(FormattableString.Invariant($"- 云侧主机与队列：CPU={st.SrvCpuBusy:F1}%（steal {st.SrvCpuSteal:F1}%），fq_dropped={st.SrvFqDropped}，rmem_max={st.SrvRmemMax}，wmem_max={st.SrvWmemMax}"));
+            }
+            if (snap.SecondaryTls is { Configured: true } st2)
+            {
+                string secRole = SanitizeRoleLabel(Node.SecondaryExitLabelOf(secondary), primary, backup, secondary);
+                string secHealth = string.IsNullOrWhiteSpace(snap.SecondaryHealth)
+                    ? (st2.Ready ? "READY" : "UNREADY")
+                    : Sanitize(snap.SecondaryHealth);
+                string secLat = snap.SecondaryLatencyMs is >= 0
+                    ? FormattableString.Invariant($"{snap.SecondaryLatencyMs.Value}ms")
+                    : "—";
+                sb.AppendLine(FormattableString.Invariant($"- 副出口 TLS 会话池（角色={secRole}，状态={secHealth}，探测延迟={secLat}）：Configured={st2.Configured}，Ready={st2.Ready}，ActiveStreams={st2.ActiveStreams}，IdleSessions={st2.IdleSessions}，PoolHits={st2.PoolHits}，PoolOpens={st2.PoolOpens}，LastRTT={st2.LastRttMs:F1}ms"));
+                sb.AppendLine(FormattableString.Invariant($"- 副出口云侧 BBR/TCP：ServerTelemOk={st2.ServerTelemOk}，CC={(string.IsNullOrEmpty(st2.SrvCc) ? "—" : Sanitize(st2.SrvCc))}，RTT={st2.SrvRttMs:F1}ms，minRTT={st2.SrvMinRttMs:F1}ms，cwnd={st2.SrvCwnd}，Retrans={st2.SrvRetransPct:F1}%"));
+                sb.AppendLine(FormattableString.Invariant($"- 副出口云侧主机与队列：CPU={st2.SrvCpuBusy:F1}%（steal {st2.SrvCpuSteal:F1}%），fq_dropped={st2.SrvFqDropped}，rmem_max={st2.SrvRmemMax}，wmem_max={st2.SrvWmemMax}"));
             }
             if (snap.Awg is { } sa)
             {
@@ -245,7 +296,7 @@ public static class DiagnosticReport
         }
 
         string report = sb.ToString();
-        AssertRedacted(report, primary, backup);
+        AssertRedacted(report, primary, backup, secondary: secondary);
         return report;
     }
 }

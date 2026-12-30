@@ -18,11 +18,12 @@ import (
 // affect new dials. Existing streams retain their original outbound.
 type choices struct {
 	outbound.Adapter
-	mu       sync.RWMutex
-	manager  adapter.OutboundManager
-	fallback string
-	saved    []routeRule
-	added    map[string]string
+	mu           sync.RWMutex
+	manager      adapter.OutboundManager
+	fallback     string
+	hasSecondary bool
+	saved        []routeRule
+	added        map[string]string
 }
 
 func registerChoices(o *outbound.Registry, p profile) {
@@ -31,9 +32,17 @@ func registerChoices(o *outbound.Registry, p profile) {
 		r.Match = strings.ToLower(r.Match)
 		saved[i] = r
 	}
+	hasSec := p.hasSecondary()
+	deps := []string{"proxy", "direct"}
+	if hasSec {
+		deps = append(deps, "secondary")
+	}
 	state := &choices{
-		Adapter:  outbound.NewAdapter("xz-choices", "choices", []string{N.NetworkTCP, N.NetworkUDP}, []string{"proxy", "direct"}),
-		fallback: p.Default, saved: saved, added: map[string]string{},
+		Adapter:      outbound.NewAdapter("xz-choices", "choices", []string{N.NetworkTCP, N.NetworkUDP}, deps),
+		fallback:     p.Default,
+		hasSecondary: hasSec,
+		saved:        saved,
+		added:        map[string]string{},
 	}
 	outbound.Register[struct{}](o, "xz-choices", func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, _ struct{}) (adapter.Outbound, error) {
 		if tag != "choices" {
@@ -49,8 +58,11 @@ var ticket = regexp.MustCompile("^[0-9a-f]{32}$")
 func (c *choices) add(line string) (string, string, error) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 4 || parts[0] != "SITE" || !ticket.MatchString(parts[1]) ||
-		(parts[2] != "proxy" && parts[2] != "direct") || len(parts[3]) > 253 || !domain.MatchString(parts[3]) {
+		(parts[2] != "proxy" && parts[2] != "secondary" && parts[2] != "direct") || len(parts[3]) > 253 || !domain.MatchString(parts[3]) {
 		return "", "", invalid
+	}
+	if parts[2] == "secondary" && !c.hasSecondary {
+		return parts[1], "unavailable", nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

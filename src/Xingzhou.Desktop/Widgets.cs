@@ -299,11 +299,21 @@ internal static class Widgets
     }
     public static (string Bg, string Fg, string Border) ExitPalette(string? via) => via switch
     {
-        "proxy" => ("#EFF3FB", "#2F598B", "#D2E0F5"),
+        "proxy" => ("#E8F6F2", "#0E6F5E", "#B8DFD3"),
+        "secondary" => ("#EEF3FD", "#1E5AA8", "#C8DAF7"),
         "direct" => ("#EEF7F2", "#116455", "#CBE5D9"),
         "deny" => ("#FCEFEF", "#9A3436", "#F0D1D1"),
         "web" => ("#F4F1FA", "#675197", "#DFD7F0"),
         _ => ("#F4F7F8", "#4D6671", "#D8E3E6")
+    };
+    public static (string Bg, string Fg, string Border) ExitActivePalette(string? via) => via switch
+    {
+        "proxy" => ("#0E6F5E", "#FFFFFF", "#0E6F5E"),
+        "secondary" => ("#255BB2", "#FFFFFF", "#255BB2"),
+        "direct" => ("#1E7A56", "#FFFFFF", "#1E7A56"),
+        "deny" => ("#AA3B2C", "#FFFFFF", "#AA3B2C"),
+        "web" => ("#675197", "#FFFFFF", "#675197"),
+        _ => ("#4D6671", "#FFFFFF", "#4D6671")
     };
     public static void ApplyExitStyle(ComboBox box, string? via)
     {
@@ -316,10 +326,19 @@ internal static class Widgets
     public static string ExitLabel(string? via) => via switch
     {
         "proxy" => "节点",
+        "secondary" => "副出口",
         "direct" => "直连",
         "deny" => "阻止",
         "web" => "按网站",
         _ => "默认"
+    };
+    public static string ShortProtoTag(Protocol protocol) => protocol switch
+    {
+        Protocol.AnyTls => "AnyTLS",
+        Protocol.WireGuard => "WG",
+        Protocol.AmneziaWG => "AWG",
+        Protocol.Tcp => "TCP",
+        _ => "未知"
     };
     public static string FormatMbps(double mbps)
     {

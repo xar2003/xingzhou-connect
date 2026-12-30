@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -10,11 +11,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,5 +223,324 @@ func TestProbeHostClassificationAndFallback(t *testing.T) {
 	// 10. Multi-IP failure keeps highest-progress state (CERT_FAILED > TLS_FAILED > TCP_FAILED).
 	if res := probeHost(ctx, host, serverSelfIP, lookupOf(ipDialFail, ipGarbage, ipWrongHost), dial, &tls.Config{RootCAs: wrongHostPool}); res.state != "CERT_FAILED" {
 		t.Fatalf("expected CERT_FAILED as highest-progress error, got %+v", res)
+	}
+}
+
+func TestControlLoopStallSelfHealResetCadence(t *testing.T) {
+	oldSteady, oldRetry := healthSteadyInterval, healthRetryInterval
+	healthSteadyInterval = 25 * time.Millisecond
+	healthRetryInterval = 25 * time.Millisecond
+	defer func() {
+		healthSteadyInterval = oldSteady
+		healthRetryInterval = oldRetry
+	}()
+
+	p := profile{Mode: flavor, Default: "proxy", DNS: "1.1.1.1"}
+	cfg := obj{
+		"log":       obj{"disabled": true},
+		"dns":       obj{"servers": []obj{{"type": "local", "tag": "lan-dns"}}, "final": "lan-dns"},
+		"outbounds": []obj{{"type": "direct", "tag": "direct"}, {"type": "direct", "tag": "proxy"}, {"type": "xz-choices", "tag": "choices"}},
+		"route":     obj{"final": "direct"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, err := createConfigured(ctx, p, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sequence: fail(1)->0, fail(2)->1, fail(3)->1, fail(4)->2, VERIFIED->reset counter(2), fail(1)->2, fail(2)->3.
+	seq := []probeResult{
+		{state: "DNS_FAILED", ms: 5000},
+		{state: "DNS_FAILED", ms: 5000},
+		{state: "TCP_FAILED", ms: 1200},
+		{state: "DNS_FAILED", ms: 5000},
+		{state: "VERIFIED", ms: 42},
+		{state: "DNS_FAILED", ms: 5000},
+		{state: "TLS_FAILED", ms: 900},
+	}
+	wantResets := []int32{0, 1, 1, 2, 2, 2, 3}
+
+	var idx atomic.Int32
+	var resets atomic.Int32
+	check := func(_ context.Context) probeResult {
+		i := int(idx.Add(1)) - 1
+		if i < len(seq) {
+			return seq[i]
+		}
+		return probeResult{state: "VERIFIED", ms: 10}
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- controlLoop(ctx, cancel, bufio.NewReader(inR), outW, core.Box, check, controlHooks{
+			onStallReset: func() {
+				resets.Add(1)
+			},
+		})
+		_ = outW.Close()
+	}()
+
+	lines := make(chan string, 32)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+
+	nextLine := func() string {
+		t.Helper()
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatal("stdout closed unexpectedly")
+			}
+			return line
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for controlLoop output")
+			return ""
+		}
+	}
+
+	if got := nextLine(); got != "STARTED "+flavor {
+		t.Fatalf("got %q want STARTED %s", got, flavor)
+	}
+	for i, want := range seq {
+		got := nextLine()
+		expectLine := fmt.Sprintf("HEALTH %s %s %d", flavor, want.state, want.ms)
+		if got != expectLine {
+			t.Fatalf("step %d: got %q want %q", i, got, expectLine)
+		}
+		if r := resets.Load(); r != wantResets[i] {
+			t.Fatalf("step %d (%s): resets=%d want %d", i, want.state, r, wantResets[i])
+		}
+	}
+
+	_ = inW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("controlLoop error: %v", err)
+	}
+}
+
+func TestSecondaryHealthLoopIsolationAndReset(t *testing.T) {
+	oldSteady, oldSecRetry := healthSteadyInterval, secondaryHealthRetryInterval
+	healthSteadyInterval = 20 * time.Millisecond
+	secondaryHealthRetryInterval = 20 * time.Millisecond
+	defer func() {
+		healthSteadyInterval = oldSteady
+		secondaryHealthRetryInterval = oldSecRetry
+	}()
+
+	seq := []probeResult{
+		{state: "DNS_FAILED", ms: 4000},
+		{state: "DNS_FAILED", ms: 4000},
+		{state: "VERIFIED", ms: 55},
+		{state: "TCP_FAILED", ms: 800},
+		{state: "TCP_FAILED", ms: 850},
+	}
+	wantResets := []int32{0, 1, 1, 1, 2}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var idx atomic.Int32
+	var resets atomic.Int32
+	type stepObs struct {
+		res    probeResult
+		resets int32
+	}
+	obsCh := make(chan stepObs, len(seq)+2)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSecondaryHealthLoop(
+			ctx,
+			nil,
+			func(_ context.Context) probeResult {
+				i := int(idx.Add(1)) - 1
+				if i < len(seq) {
+					return seq[i]
+				}
+				cancel()
+				return probeResult{state: "VERIFIED", ms: 1}
+			},
+			func(res probeResult) {
+				obsCh <- stepObs{res: res, resets: resets.Load()}
+				if int(idx.Load()) >= len(seq) {
+					cancel()
+				}
+			},
+			func() {
+				resets.Add(1)
+			},
+		)
+	}()
+
+	for i, want := range seq {
+		select {
+		case obs := <-obsCh:
+			if obs.res != want || obs.resets != wantResets[i] {
+				t.Fatalf("step %d: got res=%+v resets=%d want res=%+v resets=%d", i, obs.res, obs.resets, want, wantResets[i])
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out at secondary health step %d", i)
+		}
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("secondary health loop did not exit on cancel")
+	}
+}
+
+func TestManualProbeTriggersBothPrimaryAndSecondary(t *testing.T) {
+	oldSteady, oldRetry, oldSecRetry := healthSteadyInterval, healthRetryInterval, secondaryHealthRetryInterval
+	healthSteadyInterval = 5 * time.Second
+	healthRetryInterval = 5 * time.Second
+	secondaryHealthRetryInterval = 5 * time.Second
+	defer func() {
+		healthSteadyInterval = oldSteady
+		healthRetryInterval = oldRetry
+		secondaryHealthRetryInterval = oldSecRetry
+	}()
+
+	p := profile{Mode: flavor, Default: "proxy", DNS: "1.1.1.1"}
+	cfg := obj{
+		"log":       obj{"disabled": true},
+		"dns":       obj{"servers": []obj{{"type": "local", "tag": "lan-dns"}}, "final": "lan-dns"},
+		"outbounds": []obj{{"type": "direct", "tag": "direct"}, {"type": "direct", "tag": "proxy"}, {"type": "xz-choices", "tag": "choices"}},
+		"route":     obj{"final": "direct"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core, err := createConfigured(ctx, p, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	secTrigger := make(chan struct{}, 1)
+	secObs := make(chan probeResult, 8)
+	var secCalls atomic.Int32
+	secDone := make(chan struct{})
+	go func() {
+		defer close(secDone)
+		runSecondaryHealthLoop(
+			ctx,
+			secTrigger,
+			func(_ context.Context) probeResult {
+				n := secCalls.Add(1)
+				return probeResult{state: "VERIFIED", ms: int64(20 + n)}
+			},
+			func(res probeResult) {
+				secObs <- res
+			},
+			nil,
+		)
+	}()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var priCalls atomic.Int32
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- controlLoop(
+			ctx,
+			cancel,
+			bufio.NewReader(inR),
+			outW,
+			core.Box,
+			func(_ context.Context) probeResult {
+				n := priCalls.Add(1)
+				return probeResult{state: "VERIFIED", ms: int64(10 + n)}
+			},
+			controlHooks{
+				onManualProbe: func() {
+					select {
+					case secTrigger <- struct{}{}:
+					default:
+					}
+				},
+			},
+		)
+		_ = outW.Close()
+	}()
+
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(outR)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+
+	readLine := func() string {
+		t.Helper()
+		select {
+		case l := <-lines:
+			return l
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stdout")
+			return ""
+		}
+	}
+
+	if got := readLine(); got != "STARTED "+flavor {
+		t.Fatalf("got %q want STARTED", got)
+	}
+	// Initial startup probes fire immediately for both primary and secondary.
+	if got := readLine(); got != fmt.Sprintf("HEALTH %s VERIFIED 11", flavor) {
+		t.Fatalf("initial primary health=%q", got)
+	}
+	select {
+	case s1 := <-secObs:
+		if s1.state != "VERIFIED" || s1.ms != 21 {
+			t.Fatalf("initial secondary health=%+v", s1)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("secondary did not run startup probe immediately")
+	}
+
+	// Send manual PROBE while both loops are sleeping on 5s steady interval.
+	tStart := time.Now()
+	if _, err := io.WriteString(inW, "PROBE\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLine(); got != fmt.Sprintf("HEALTH %s VERIFIED 12", flavor) {
+		t.Fatalf("manual primary health=%q", got)
+	}
+	select {
+	case s2 := <-secObs:
+		if s2.state != "VERIFIED" || s2.ms != 22 {
+			t.Fatalf("manual secondary health=%+v", s2)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("manual PROBE did not trigger secondary probe")
+	}
+	if elapsed := time.Since(tStart); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("manual PROBE was not immediate: %v", elapsed)
+	}
+
+	_ = inW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("controlLoop error: %v", err)
+	}
+	select {
+	case <-secDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("secondary health loop did not stop on shutdown")
 	}
 }

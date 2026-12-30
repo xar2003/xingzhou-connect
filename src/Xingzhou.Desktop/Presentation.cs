@@ -21,11 +21,10 @@ public partial class Shell
             using var output = File.Create(Path.Combine(directory, file + ".png")); enc.Save(output);
         }
         Go(0); Draw("home");
-        Go(1); Draw("node");
+        Go(1);
         foreach (var proto in Enum.GetValues<Protocol>())
         {
-            var options = Body.Children.OfType<Border>().First();
-            var button = All(options).OfType<Button>().Single(b => AutomationProperties.GetName(b) == TitleOf(proto));
+            var button = All(Body).OfType<Button>().Single(b => AutomationProperties.GetName(b) == TitleOf(proto));
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Draw(ModeOf(proto));
         }
@@ -41,6 +40,24 @@ public partial class Shell
             Port = 51820,
             Address = "10.99.0.2",
             DNS = "1.1.1.1"
+        };
+        Guid secondaryId = Guid.NewGuid();
+        nodes[secondaryId] = new Node
+        {
+            Name = "东京高速 · 常规机房",
+            Protocol = Protocol.AnyTls,
+            ExitRoleLabel = "高速常规",
+            Host = "198.51.100.88",
+            Port = 443,
+            TlsSni = "jp-fast.example.org",
+            TlsCertSha256 = new string('B', 64),
+            TlsPskHex = new string('c', 64),
+            TlsMinIdle = 3,
+            TlsMaxIdle = 8,
+            TlsIdleTimeoutSec = 90,
+            TlsPaddingMin = 16,
+            TlsPaddingMax = 256,
+            TlsMinServerRev = "1.8.0-M1"
         };
         current = Guid.NewGuid();
         nodes[current] = new Node
@@ -60,7 +77,7 @@ public partial class Shell
             TlsMinServerRev = "1.8.0-M1",
             SubscriptionUri = Subscription.BuildSubUri("192.0.2.45", 443, "edge.example.org", new string('A', 64), string.Concat(Enumerable.Repeat("d4e5", 16)), "示例节点 · AnyTLS"),
             SubscriptionMemberId = "m_7a9c4e1b203f",
-            SubscriptionSyncedUtc = "2026-12-29T04:15:00Z",
+            SubscriptionSyncedUtc = "2026-12-30T04:15:00Z",
             BackupNodeId = backupId,
             AutoFailover = true,
             Apps =
@@ -82,22 +99,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.9.1",
-            PublishedUtc: "2026-12-29T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.9.1.zip",
-            AssetSize: 54_810_240,
+            Version: "0.9.6",
+            PublishedUtc: "2026-12-30T08:00:00Z",
+            AssetName: "Xingzhou-Connect-0.9.6.zip",
+            AssetSize: 55_120_640,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
             MinClientVersion: "0.9.0",
             Notes:
             [
-                "优化新手 4 步向导中的一次性内存管道密码转密钥提示与超时反馈",
-                "增强本机物理网卡直连 443 / 8443 端口 TLS 握手与证书指纹校验精度",
+                "优化双出口协同分流下主/副 AnyTLS 会话池 10 秒自愈复位体验",
+                "增强服务器与节点 1 键直切卡片的键盘导航与视觉反馈",
                 "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.9.0",
+            CurrentVersion: "0.9.5",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -107,7 +124,7 @@ public partial class Shell
         previewDirectDns = "192.0.2.53";
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.9.0 -> 0.9.1).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.9.5 -> 0.9.6).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -197,6 +214,106 @@ public partial class Shell
         Go(2); Draw("rules-sites");
         ruleTab = 0;
 
+        // 0.9.5 Dual-Exit Preview: Residential Primary + Datacenter Secondary live Home, Rules & Multi-Node Editor.
+        Guid singlePrimaryId = current;
+        Guid dualPrimaryId = Guid.NewGuid();
+        nodes[dualPrimaryId] = new Node
+        {
+            Name = "洛杉矶 9929 · 住宅纯净",
+            Protocol = Protocol.AnyTls,
+            ExitRoleLabel = "住宅纯净",
+            SecondaryNodeId = secondaryId,
+            Host = "192.0.2.45",
+            Port = 443,
+            TlsSni = "us-res.example.org",
+            TlsCertSha256 = new string('A', 64),
+            TlsPskHex = new string('b', 64),
+            TlsMinIdle = 3,
+            TlsMaxIdle = 8,
+            TlsIdleTimeoutSec = 90,
+            TlsPaddingMin = 16,
+            TlsPaddingMax = 256,
+            TlsMinServerRev = "1.8.0-M1",
+            Apps =
+            [
+                new("WeChat.exe", "direct"),
+                new("DingTalk.exe", "direct"),
+                new("msedge.exe", "web"),
+                new("chrome.exe", "web"),
+                new("steam.exe", "secondary"),
+                new("devcli.exe", "proxy")
+            ],
+            Sites =
+            [
+                new("chatgpt.com", "proxy", true),
+                new("claude.ai", "proxy", true),
+                new("antigravity.google", "proxy", true),
+                new("youtube.com", "secondary", true),
+                new("github.com", "secondary", true),
+                new("bilibili.com", "direct", true),
+                new("ads.example.net", "deny", true)
+            ]
+        };
+        current = dualPrimaryId;
+        var dualTelemSnap = sampleTelemSnap with
+        {
+            UptimeS = 684,
+            ActiveConns = 22,
+            ClosedConns = 146,
+            Tls = sampleTelemSnap.Tls! with
+            {
+                ActiveStreams = 4,
+                IdleSessions = 3,
+                PoolHits = 184,
+                PoolOpens = 5,
+                LastRttMs = 138.2,
+                SrvRttMs = 132.4,
+                SrvMinRttMs = 128.0,
+                SrvRetransPct = 0.1
+            },
+            SecondaryTls = new TelemetryTls(
+                Configured: true,
+                Ready: true,
+                ServerRev: "1.8.0",
+                Port: 443,
+                ActiveStreams: 6,
+                IdleSessions: 3,
+                PoolHits: 312,
+                PoolOpens: 6,
+                LastRttMs: 42.1,
+                ServerTelemOk: true,
+                SrvCc: "bbr",
+                SrvRttMs: 39.6,
+                SrvMinRttMs: 36.2,
+                SrvCwnd: 64,
+                SrvRetransPct: 0.2,
+                SrvCpuBusy: 5.1,
+                SrvCpuSteal: 0.1,
+                SrvFqDropped: 0,
+                SrvRmemMax: 16777216,
+                SrvWmemMax: 16777216),
+            SecondaryHealth = "VERIFIED",
+            SecondaryLatencyMs = 42
+        };
+        previewTelemetry = new TelemetryView(true, "", dualTelemSnap, "14:32:18", ServerCompatState.Matched);
+        previewSnapshot = new SessionSnapshot(
+            "VERIFIED",
+            "已连接 · 双出口协同",
+            "primary",
+            "tls",
+            138,
+            Connected: true,
+            CanSwitchLane: false,
+            UnexpectedDrop: false,
+            Detail: null,
+            Telemetry: previewTelemetry);
+        status = "已连接 · 双出口协同";
+        Go(0); Draw("dual-exit-home");
+
+        ruleTab = 1;
+        Go(2); Draw("dual-exit-rules");
+        ruleTab = 0;
+
         // Offline render of the Mullvad-style local-preview redacted diagnostic report panel.
         string redactedReport = BuildVerifiedDiagnosticReport();
         TitleBlock.Text = "脱敏诊断报告（本地预览）";
@@ -214,17 +331,24 @@ public partial class Shell
         throughput.Reset();
         status = "未连接";
 
+        // Render node.png showcasing 0.9.5 1-click multi-node switcher, role tag chips, and dual-exit binding.
+        Go(1); Draw("node");
+
+        current = singlePrimaryId;
+        nodes.Remove(dualPrimaryId);
+
         Go(3); Draw("browser");
         Go(4); Draw("components");
 
 #if XZ_LAB
         Go(5); Draw("server-tls");
 #else
-        // 0.9.0 Pure-Beginner 4-Step Guided Deploy Preview (password-to-key mode, collapsed SNI/WanDev, inherit rules).
+        // 0.9.5 Pure-Beginner 4-Step Guided Deploy Preview (password-to-key mode, zero saved-server clutter).
         previewBeginnerMode = true;
         previewHostOverride = "";
         previewDeployment = null;
         previewMemberList = null;
+        previewSavedTargets = null;
         previewPreProbe = null;
         previewPostProbe = null;
         previewBootstrapResult = null;
@@ -233,10 +357,21 @@ public partial class Shell
         previewHostOverride = null;
 
         var tlsTarget = new DeployTarget("192.0.2.45", 22, "root", "", "", "tls", 443, DeployTarget.DefaultTlsSni, "");
+        previewSavedTargets =
+        [
+            new SavedServerTarget(
+                ServerTargetStore.MakeId("192.0.2.45", 22, "tls"),
+                "洛杉矶 9929 · 住宅纯净",
+                "192.0.2.45", 22, "root", "", "", "tls", 443, DeployTarget.DefaultTlsSni, "", "2026-12-30T04:10:00Z"),
+            new SavedServerTarget(
+                ServerTargetStore.MakeId("198.51.100.88", 19255, "tls"),
+                "东京高速 · 常规机房",
+                "198.51.100.88", 19255, "root", "", "", "tls", 8443, DeployTarget.DefaultTlsSni, "", "2026-12-29T18:20:00Z")
+        ];
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.9.0",
+            Version = "0.9.5",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -248,7 +383,7 @@ public partial class Shell
         previewBootstrapResult = new SshBootstrapResult(
             IdentityPath: "",
             KnownHostsPath: "",
-            HostFingerprint: "SHA256:9xExampleSyntheticHostFingerprint090Preview",
+            HostFingerprint: "SHA256:9xExampleSyntheticHostFingerprint095Preview",
             PubkeyAuthFixed: false,
             PasswordAuthLocked: true,
             KeyVerified: true,
@@ -276,7 +411,7 @@ public partial class Shell
             Enabled = true,
             SHA256 = new string('a', 64),
             CertSHA256 = new string('C', 64),
-            Previous = "0.8.0",
+            Previous = "0.9.0",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
             SupportsSubscriptions = true,
@@ -411,6 +546,7 @@ public partial class Shell
         Draw("member-issued");
 
         previewMemberList = null;
+        previewSavedTargets = null;
         previewDeployment = null;
         previewPostProbe = null;
         previewBootstrapResult = null;
@@ -420,7 +556,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.9.0", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.9.5", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with
@@ -433,7 +569,7 @@ public partial class Shell
                 Active = true,
                 Enabled = true,
                 SHA256 = new string('a', 64),
-                Previous = "0.8.0",
+                Previous = "0.9.0",
                 PreviousHash = new string('b', 64)
             }
         };

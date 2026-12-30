@@ -11,6 +11,7 @@ public partial class Shell
            managementTlsWanDev = "";
     DeploymentPlan? previewDeployment;
     TlsMemberListResult? previewMemberList;
+    SavedServerTarget[]? previewSavedTargets;
     bool previewBeginnerMode;
     string? previewHostOverride;
     PortProbeResult? previewPreProbe;
@@ -113,6 +114,17 @@ public partial class Shell
 
         var details = Stack();
         var manager = new Deployment(storage, parts, arch => Deployment.Embedded(typeof(App).Assembly, arch));
+        var targetStore = new ServerTargetStore(storage);
+        SavedServerTarget[] savedTargets;
+        if (preview)
+        {
+            savedTargets = previewSavedTargets ?? [];
+        }
+        else
+        {
+            try { savedTargets = targetStore.LoadAll(); }
+            catch { savedTargets = []; }
+        }
         DeploymentPlan? checkedPlan = initialPlan;
         TlsMemberListResult? memberList = preview ? previewMemberList : null;
         string? memberListServerId = preview ? initialPlan?.Remote.ID : null;
@@ -128,7 +140,29 @@ public partial class Shell
         bool postProbeLoading = false;
         int postProbeGen = 0;
 
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.0";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.5";
+
+        string DeriveServerTargetLabel(DeployTarget target, DeploymentPlan? plan = null)
+        {
+            var matched = nodes.Values.FirstOrDefault(n =>
+                    string.Equals(n.Host, target.Host, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(n.Mode, target.Mode, StringComparison.OrdinalIgnoreCase) &&
+                    n.Port == target.Port)
+                ?? nodes.Values.FirstOrDefault(n =>
+                    string.Equals(n.Host, target.Host, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(n.Mode, target.Mode, StringComparison.OrdinalIgnoreCase));
+            string raw = matched?.Name
+                ?? (!string.IsNullOrWhiteSpace(plan?.Name) ? plan.Name : target.Host);
+            raw = (raw ?? target.Host).Trim();
+            return raw.Length > 40 ? raw[..40].TrimEnd() : raw;
+        }
+
+        void SaveTargetToStore(DeployTarget target, DeploymentPlan? plan = null)
+        {
+            if (preview) return;
+            try { savedTargets = targetStore.Upsert(target, DeriveServerTargetLabel(target, plan)); }
+            catch { }
+        }
 
         void ResetMembers()
         {
@@ -485,7 +519,20 @@ public partial class Shell
         service.Padding = new Thickness(16, 8, 16, 8);
         service.Margin = new Thickness(0, 0, 0, 7);
 
+        // ---- Saved Servers 1-Click Switcher Strip (0.9.5) ----
+        var savedTargetsHost = new Border
+        {
+            Background = BrushOf("#FFFFFF"),
+            BorderBrush = BrushOf(Light),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 8, 14, 6),
+            Margin = new Thickness(0, 0, 0, 7),
+            Visibility = Visibility.Collapsed
+        };
+
         Body.Children.Add(stepperHost);
+        Body.Children.Add(savedTargetsHost);
         Body.Children.Add(compactTargetHost);
         Body.Children.Add(login);
         Body.Children.Add(service);
@@ -735,6 +782,7 @@ public partial class Shell
             Remember();
             var target = ReadTarget();
             checkedPlan = await Task.Run(() => manager.Inspect(target, progress));
+            SaveTargetToStore(target, checkedPlan);
             Refresh();
             if (checkedPlan is { Target.Mode: "tls", CanInstall: true } readyToInstall)
                 _ = RunPreDeployProbeAsync(readyToInstall.Target);
@@ -802,6 +850,7 @@ public partial class Shell
                     lastSshLockedHost = hostText;
                     lastSshLockedPort = parsedSshPort;
                 }
+                try { SaveTargetToStore(ReadTarget()); } catch { }
                 Refresh();
 
                 Say("专属 Ed25519 密钥已验通，正在检查服务器状态…");
@@ -889,6 +938,8 @@ public partial class Shell
                 current = id;
                 FootName.Text = nodes[id].Name;
             }
+            if (operation is "install" or "collect" or "upgrade")
+                SaveTargetToStore(before.Target, checkedPlan);
             Refresh();
             if (operation is "install" or "collect")
             {
@@ -958,6 +1009,7 @@ public partial class Shell
             current = newId;
             FootName.Text = nodes[newId].Name;
             checkedPlan = newPlan with { Remote = installed };
+            SaveTargetToStore(newTarget, checkedPlan);
             Refresh();
 
             Say("TCP 8443 部署完成，正在执行本机物理直连 TLS 校验…");
@@ -1672,6 +1724,190 @@ public partial class Shell
             bootstrapSummaryHost.Visibility = Visibility.Visible;
         }
 
+        void UpdateSavedTargetsStrip()
+        {
+            if (protocol.SelectedIndex == 2 || savedTargets.Length == 0)
+            {
+                savedTargetsHost.Visibility = Visibility.Collapsed;
+                savedTargetsHost.Child = null;
+                return;
+            }
+
+            string curHost = host.Text.Trim();
+            int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int curSshPort);
+            string curMode = protocol.SelectedIndex switch { 0 => "wg", 1 => "awg", 3 => "tls", _ => "" };
+
+            var addNewBtn = SmallBtn("＋ 部署新服务器", () =>
+            {
+                syncing = true;
+                try
+                {
+                    host.Text = "";
+                    sshPort.Text = "22";
+                    user.Text = "root";
+                    protocol.SelectedIndex = 3;
+                    port.Text = "443";
+                    sni.Text = DeployTarget.DefaultTlsSni;
+                    wanDev.Text = "";
+                    identity.Text = "";
+                    known.Text = "";
+                    initialPwd.Clear();
+                    authMode = 0;
+                    tlsAdvancedExpanded = false;
+                    runningConfigExpanded = false;
+                }
+                finally { syncing = false; }
+                checkedPlan = null;
+                ResetMembers();
+                ResetProbes();
+                Refresh();
+                Say("已切换至新服务器部署向导，填入云商公网 IPv4 与一次性初始密码即可一键配置。");
+            });
+            addNewBtn.MinHeight = 26;
+            addNewBtn.Padding = new Thickness(10, 2, 10, 2);
+            addNewBtn.FontSize = 11.8;
+            AutomationProperties.SetName(addNewBtn, "部署新服务器");
+
+            var pillsWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            foreach (var item in savedTargets)
+            {
+                var targetItem = item;
+                bool isCurrent =
+                    string.Equals(targetItem.Host, curHost, StringComparison.OrdinalIgnoreCase) &&
+                    targetItem.SshPort == curSshPort &&
+                    string.Equals(targetItem.Mode, curMode, StringComparison.OrdinalIgnoreCase);
+
+                string displayLabel = string.IsNullOrWhiteSpace(targetItem.Label)
+                    ? targetItem.Host
+                    : targetItem.Label;
+                string protoTag = targetItem.Mode switch
+                {
+                    "tls" => "AnyTLS",
+                    "awg" => "AWG",
+                    _ => "WG"
+                };
+
+                var labelBlock = Label(displayLabel, 12.2, isCurrent ? Green : Ink, true);
+                labelBlock.MaxWidth = 155;
+                labelBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+                labelBlock.TextWrapping = TextWrapping.NoWrap;
+
+                var hostBlock = Label($"{targetItem.Host}:{targetItem.SshPort}", 11.2, Muted);
+                hostBlock.TextWrapping = TextWrapping.NoWrap;
+
+                var protoPill = MiniBadge(
+                    protoTag,
+                    targetItem.Mode == "tls" ? "#0E6F5E" : "#4A656E",
+                    targetItem.Mode == "tls" ? "#DFF4EC" : "#EBF1F3");
+
+                var selectBtn = new Button
+                {
+                    Content = Row(labelBlock, Gap(6), hostBlock, Gap(6), protoPill),
+                    MinHeight = 24,
+                    Padding = new Thickness(2, 1, 4, 1),
+                    Background = Brushes.Transparent,
+                    BorderBrush = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = $"点击切换至 {targetItem.User}@{targetItem.Host}:{targetItem.SshPort}（{protoTag} :{targetItem.Port}）"
+                };
+                AutomationProperties.SetName(selectBtn, "切换服务器 " + displayLabel);
+                selectBtn.Click += (_, _) =>
+                {
+                    syncing = true;
+                    try
+                    {
+                        host.Text = targetItem.Host;
+                        sshPort.Text = targetItem.SshPort.ToString(CultureInfo.InvariantCulture);
+                        user.Text = targetItem.User;
+                        identity.Text = targetItem.IdentityPath;
+                        known.Text = targetItem.KnownHostsPath;
+                        protocol.SelectedIndex = targetItem.Mode switch
+                        {
+                            "awg" => 1,
+                            "tls" => 3,
+                            _ => 0
+                        };
+                        port.Text = targetItem.Port.ToString(CultureInfo.InvariantCulture);
+                        sni.Text = targetItem.Mode == "tls"
+                            ? (string.IsNullOrWhiteSpace(targetItem.Sni) ? DeployTarget.DefaultTlsSni : targetItem.Sni)
+                            : DeployTarget.DefaultTlsSni;
+                        wanDev.Text = targetItem.Mode == "tls" ? targetItem.WanDev : "";
+                        tlsAdvancedExpanded = targetItem.Mode == "tls" &&
+                            (!string.Equals(sni.Text, DeployTarget.DefaultTlsSni, StringComparison.OrdinalIgnoreCase) ||
+                             !string.IsNullOrWhiteSpace(wanDev.Text));
+                        initialPwd.Clear();
+                        authMode = 1;
+                        runningConfigExpanded = false;
+                    }
+                    finally { syncing = false; }
+                    Remember();
+                    checkedPlan = null;
+                    ResetMembers();
+                    ResetProbes();
+                    Refresh();
+                    Say($"已切换至「{displayLabel}」，直接点「检查服务器」即可维护，无需重填。");
+                };
+
+                var removeBtn = new Button
+                {
+                    Content = "×",
+                    Width = 20,
+                    Height = 20,
+                    MinHeight = 20,
+                    Padding = new Thickness(0),
+                    FontSize = 12,
+                    Background = Brushes.Transparent,
+                    BorderBrush = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = BrushOf("#7A919A"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalContentAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(2, 0, 0, 0),
+                    ToolTip = "从快捷切换列表中移除（不卸载服务器，也不删除本机节点）"
+                };
+                AutomationProperties.SetName(removeBtn, "移除已保存服务器 " + displayLabel);
+                removeBtn.Click += (_, _) =>
+                {
+                    if (preview) return;
+                    if (MessageBox.Show(
+                        this,
+                        $"确定从「已保存服务器」快捷列表中移除「{displayLabel}」（{targetItem.Host}:{targetItem.SshPort}）吗？\n\n仅移除快捷连接记录，不会影响服务器运行或本机已保存节点。",
+                        "移除服务器记录 · 行舟 Connect",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question,
+                        MessageBoxResult.No) != MessageBoxResult.Yes)
+                        return;
+                    try
+                    {
+                        savedTargets = targetStore.Remove(targetItem.Id);
+                        Refresh();
+                        Say($"已从已保存服务器列表中移除「{displayLabel}」。");
+                    }
+                    catch (Exception ex) { Say(Message(ex), true); }
+                };
+
+                var pillBorder = new Border
+                {
+                    Background = BrushOf(isCurrent ? "#E8F6F2" : "#F7FAFB"),
+                    BorderBrush = BrushOf(isCurrent ? "#0E6F5E" : "#D8E3E6"),
+                    BorderThickness = new Thickness(isCurrent ? 1.5 : 1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(7, 3, 5, 3),
+                    Margin = new Thickness(0, 0, 8, 5),
+                    Child = Row(selectBtn, removeBtn)
+                };
+                pillsWrap.Children.Add(pillBorder);
+            }
+
+            savedTargetsHost.Child = Stack(
+                Apart(
+                    Row(Label("已保存服务器（点击即切）", 13.5, Ink, true), Gap(8), MiniBadge($"{savedTargets.Length} 台", Green, "#E2F4EE")),
+                    addNewBtn),
+                pillsWrap);
+            savedTargetsHost.Visibility = Visibility.Visible;
+        }
+
         void Refresh()
         {
             bool tcp = protocol.SelectedIndex == 2;
@@ -1684,6 +1920,7 @@ public partial class Shell
             AutomationProperties.SetName(port, tls ? "TCP 端口" : "UDP 端口");
 
             stepperHost.Visibility = tcp ? Visibility.Collapsed : Visibility.Visible;
+            UpdateSavedTargetsStrip();
             login.Visibility = tcp || collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
             service.Visibility = collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
             beginnerPanel.Visibility = beginner ? Visibility.Visible : Visibility.Collapsed;
@@ -1772,8 +2009,8 @@ public partial class Shell
             hint.Text = tls
                 ? $"内置 xz-server {bundle}（ARM64 / x86-64）独立部署 xingzhou-tls.service，自动放行系统防火墙并开启 BBR 4MiB 优化。"
                 : DeployTarget.PrivateV4(host.Text.Trim())
-                    ? $"私网模式 · 仅监听所填地址，仅接受本机直连网卡 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3 至 0.8.0 升级与回滚。"
-                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 至 0.8.0 升级）。请按需放行所选 UDP 端口。";
+                    ? $"私网模式 · 仅监听所填地址，仅接受本机直连网卡 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3 至 0.9.0 升级与回滚。"
+                    : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 至 0.9.0 升级）。请按需放行所选 UDP 端口。";
 
             if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
@@ -1855,7 +2092,7 @@ public partial class Shell
                     info.Children.Add(Label($"SNI {sniShown} · 证书指纹 {fp} · 网卡 {wanShown}{prevPart}", 12.2, Muted));
                 }
                 if (!r.BbrEnabled && !plan.CanInstall)
-                    info.Children.Add(Label("提示：远端当前未使用 BBR 拥塞控制，升级至 0.9.0 或重新部署将自动写入 BBR/4MiB 优化。", 11.8, Muted));
+                    info.Children.Add(Label($"提示：远端当前未使用 BBR 拥塞控制，升级至 {bundle} 或重新部署将自动写入 BBR/4MiB 优化。", 11.8, Muted));
             }
             else
             {

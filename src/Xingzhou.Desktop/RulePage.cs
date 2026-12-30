@@ -10,17 +10,8 @@ public partial class Shell
 
     sealed record RuleDraftState(string DefaultVia, bool AskBrowser, Rule[] Apps, Rule[] Sites);
 
-    static string RouteExplain(string via) => via switch
-    {
-        "proxy" => "按进程名匹配 · 走代理节点",
-        "direct" => "按进程名匹配 · 本地直连",
-        "deny" => "按进程名匹配 · 阻断连接",
-        "web" => "按进程名匹配 · 交给网站规则分流",
-        _ => "按进程名匹配"
-    };
-
-    static string FormatAppSubtitle(string exeName, string via, bool showFriendly) =>
-        showFriendly ? $"{exeName}  ·  {RouteExplain(via)}" : RouteExplain(via);
+    static string FormatAppSubtitle(string exeName, string explain, bool showFriendly) =>
+        showFriendly ? $"{exeName}  ·  {explain}" : explain;
 
     static void ApplyAppIconImage(Border badge, ImageSource img)
     {
@@ -52,6 +43,11 @@ public partial class Shell
 
         Guid nodeId = current;
         Node savedBaseline = initialNode;
+        Node? secondaryNode = ResolveSecondary(nodeId, initialNode);
+        bool hasSecondary = secondaryNode != null;
+        string priRoleLabel = hasSecondary ? initialNode.PrimaryExitLabel : "节点";
+        string secRoleLabel = hasSecondary ? Node.SecondaryExitLabelOf(secondaryNode) : "副出口(回退主)";
+        string denyLabel = hasSecondary ? "拦截" : "阻止";
         string defaultVia = initialNode.Default == "direct" ? "direct" : "proxy";
         bool askBrowser = initialNode.AskBrowser;
         var apps = initialNode.Apps.ToList();
@@ -65,6 +61,79 @@ public partial class Shell
         int renderGen = 0;
         CancellationTokenSource? rowIconCts = null;
         bool suppressEvents = false;
+        string[] currentFilterValues = ["", "proxy", "direct", "deny", "web"];
+        string[] currentAddExitValues = RuleExitValues;
+
+        bool ShowSecondaryMode() =>
+            hasSecondary ||
+            apps.Any(r => r.Via == "secondary") ||
+            sites.Any(r => r.Via == "secondary");
+
+        string DisplayViaLabel(string? via) => via switch
+        {
+            "proxy" => priRoleLabel,
+            "secondary" => secRoleLabel,
+            "direct" => "直连",
+            "deny" => denyLabel,
+            "web" => "按网站",
+            _ => "默认"
+        };
+
+        string ExplainAppRoute(string via) => via switch
+        {
+            "proxy" => $"按进程名匹配 · 走{priRoleLabel}",
+            "secondary" => $"按进程名匹配 · 走{secRoleLabel}",
+            "direct" => "按进程名匹配 · 本地直连",
+            "deny" => "按进程名匹配 · 阻断连接",
+            "web" => "按进程名匹配 · 交给网站规则分流",
+            _ => "按进程名匹配"
+        };
+
+        StackPanel BuildActionPills(string initialVia, (string Via, string Label)[] options, string targetMatch, Action<string> onSelect)
+        {
+            string selectedVia = initialVia;
+            var buttons = new List<(string Via, Button Button)>(options.Length);
+            var bar = Row();
+
+            void PaintAll()
+            {
+                foreach (var (v, btn) in buttons)
+                {
+                    bool active = v == selectedVia;
+                    var (bg, fg, border) = active ? ExitActivePalette(v) : ExitPalette(v);
+                    btn.Background = BrushOf(bg);
+                    btn.Foreground = BrushOf(fg);
+                    btn.BorderBrush = BrushOf(border);
+                    btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                }
+            }
+
+            for (int idx = 0; idx < options.Length; idx++)
+            {
+                var (viaVal, caption) = options[idx];
+                var b = new Button
+                {
+                    Content = caption,
+                    MinHeight = 27,
+                    Padding = new Thickness(9, 2, 9, 2),
+                    FontSize = 12,
+                    BorderThickness = new Thickness(1),
+                    Margin = new Thickness(idx == 0 ? 0 : 4, 0, 0, 0)
+                };
+                AutomationProperties.SetName(b, $"{targetMatch} 设为 {caption}");
+                b.Click += (_, _) =>
+                {
+                    if (selectedVia == viaVal) return;
+                    selectedVia = viaVal;
+                    PaintAll();
+                    onSelect(viaVal);
+                };
+                buttons.Add((viaVal, b));
+                bar.Children.Add(b);
+            }
+            PaintAll();
+            return bar;
+        }
 
         Node BuildDraft() => savedBaseline with
         {
@@ -123,8 +192,8 @@ public partial class Shell
             toolBtn.Margin = new Thickness(6, 0, 0, 0);
 
         // ---- Policy Defaults Strip ----
-        var fallback = Dropdown(["节点", "直连"], defaultVia == "direct" ? 1 : 0);
-        fallback.Width = 104;
+        var fallback = Dropdown([priRoleLabel, "直连"], defaultVia == "direct" ? 1 : 0);
+        fallback.Width = hasSecondary ? 116 : 104;
         fallback.Height = 34;
         fallback.FontSize = 13.5;
         ApplyExitStyle(fallback, defaultVia);
@@ -165,7 +234,15 @@ public partial class Shell
             Gap(10),
             fallback,
             ask);
-        var defaultRight = Row(countsPill, liveBadge);
+        var defaultRightItems = new List<UIElement>();
+        if (hasSecondary)
+        {
+            defaultRightItems.Add(Badge($"双出口：{priRoleLabel} + {secRoleLabel}", "#1E5AA8", "#E7F0FD"));
+            defaultRightItems.Add(Gap(8));
+        }
+        defaultRightItems.Add(countsPill);
+        defaultRightItems.Add(liveBadge);
+        var defaultRight = Row([.. defaultRightItems]);
         var policyCard = PanelCard(Apart(defaultLeft, defaultRight), 15, "#FFFFFF", 14);
         policyCard.Margin = new Thickness(0, 0, 0, 12);
         Body.Children.Add(policyCard);
@@ -244,11 +321,49 @@ public partial class Shell
         var runningInfoStrip = Apart(runningCountText, runningTipText);
         runningInfoStrip.Margin = new Thickness(2, 10, 2, 0);
 
+        // ---- Dual-Exit Golden Presets Bar (Site Rules when Secondary Bound) ----
+        var dualMediaPresetBtn = SmallBtn("大流量媒体/下载 → 副出口", () => { });
+        dualMediaPresetBtn.MinHeight = 29;
+        dualMediaPresetBtn.Padding = new Thickness(10, 3, 10, 3);
+        dualMediaPresetBtn.FontSize = 12;
+        dualMediaPresetBtn.Background = BrushOf("#EEF3FD");
+        dualMediaPresetBtn.BorderBrush = BrushOf("#C4D7F5");
+        dualMediaPresetBtn.Foreground = BrushOf("#1E5AA8");
+        dualMediaPresetBtn.ToolTip = "一键将 YouTube / GitHub / Docker / Steam / Netflix 等大流量媒体与下载域名分流至副出口，保护住宅主出口纯净与流量";
+        AutomationProperties.SetName(dualMediaPresetBtn, "大流量媒体/下载 → 副出口");
+
+        var dualAiPresetBtn = SmallBtn("AI / Google → 副出口", () => { });
+        dualAiPresetBtn.MinHeight = 29;
+        dualAiPresetBtn.Padding = new Thickness(10, 3, 10, 3);
+        dualAiPresetBtn.FontSize = 12;
+        dualAiPresetBtn.Background = BrushOf("#E8F6F2");
+        dualAiPresetBtn.BorderBrush = BrushOf("#B8DFD3");
+        dualAiPresetBtn.Foreground = BrushOf(Green);
+        dualAiPresetBtn.ToolTip = "适合主出口为常规高速、副出口为纯净住宅的场景：一键将 OpenAI / Claude / Google / Gemini / X / PayPal 等域名分流至副出口";
+        AutomationProperties.SetName(dualAiPresetBtn, "AI / Google → 副出口");
+
+        var dualPresetBar = new Border
+        {
+            Background = BrushOf("#F4F7FC"),
+            BorderBrush = BrushOf("#D2E0F5"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(11, 7, 11, 7),
+            Margin = new Thickness(0, 10, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = Apart(
+                Row(
+                    MiniBadge("双出口黄金预设", "#1E5AA8", "#E3EEFC"),
+                    Gap(8),
+                    Label($"主：{priRoleLabel}  ·  副：{secRoleLabel}", 12, Muted)),
+                Row(dualMediaPresetBtn, Gap(8), dualAiPresetBtn))
+        };
+
         // ---- Quick Add Strip (Apps & Sites tabs) ----
         var (addWrap, addInput, addPrompt) = PlaceholderInput("输入程序名，如 browser.exe (Ctrl+N)", 255, 34);
         AutomationProperties.SetName(addInput, "快速添加规则");
         var addExit = Dropdown(RuleExitLabels, 0);
-        addExit.Width = 104;
+        addExit.Width = hasSecondary ? 118 : 104;
         addExit.Height = 34;
         addExit.FontSize = 13;
         ApplyExitStyle(addExit, "proxy");
@@ -315,7 +430,7 @@ public partial class Shell
         };
 
         var rowsHost = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var workspace = PanelCard(Stack(tabHeader, searchGrid, runningInfoStrip, quickAddBar, rowsHost), 18, "#FFFFFF", 14);
+        var workspace = PanelCard(Stack(tabHeader, searchGrid, runningInfoStrip, dualPresetBar, quickAddBar, rowsHost), 18, "#FFFFFF", 14);
         workspace.Unloaded += (_, _) => rowIconCts?.Cancel();
         Body.Children.Add(workspace);
 
@@ -422,6 +537,7 @@ public partial class Shell
             StyleSeg(tabSites, activeTab == 1);
             StyleSeg(tabRunning, activeTab == 2);
 
+            dualPresetBar.Visibility = hasSecondary && activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
             quickAddBar.Visibility = activeTab == 2 ? Visibility.Collapsed : Visibility.Visible;
             runningInfoStrip.Visibility = activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
             tabCountHint.Visibility = activeTab == 2 ? Visibility.Collapsed : Visibility.Visible;
@@ -459,24 +575,49 @@ public partial class Shell
             suppressEvents = true;
             try
             {
-                string[] filters = activeTab switch
+                bool secMode = ShowSecondaryMode();
+                string[] filterLabels;
+                if (activeTab == 0)
                 {
-                    0 => ["全部出口", "节点", "直连", "阻止", "按网站"],
-                    1 => ["全部出口", "节点", "直连", "阻止"],
-                    _ => ["全部出口", "已配置", "未配置", "节点", "直连", "阻止", "按网站"]
-                };
-                filterBox.ItemsSource = filters;
+                    filterLabels = secMode
+                        ? ["全部出口", priRoleLabel, secRoleLabel, "按网站", "直连", denyLabel]
+                        : ["全部出口", "节点", "直连", "阻止", "按网站"];
+                    currentFilterValues = secMode
+                        ? ["", "proxy", "secondary", "web", "direct", "deny"]
+                        : ["", "proxy", "direct", "deny", "web"];
+                }
+                else if (activeTab == 1)
+                {
+                    filterLabels = secMode
+                        ? ["全部出口", priRoleLabel, secRoleLabel, "直连", denyLabel]
+                        : ["全部出口", "节点", "直连", "阻止"];
+                    currentFilterValues = secMode
+                        ? ["", "proxy", "secondary", "direct", "deny"]
+                        : ["", "proxy", "direct", "deny"];
+                }
+                else
+                {
+                    filterLabels = secMode
+                        ? ["全部出口", "已配置", "未配置", priRoleLabel, secRoleLabel, "按网站", "直连", denyLabel]
+                        : ["全部出口", "已配置", "未配置", "节点", "直连", "阻止", "按网站"];
+                    currentFilterValues = secMode
+                        ? ["", "configured", "unconfigured", "proxy", "secondary", "web", "direct", "deny"]
+                        : ["", "configured", "unconfigured", "proxy", "direct", "deny", "web"];
+                }
+                filterBox.ItemsSource = filterLabels;
                 filterBox.SelectedIndex = 0;
 
                 if (activeTab == 0)
                 {
-                    addExit.ItemsSource = RuleExitLabels;
+                    currentAddExitValues = secMode ? ["proxy", "secondary", "web", "direct", "deny"] : RuleExitValues;
+                    addExit.ItemsSource = secMode ? [priRoleLabel, secRoleLabel, "按网站", "直连", denyLabel] : RuleExitLabels;
                     addExit.SelectedIndex = 0;
                     ApplyExitStyle(addExit, "proxy");
                 }
                 else if (activeTab == 1)
                 {
-                    addExit.ItemsSource = RuleSiteExitLabels;
+                    currentAddExitValues = secMode ? ["proxy", "secondary", "direct", "deny"] : ["proxy", "direct", "deny"];
+                    addExit.ItemsSource = secMode ? [priRoleLabel, secRoleLabel, "直连", denyLabel] : RuleSiteExitLabels;
                     addExit.SelectedIndex = 0;
                     ApplyExitStyle(addExit, "proxy");
                 }
@@ -505,7 +646,9 @@ public partial class Shell
             UpdateChrome();
 
             string query = searchBox.Text.Trim();
-            string filter = filterBox.SelectedItem as string ?? "全部出口";
+            int filterIdx = Math.Clamp(filterBox.SelectedIndex, 0, currentFilterValues.Length - 1);
+            string filterVal = currentFilterValues[filterIdx];
+            bool secMode = ShowSecondaryMode();
 
             if (activeTab == 0)
             {
@@ -513,7 +656,7 @@ public partial class Shell
                 var matched = apps
                     .Where(r =>
                     {
-                        if (filter != "全部出口" && ExitLabel(r.Via) != filter)
+                        if (filterVal.Length > 0 && !string.Equals(r.Via, filterVal, StringComparison.Ordinal))
                             return false;
                         if (query.Length == 0)
                             return true;
@@ -523,7 +666,7 @@ public partial class Shell
                                m.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase);
                     })
                     .ToList();
-                tabCountHint.Text = query.Length > 0 || filter != "全部出口"
+                tabCountHint.Text = query.Length > 0 || filterVal.Length > 0
                     ? $"显示 {matched.Count} / {apps.Count} 条"
                     : $"共 {apps.Count} 条应用规则";
 
@@ -537,6 +680,14 @@ public partial class Shell
                 }
                 else
                 {
+                    var appPillOpts = new (string Via, string Label)[]
+                    {
+                        ("proxy", priRoleLabel),
+                        ("secondary", secRoleLabel),
+                        ("web", "按网站"),
+                        ("direct", "直连"),
+                        ("deny", denyLabel)
+                    };
                     for (int i = 0; i < matched.Count; i++)
                     {
                         var item = matched[i];
@@ -548,28 +699,45 @@ public partial class Shell
                             !string.Equals(meta.DisplayName, item.Match, StringComparison.OrdinalIgnoreCase);
                         string primaryTitle = showFriendly ? meta.DisplayName : item.Match;
 
-                        var combo = Dropdown(RuleExitLabels, Math.Max(0, Array.IndexOf(RuleExitValues, item.Via)));
-                        combo.Width = 104;
-                        combo.Height = 31;
-                        combo.FontSize = 13;
-                        ApplyExitStyle(combo, item.Via);
-                        AutomationProperties.SetName(combo, item.Match + " 的出口");
+                        var subtitle = Label(FormatAppSubtitle(item.Match, ExplainAppRoute(item.Via), showFriendly), 12, Muted);
 
-                        var subtitle = Label(FormatAppSubtitle(item.Match, item.Via, showFriendly), 12, Muted);
-                        combo.SelectionChanged += (_, _) =>
+                        void ApplyAppVia(string nextVia)
                         {
-                            if (suppressEvents || combo.SelectedIndex < 0) return;
-                            string nextVia = RuleExitValues[combo.SelectedIndex];
                             int idx = apps.FindIndex(r => r.Match.Equals(item.Match, StringComparison.OrdinalIgnoreCase));
                             if (idx < 0 || apps[idx].Via == nextVia) return;
                             PushUndo();
                             apps[idx] = apps[idx] with { Via = nextVia };
-                            ApplyExitStyle(combo, nextVia);
-                            subtitle.Text = FormatAppSubtitle(item.Match, nextVia, showFriendly);
+                            subtitle.Text = FormatAppSubtitle(item.Match, ExplainAppRoute(nextVia), showFriendly);
                             UpdateChrome();
-                            if (filter != "全部出口" && ExitLabel(nextVia) != filter)
+                            if (filterVal.Length > 0 && nextVia != filterVal)
                                 RenderRows(preserveScroll: true);
-                        };
+                        }
+
+                        UIElement exitControl;
+                        if (hasSecondary)
+                        {
+                            exitControl = BuildActionPills(item.Via, appPillOpts, item.Match, ApplyAppVia);
+                        }
+                        else
+                        {
+                            bool hasRowSec = item.Via == "secondary";
+                            string[] rowLabels = hasRowSec ? ["节点", secRoleLabel, "直连", "阻止", "按网站"] : RuleExitLabels;
+                            string[] rowValues = hasRowSec ? ["proxy", "secondary", "direct", "deny", "web"] : RuleExitValues;
+                            var combo = Dropdown(rowLabels, Math.Max(0, Array.IndexOf(rowValues, item.Via)));
+                            combo.Width = hasRowSec ? 124 : 104;
+                            combo.Height = 31;
+                            combo.FontSize = 13;
+                            ApplyExitStyle(combo, item.Via);
+                            AutomationProperties.SetName(combo, item.Match + " 的出口");
+                            combo.SelectionChanged += (_, _) =>
+                            {
+                                if (suppressEvents || combo.SelectedIndex < 0) return;
+                                string nextVia = rowValues[combo.SelectedIndex];
+                                ApplyExitStyle(combo, nextVia);
+                                ApplyAppVia(nextVia);
+                            };
+                            exitControl = combo;
+                        }
 
                         var remove = SmallBtn("移除", () =>
                         {
@@ -585,7 +753,7 @@ public partial class Shell
                         AttachAppIcon(iconBadge, hasMeta ? meta.FullPath : null, myGen, iconCt);
 
                         var left = Row(iconBadge, Stack(Label(primaryTitle, 14, Ink, true), subtitle));
-                        var right = Row(combo, Gap(8), remove);
+                        var right = Row(exitControl, Gap(8), remove);
                         var rowBorder = new Border
                         {
                             BorderBrush = BrushOf("#E8EFF1"),
@@ -602,9 +770,9 @@ public partial class Shell
                 var matched = sites
                     .Where(r =>
                         (query.Length == 0 || r.Match.Contains(query, StringComparison.OrdinalIgnoreCase)) &&
-                        (filter == "全部出口" || ExitLabel(r.Via) == filter))
+                        (filterVal.Length == 0 || string.Equals(r.Via, filterVal, StringComparison.Ordinal)))
                     .ToList();
-                tabCountHint.Text = query.Length > 0 || filter != "全部出口"
+                tabCountHint.Text = query.Length > 0 || filterVal.Length > 0
                     ? $"显示 {matched.Count} / {sites.Count} 条"
                     : $"共 {sites.Count} 条网站规则";
 
@@ -618,15 +786,16 @@ public partial class Shell
                 }
                 else
                 {
+                    var sitePillOpts = new (string Via, string Label)[]
+                    {
+                        ("proxy", priRoleLabel),
+                        ("secondary", secRoleLabel),
+                        ("direct", "直连"),
+                        ("deny", denyLabel)
+                    };
                     for (int i = 0; i < matched.Count; i++)
                     {
                         var item = matched[i];
-                        var combo = Dropdown(RuleSiteExitLabels, Math.Max(0, Array.IndexOf(RuleExitValues, item.Via)));
-                        combo.Width = 104;
-                        combo.Height = 31;
-                        combo.FontSize = 13;
-                        ApplyExitStyle(combo, item.Via);
-                        AutomationProperties.SetName(combo, item.Match + " 的出口");
 
                         var subToggle = new CheckBox
                         {
@@ -649,19 +818,42 @@ public partial class Shell
                             UpdateChrome();
                         };
 
-                        combo.SelectionChanged += (_, _) =>
+                        void ApplySiteVia(string nextVia)
                         {
-                            if (suppressEvents || combo.SelectedIndex < 0) return;
-                            string nextVia = RuleExitValues[combo.SelectedIndex];
                             int idx = sites.FindIndex(r => r.Match.Equals(item.Match, StringComparison.OrdinalIgnoreCase));
                             if (idx < 0 || sites[idx].Via == nextVia) return;
                             PushUndo();
                             sites[idx] = sites[idx] with { Via = nextVia };
-                            ApplyExitStyle(combo, nextVia);
                             UpdateChrome();
-                            if (filter != "全部出口" && ExitLabel(nextVia) != filter)
+                            if (filterVal.Length > 0 && nextVia != filterVal)
                                 RenderRows(preserveScroll: true);
-                        };
+                        }
+
+                        UIElement exitControl;
+                        if (hasSecondary)
+                        {
+                            exitControl = BuildActionPills(item.Via, sitePillOpts, item.Match, ApplySiteVia);
+                        }
+                        else
+                        {
+                            bool hasRowSec = item.Via == "secondary";
+                            string[] rowLabels = hasRowSec ? ["节点", secRoleLabel, "直连", "阻止"] : RuleSiteExitLabels;
+                            string[] rowValues = hasRowSec ? ["proxy", "secondary", "direct", "deny"] : ["proxy", "direct", "deny"];
+                            var combo = Dropdown(rowLabels, Math.Max(0, Array.IndexOf(rowValues, item.Via)));
+                            combo.Width = hasRowSec ? 124 : 104;
+                            combo.Height = 31;
+                            combo.FontSize = 13;
+                            ApplyExitStyle(combo, item.Via);
+                            AutomationProperties.SetName(combo, item.Match + " 的出口");
+                            combo.SelectionChanged += (_, _) =>
+                            {
+                                if (suppressEvents || combo.SelectedIndex < 0) return;
+                                string nextVia = rowValues[combo.SelectedIndex];
+                                ApplyExitStyle(combo, nextVia);
+                                ApplySiteVia(nextVia);
+                            };
+                            exitControl = combo;
+                        }
 
                         var remove = SmallBtn("移除", () =>
                         {
@@ -675,7 +867,7 @@ public partial class Shell
 
                         var left = Row(RuleIconBadge(item.Match, isSite: true, i),
                             Stack(Label(item.Match, 14, Ink, true), subToggle));
-                        var right = Row(combo, Gap(8), remove);
+                        var right = Row(exitControl, Gap(8), remove);
                         var rowBorder = new Border
                         {
                             BorderBrush = BrushOf("#E8EFF1"),
@@ -714,12 +906,12 @@ public partial class Shell
                             !p.ExeName.Contains(query, StringComparison.OrdinalIgnoreCase))
                             return false;
                         bool hasRule = appMap.TryGetValue(p.ExeName, out var rule);
-                        return filter switch
+                        return filterVal switch
                         {
-                            "全部出口" => true,
-                            "已配置" => hasRule,
-                            "未配置" => !hasRule,
-                            _ => hasRule && ExitLabel(rule!.Via) == filter
+                            "" => true,
+                            "configured" => hasRule,
+                            "unconfigured" => !hasRule,
+                            _ => hasRule && string.Equals(rule!.Via, filterVal, StringComparison.Ordinal)
                         };
                     }).ToList();
 
@@ -744,13 +936,19 @@ public partial class Shell
                     }
                     else
                     {
+                        string[] tab2Labels = secMode
+                            ? ["默认(未设)", priRoleLabel, secRoleLabel, "按网站", "直连", denyLabel]
+                            : RunningExitLabels;
+                        string[] tab2Values = secMode
+                            ? ["", "proxy", "secondary", "web", "direct", "deny"]
+                            : RunningExitValues;
                         for (int i = 0; i < matched.Count; i++)
                         {
                             var proc = matched[i];
                             appMap.TryGetValue(proc.ExeName, out var rule);
-                            int selIdx = rule == null ? 0 : Math.Max(0, Array.IndexOf(RunningExitValues, rule.Via));
-                            var combo = Dropdown(RunningExitLabels, selIdx);
-                            combo.Width = 124;
+                            int selIdx = rule == null ? 0 : Math.Max(0, Array.IndexOf(tab2Values, rule.Via));
+                            var combo = Dropdown(tab2Labels, selIdx);
+                            combo.Width = secMode ? 132 : 124;
                             combo.Height = 31;
                             combo.FontSize = 13;
                             ApplyExitStyle(combo, rule?.Via);
@@ -771,7 +969,7 @@ public partial class Shell
                                 if (currentRule != null)
                                 {
                                     var (_, fg, _) = ExitPalette(currentRule.Via);
-                                    statusText.Inlines.Add(new Run($"已设：{ExitLabel(currentRule.Via)}")
+                                    statusText.Inlines.Add(new Run($"已设：{DisplayViaLabel(currentRule.Via)}")
                                     {
                                         Foreground = BrushOf(fg),
                                         FontWeight = FontWeights.SemiBold
@@ -779,7 +977,7 @@ public partial class Shell
                                 }
                                 else
                                 {
-                                    statusText.Inlines.Add(new Run($"未配置 · 走默认（{ExitLabel(defaultVia)}）")
+                                    statusText.Inlines.Add(new Run($"未配置 · 走默认（{DisplayViaLabel(defaultVia)}）")
                                     {
                                         Foreground = BrushOf(Muted)
                                     });
@@ -804,7 +1002,7 @@ public partial class Shell
                             combo.SelectionChanged += (_, _) =>
                             {
                                 if (suppressEvents || combo.SelectedIndex < 0) return;
-                                string chosenVia = RunningExitValues[combo.SelectedIndex];
+                                string chosenVia = tab2Values[combo.SelectedIndex];
                                 int existingIdx = apps.FindIndex(r => r.Match.Equals(proc.ExeName, StringComparison.OrdinalIgnoreCase));
                                 if (chosenVia == "")
                                 {
@@ -835,9 +1033,9 @@ public partial class Shell
                                     ApplyExitStyle(combo, chosenVia);
                                     UpdateProcSubtitle(nextRule);
                                     UpdateChrome();
-                                    Say($"已将 {proc.DisplayName} ({proc.ExeName}) 设为「{ExitLabel(chosenVia)}」（保存后生效）。");
+                                    Say($"已将 {proc.DisplayName} ({proc.ExeName}) 设为「{DisplayViaLabel(chosenVia)}」（保存后生效）。");
                                 }
-                                if (filter != "全部出口")
+                                if (filterVal.Length > 0)
                                     RenderRows(preserveScroll: true);
                             };
 
@@ -1032,7 +1230,8 @@ public partial class Shell
                 return;
             }
             string match = isApp ? Validation.AppName(raw) : Validation.Domain(raw);
-            string chosenVia = RuleExitValues[Math.Max(0, addExit.SelectedIndex)];
+            int addIdx = Math.Clamp(addExit.SelectedIndex, 0, currentAddExitValues.Length - 1);
+            string chosenVia = currentAddExitValues[addIdx];
             var list = isApp ? apps : sites;
             int cap = isApp ? 256 : 512;
             int existing = list.FindIndex(r => r.Match.Equals(match, StringComparison.OrdinalIgnoreCase));
@@ -1046,8 +1245,8 @@ public partial class Shell
             RenderRows();
             addInput.Focus();
             Say(existing < 0
-                ? $"已添加 {match} → {ExitLabel(chosenVia)}（保存后生效）。"
-                : $"已更新 {match} → {ExitLabel(chosenVia)}（保存后生效）。");
+                ? $"已添加 {match} → {DisplayViaLabel(chosenVia)}（保存后生效）。"
+                : $"已更新 {match} → {DisplayViaLabel(chosenVia)}（保存后生效）。");
         });
 
         void ApplyUndo()
@@ -1107,8 +1306,8 @@ public partial class Shell
         filterBox.SelectionChanged += (_, _) => { if (!suppressEvents) RenderRows(); };
         addExit.SelectionChanged += (_, _) =>
         {
-            if (!suppressEvents && addExit.SelectedIndex >= 0)
-                ApplyExitStyle(addExit, RuleExitValues[addExit.SelectedIndex]);
+            if (!suppressEvents && addExit.SelectedIndex >= 0 && addExit.SelectedIndex < currentAddExitValues.Length)
+                ApplyExitStyle(addExit, currentAddExitValues[addExit.SelectedIndex]);
         };
         addInput.KeyDown += (_, e) =>
         {
@@ -1116,6 +1315,34 @@ public partial class Shell
         };
         addSubmitBtn.Click += (_, _) => SubmitQuickAdd();
         undoBtn.Click += (_, _) => ApplyUndo();
+
+        dualMediaPresetBtn.Click += (_, _) => Try(() =>
+        {
+            var (updated, addedSites) = RulePresets.ApplyDualExitHighBandwidthToSecondary(BuildDraft());
+            if (addedSites == 0)
+            {
+                Say($"大流量媒体/下载域名均已指向副出口「{secRoleLabel}」，无需重复设置。");
+                return;
+            }
+            PushUndo();
+            sites.Clear(); sites.AddRange(updated.Sites);
+            RenderRows();
+            Say($"已将 {addedSites} 条大流量媒体/下载域名分流至副出口「{secRoleLabel}」（点击保存生效）。");
+        });
+
+        dualAiPresetBtn.Click += (_, _) => Try(() =>
+        {
+            var (updated, addedSites) = RulePresets.ApplyDualExitAiCleanToSecondary(BuildDraft());
+            if (addedSites == 0)
+            {
+                Say($"AI / Google 域名均已指向副出口「{secRoleLabel}」，无需重复设置。");
+                return;
+            }
+            PushUndo();
+            sites.Clear(); sites.AddRange(updated.Sites);
+            RenderRows();
+            Say($"已将 {addedSites} 条 AI / Google 域名分流至副出口「{secRoleLabel}」（点击保存生效）。");
+        });
 
         presetBtn.Click += (_, _) => Try(() =>
         {
@@ -1281,10 +1508,11 @@ public partial class Shell
             else
             {
                 Say("正在校验并保存分流规则…");
+                var secForCheck = ResolveSecondary(nodeId, next);
                 await Task.Run(async () =>
                 {
                     parts.Prepare(next.Mode);
-                    await engine.Check(next);
+                    await engine.Check(next, secForCheck);
                     storage.Save(nodeId, next);
                 });
                 nodes[nodeId] = next;

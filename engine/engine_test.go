@@ -433,6 +433,9 @@ func TestTelemetryTrackerAggregateAndPipeValidation(t *testing.T) {
 	if strings.Contains(rawStr, "sensitive.example.internal") || strings.Contains(rawStr, "secret-browser.exe") || strings.Contains(rawStr, `"connections"`) {
 		t.Fatalf("telemetry leaked per-connection metadata: %s", rawStr)
 	}
+	if strings.Contains(rawStr, `"secondary_tls"`) || strings.Contains(rawStr, `"secondary_health"`) || strings.Contains(rawStr, `"secondary_latency_ms"`) {
+		t.Fatalf("single-node telemetry must omit secondary fields: %s", rawStr)
+	}
 	var snap TelemetrySnapshot
 	labOK(t, json.Unmarshal(line1, &snap))
 	// In sing-box Router.RoutedConnection, wrapped is the inbound (client/TUN) connection:
@@ -784,8 +787,8 @@ func resolveDNSRule(t *testing.T, dnsCfg obj, qname string, ruleSets ...adapter.
 }
 
 func TestVersionAndDirectDNSValidation(t *testing.T) {
-	if version != "0.8.0" {
-		t.Fatalf("version=%q want 0.8.0", version)
+	if version != "0.9.5" {
+		t.Fatalf("version=%q want 0.9.5", version)
 	}
 	base := makeFlavorTestProfile(t)
 	for _, good := range []string{"", "192.168.1.1", "223.5.5.5", "10.0.0.1", "172.30.255.3", "172.30.255.8", "172.31.254.4"} {
@@ -1273,5 +1276,82 @@ func TestRunFetchSub(t *testing.T) {
 	labOK(t, err)
 	if err := runFetchSub(strings.NewReader(badTokURI+"\n"), &bytes.Buffer{}); err == nil || err.Error() != "SUB_AUTH_OR_REVOKED" {
 		t.Fatalf("bad token err=%v want SUB_AUTH_OR_REVOKED", err)
+	}
+}
+
+func TestSingleNodeSecondaryFallbackAndPrivateDNSConnectTimeout(t *testing.T) {
+	base := makeFlavorTestProfile(t)
+	base.DirectDNS = "192.0.2.53"
+	base.Uplink = "Ethernet"
+	base.Source = "192.0.2.10"
+	base.Apps = []routeRule{
+		{"claude.exe", "secondary", false},
+		{"browser.exe", "web", false},
+	}
+	base.Sites = []routeRule{
+		{"claude.ai", "secondary", true},
+		{"bilibili.com", "direct", true},
+	}
+	labOK(t, base.validate())
+
+	// Non-TLS flavors must reject non-nil Secondary.
+	if flavor != "tls" {
+		badSec := base
+		badSec.Secondary = &secondaryTLSProfile{
+			Host:              "198.51.100.99",
+			Port:              443,
+			TlsSni:            "node-02.xingzhou.internal",
+			TlsCertSha256:     strings.Repeat("EF", 32),
+			TlsPskHex:         strings.Repeat("12", 32),
+			TlsMinIdle:        1,
+			TlsMaxIdle:        4,
+			TlsIdleTimeoutSec: 90,
+			TlsPaddingMin:     16,
+			TlsPaddingMax:     64,
+		}
+		if badSec.validate() == nil {
+			t.Fatalf("flavor %s accepted Secondary TLS profile", flavor)
+		}
+	}
+
+	// Single-node session with saved "secondary" rules must fall back cleanly to "proxy" & "private-dns".
+	cfg := base.config(false)
+	dnsCfg := cfg["dns"].(obj)
+	servers := dnsCfg["servers"].([]obj)
+	for _, srv := range servers {
+		if srv["tag"] == "secondary-dns" {
+			t.Fatalf("single-node config emitted secondary-dns: %#v", srv)
+		}
+		if srv["tag"] == "private-dns" && (flavor == "tcp" || flavor == "tls") {
+			if srv["connect_timeout"] != "4s" {
+				t.Fatalf("private-dns missing connect_timeout=4s: %#v", srv)
+			}
+		}
+	}
+	for _, out := range cfg["outbounds"].([]obj) {
+		if out["tag"] == "secondary" {
+			t.Fatalf("single-node config emitted secondary outbound: %#v", out)
+		}
+	}
+	for _, r := range cfg["route"].(obj)["rules"].([]obj) {
+		if r["outbound"] == "secondary" {
+			t.Fatalf("single-node route leaked outbound=secondary: %#v", r)
+		}
+	}
+	if got := resolveDNSRule(t, dnsCfg, "claude.ai"); got != "private-dns" {
+		t.Fatalf("single-node secondary site DNS=%q want private-dns", got)
+	}
+	if got := resolveDNSRule(t, dnsCfg, "bilibili.com"); got != "direct-dns" {
+		t.Fatalf("single-node direct site DNS=%q want direct-dns", got)
+	}
+
+	// Verify real sing-box creates cleanly with private-dns connect_timeout and fallen-back secondary rules.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	core, err := create(ctx, base, false)
+	labOK(t, err)
+	defer core.Close()
+	if core.secondaryDNS != nil {
+		t.Fatal("single-node engineBox unexpectedly populated secondaryDNS")
 	}
 }

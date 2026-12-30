@@ -741,7 +741,7 @@ public static class Import
                     if (!item.TryGetProperty("via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
                         throw new InputError("规则文件的应用规则缺少有效出口设置。");
                     string via = viaEl.GetString() ?? "";
-                    if (via is not ("proxy" or "direct" or "deny" or "web"))
+                    if (via is not ("proxy" or "secondary" or "direct" or "deny" or "web"))
                         throw new InputError("规则文件包含无效的应用出口设置。");
 
                     if (seenApps.Add(appName))
@@ -787,7 +787,7 @@ public static class Import
                     if (!item.TryGetProperty("via", out var viaEl) || viaEl.ValueKind != JsonValueKind.String)
                         throw new InputError("规则文件的网站规则缺少有效出口设置。");
                     string via = viaEl.GetString() ?? "";
-                    if (via is not ("proxy" or "direct" or "deny"))
+                    if (via is not ("proxy" or "secondary" or "direct" or "deny"))
                         throw new InputError("规则文件包含无效的网站出口设置。");
 
                     bool suffix = false;

@@ -82,6 +82,10 @@ internal sealed partial record BrowserPeer(string Image)
 }
 internal sealed partial class BrowserBridge
 {
+    internal static bool ValidVia(string? via) =>
+        string.IsNullOrEmpty(via) || via is "proxy" or "secondary" or "direct" or "once";
+    static string? ReadOptionalVia(JsonElement msg) =>
+        msg.TryGetProperty("via", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     static async Task Forward(Stream src, Stream dest, bool incoming, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -91,8 +95,12 @@ internal sealed partial class BrowserBridge
             {
                 if (msg.GetProperty("op").GetString() != "ask") return;
                 string host = msg.GetProperty("host").GetString() ?? "", qid = msg.GetProperty("qid").GetString() ?? "";
-                if (!ValidAsk(host, qid)) return;
-                await Framing.Send(dest, new { op = "ask", host, qid }, ct);
+                string? via = ReadOptionalVia(msg);
+                if (!ValidAsk(host, qid) || !ValidVia(via)) return;
+                if (string.IsNullOrEmpty(via))
+                    await Framing.Send(dest, new { op = "ask", host, qid }, ct);
+                else
+                    await Framing.Send(dest, new { op = "ask", host, qid, via }, ct);
             }
             else await Framing.Send(dest, msg, ct);
         }
@@ -168,22 +176,29 @@ internal sealed class BrowserLink : IDisposable
     readonly SemaphoreSlim prompts = new(1, 1);
     readonly ConcurrentDictionary<Connection, byte> clients = new();
     readonly Func<Node?> applied;
-    readonly Func<BrowserPeer, string, Task<bool>> onAsk;
+    readonly Func<Node?> secondaryApplied;
+    readonly Func<BrowserPeer, string, string?, Task<bool>> onAsk;
     readonly Action refresh;
     readonly string name;
     readonly Func<uint, BrowserPeer?> identify;
     public BrowserPeer[] Peers => clients.Keys.Where(c => c.IsAlive).Select(c => c.Peer).ToArray();
     public BrowserLink(Func<Node?> applied, Func<BrowserPeer, string, Task<bool>> onAsk, Action refresh)
-        : this(applied, onAsk, refresh, BrowserBridge.Pipe, BrowserPeer.FromHost) { }
+        : this(applied, () => null, (peer, host, _) => onAsk(peer, host), refresh, BrowserBridge.Pipe, BrowserPeer.FromHost) { }
+    public BrowserLink(Func<Node?> applied, Func<Node?> secondaryApplied, Func<BrowserPeer, string, string?, Task<bool>> onAsk, Action refresh)
+        : this(applied, secondaryApplied, onAsk, refresh, BrowserBridge.Pipe, BrowserPeer.FromHost) { }
     internal BrowserLink(Func<Node?> applied, Func<BrowserPeer, string, Task<bool>> onAsk, Action refresh,
                          string name, Func<uint, BrowserPeer?> identify)
+        : this(applied, () => null, (peer, host, _) => onAsk(peer, host), refresh, name, identify) { }
+    internal BrowserLink(Func<Node?> applied, Func<Node?> secondaryApplied, Func<BrowserPeer, string, string?, Task<bool>> onAsk, Action refresh,
+                         string name, Func<uint, BrowserPeer?> identify)
     {
-        this.applied = applied; this.onAsk = onAsk; this.refresh = refresh; this.name = name; this.identify = identify;
+        this.applied = applied; this.secondaryApplied = secondaryApplied; this.onAsk = onAsk; this.refresh = refresh; this.name = name; this.identify = identify;
     }
     public async Task Sync()
     {
         var plan = applied();
-        await Task.WhenAll(clients.Keys.Select(c => c.Write(c.Peer.State(plan), shutdown.Token)));
+        var sec = secondaryApplied();
+        await Task.WhenAll(clients.Keys.Select(c => c.Write(c.Peer.State(plan, sec), shutdown.Token)));
         if (!shutdown.IsCancellationRequested) refresh();
     }
     async Task Serve(NamedPipeServerStream pipe)
@@ -195,12 +210,13 @@ internal sealed class BrowserLink : IDisposable
                 identify(id) is not BrowserPeer peer || shutdown.IsCancellationRequested) return;
             c = new Connection(pipe, peer);
             clients.TryAdd(c, 0); refresh();
-            await c.Write(peer.State(applied()), shutdown.Token);
+            await c.Write(peer.State(applied(), secondaryApplied()), shutdown.Token);
             while (!shutdown.IsCancellationRequested && pipe.IsConnected)
             {
                 var msg = await Framing.Receive<JsonElement>(pipe, shutdown.Token, 1300);
                 string host = msg.GetProperty("host").GetString() ?? "", qid = msg.GetProperty("qid").GetString() ?? "";
-                if (msg.GetProperty("op").GetString() != "ask" || !BrowserBridge.ValidAsk(host, qid)) break;
+                string? via = msg.TryGetProperty("via", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                if (msg.GetProperty("op").GetString() != "ask" || !BrowserBridge.ValidAsk(host, qid) || !BrowserBridge.ValidVia(via)) break;
                 bool allow = false;
                 if (peer.Enabled(applied()))
                 {
@@ -208,7 +224,7 @@ internal sealed class BrowserLink : IDisposable
                     try
                     {
                         if (pipe.IsConnected && peer.Enabled(applied()))
-                            allow = await onAsk(peer, host) && peer.Enabled(applied());
+                            allow = await onAsk(peer, host, via) && peer.Enabled(applied());
                     }
                     finally { prompts.Release(); }
                 }

@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.8.0"
+const version = "0.9.5"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -29,6 +29,20 @@ type routeRule struct {
 	Via    string
 	Suffix bool
 }
+
+type secondaryTLSProfile struct {
+	Host              string
+	Port              int
+	TlsSni            string
+	TlsCertSha256     string
+	TlsPskHex         string
+	TlsMinIdle        int
+	TlsMaxIdle        int
+	TlsIdleTimeoutSec int
+	TlsPaddingMin     int
+	TlsPaddingMax     int
+}
+
 type profile struct {
 	Mode, Host                                        string
 	Port                                              int
@@ -39,11 +53,23 @@ type profile struct {
 	TlsSni, TlsCertSha256, TlsPskHex                  string
 	TlsMinIdle, TlsMaxIdle, TlsIdleTimeoutSec         int
 	TlsPaddingMin, TlsPaddingMax                      int
+	Secondary                                         *secondaryTLSProfile
 	Uplink, Source                                    string
 	DirectDNS                                         string
 	Index                                             int
 	Apps, Sites                                       []routeRule
 	Default                                           string
+}
+
+func (p profile) hasSecondary() bool {
+	return p.Mode == "tls" && p.Secondary != nil
+}
+
+func (p profile) effectiveVia(via string) string {
+	if via == "secondary" && !p.hasSecondary() {
+		return "proxy"
+	}
+	return via
 }
 
 func readProfile(b []byte) (profile, error) {
@@ -203,7 +229,8 @@ func (p profile) dnsRules(useDirectDNS bool) []obj {
 		{"domain_suffix": []string{"localhost", "home.arpa", "local", "lan", "in-addr.arpa", "ip6.arpa"}, "action": "route", "server": "lan-dns"},
 		{"domain_regex": []string{`^[^.]+\.?$`}, "action": "route", "server": "lan-dns"},
 	}
-	if !useDirectDNS {
+	hasSecondary := p.hasSecondary()
+	if !useDirectDNS && !hasSecondary {
 		return rules
 	}
 
@@ -226,10 +253,19 @@ func (p profile) dnsRules(useDirectDNS bool) []obj {
 			key = "domain_suffix"
 		}
 		targetServer := "private-dns"
-		if s.Via == "direct" {
-			targetServer = "direct-dns"
+		switch p.effectiveVia(s.Via) {
+		case "secondary":
+			targetServer = "secondary-dns"
+		case "direct":
+			if useDirectDNS {
+				targetServer = "direct-dns"
+			}
 		}
 		rules = append(rules, obj{key: []string{strings.ToLower(s.Match)}, "action": "route", "server": targetServer})
+	}
+
+	if !useDirectDNS {
+		return rules
 	}
 
 	rules = append(rules, obj{"domain_suffix": append([]string(nil), protectedProxySuffixes...), "action": "route", "server": "private-dns"})
@@ -276,6 +312,31 @@ func (p profile) dnsRules(useDirectDNS bool) []obj {
 	return rules
 }
 
+func validateTLSParams(sni, certSha256, pskHex string, minIdle, maxIdle, idleTimeoutSec, padMin, padMax int) error {
+	if len(sni) == 0 || len(sni) > 253 || !domain.MatchString(strings.ToLower(sni)) {
+		return invalid
+	}
+	if !upperHex64.MatchString(certSha256) || !hex64.MatchString(pskHex) {
+		return invalid
+	}
+	psk, e := hex.DecodeString(pskHex)
+	if e != nil || len(psk) != 32 || bytes.Equal(psk, make([]byte, 32)) {
+		clear(psk)
+		return invalid
+	}
+	clear(psk)
+	if minIdle < 0 || minIdle > 16 || maxIdle < 1 || maxIdle > 32 || minIdle > maxIdle {
+		return invalid
+	}
+	if idleTimeoutSec < 15 || idleTimeoutSec > 600 {
+		return invalid
+	}
+	if padMin < 0 || padMin > 1024 || padMax < 0 || padMax > 1024 || padMin > padMax {
+		return invalid
+	}
+	return nil
+}
+
 func (p profile) validate() error {
 	if p.Mode != flavor || p.Port < 1 || p.Port > 65535 || !validAddress(p.Host) {
 		return invalid
@@ -290,7 +351,7 @@ func (p profile) validate() error {
 		seen := make(map[string]bool)
 		for _, r := range items {
 			s := strings.ToLower(r.Match)
-			if seen[s] || len(s) > 253 || (r.Via != "proxy" && r.Via != "direct" && r.Via != "deny" && !(list == 0 && r.Via == "web")) {
+			if seen[s] || len(s) > 253 || (r.Via != "proxy" && r.Via != "secondary" && r.Via != "direct" && r.Via != "deny" && !(list == 0 && r.Via == "web")) {
 				return invalid
 			}
 			if list == 0 && (!process.MatchString(s) || r.Suffix) || list == 1 && !domain.MatchString(s) {
@@ -305,31 +366,39 @@ func (p profile) validate() error {
 	if p.DirectDNS != "" && !validDirectDNS(p.DirectDNS) {
 		return invalid
 	}
+	if p.Mode != "tls" && p.Secondary != nil {
+		return invalid
+	}
 	if p.Mode == "tls" {
 		if p.Address != "" || p.PrivateKey != "" || p.PublicKey != "" || p.PresharedKey != "" ||
 			len(p.Parameters) > 0 || p.User != "" || p.HostKey != "" || p.SSHKey != "" {
 			return invalid
 		}
-		if len(p.TlsSni) == 0 || len(p.TlsSni) > 253 || !domain.MatchString(strings.ToLower(p.TlsSni)) {
+		if err := validateTLSParams(
+			p.TlsSni, p.TlsCertSha256, p.TlsPskHex,
+			p.TlsMinIdle, p.TlsMaxIdle, p.TlsIdleTimeoutSec,
+			p.TlsPaddingMin, p.TlsPaddingMax,
+		); err != nil {
 			return invalid
 		}
-		if !upperHex64.MatchString(p.TlsCertSha256) || !hex64.MatchString(p.TlsPskHex) {
-			return invalid
-		}
-		psk, e := hex.DecodeString(p.TlsPskHex)
-		if e != nil || len(psk) != 32 || bytes.Equal(psk, make([]byte, 32)) {
-			clear(psk)
-			return invalid
-		}
-		clear(psk)
-		if p.TlsMinIdle < 0 || p.TlsMinIdle > 16 || p.TlsMaxIdle < 1 || p.TlsMaxIdle > 32 || p.TlsMinIdle > p.TlsMaxIdle {
-			return invalid
-		}
-		if p.TlsIdleTimeoutSec < 15 || p.TlsIdleTimeoutSec > 600 {
-			return invalid
-		}
-		if p.TlsPaddingMin < 0 || p.TlsPaddingMin > 1024 || p.TlsPaddingMax < 0 || p.TlsPaddingMax > 1024 || p.TlsPaddingMin > p.TlsPaddingMax {
-			return invalid
+		if p.Secondary != nil {
+			s := p.Secondary
+			if s.Port < 1 || s.Port > 65535 || !validAddress(s.Host) {
+				return invalid
+			}
+			if err := validateTLSParams(
+				s.TlsSni, s.TlsCertSha256, s.TlsPskHex,
+				s.TlsMinIdle, s.TlsMaxIdle, s.TlsIdleTimeoutSec,
+				s.TlsPaddingMin, s.TlsPaddingMax,
+			); err != nil {
+				return invalid
+			}
+			if s.Host == p.Host && s.Port == p.Port &&
+				strings.EqualFold(s.TlsSni, p.TlsSni) &&
+				s.TlsCertSha256 == p.TlsCertSha256 &&
+				strings.EqualFold(s.TlsPskHex, p.TlsPskHex) {
+				return invalid
+			}
 		}
 		return nil
 	}
@@ -455,10 +524,11 @@ func (p profile) routes() []obj {
 			web = append(web, pattern)
 			continue
 		}
-		if p.Mode == "tcp" && a.Via == "proxy" {
+		via := p.effectiveVia(a.Via)
+		if p.Mode == "tcp" && via == "proxy" {
 			rules = append(rules, decision(obj{"process_path_regex": []string{pattern}, "network": "udp"}, "deny"))
 		}
-		rules = append(rules, decision(obj{"process_path_regex": []string{pattern}}, a.Via))
+		rules = append(rules, decision(obj{"process_path_regex": []string{pattern}}, via))
 	}
 	if len(web) > 0 {
 		rules = append(rules, obj{"process_path_regex": web, "port": []int{80, 443, 8080, 8443}, "action": "sniff", "sniffer": []string{"http", "tls", "quic"}, "timeout": "350ms"})
@@ -469,10 +539,11 @@ func (p profile) routes() []obj {
 			if s.Suffix {
 				k = "domain_suffix"
 			}
-			if p.Mode == "tcp" && s.Via == "proxy" {
+			via := p.effectiveVia(s.Via)
+			if p.Mode == "tcp" && via == "proxy" {
 				rules = append(rules, decision(obj{"process_path_regex": web, k: []string{strings.ToLower(s.Match)}, "network": "udp"}, "deny"))
 			}
-			rules = append(rules, decision(obj{"process_path_regex": web, k: []string{strings.ToLower(s.Match)}}, s.Via))
+			rules = append(rules, decision(obj{"process_path_regex": web, k: []string{strings.ToLower(s.Match)}}, via))
 		}
 		rules = append(rules, decision(obj{"process_path_regex": web}, "choices"))
 	}

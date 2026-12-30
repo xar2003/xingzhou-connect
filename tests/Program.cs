@@ -194,6 +194,8 @@ await CoreV080Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.8.0 share/sub URIs, subscription sync, storage cleaner & server sub rotation ({assertions})");
 await CoreV090Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.9.0 SSH bootstrap, physical-uplink port/TLS probe, ssh folder protection & policy inheritance ({assertions})");
+await CoreV095Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.9.5 dual-exit model, presets, broker, PrimaryExitAlertGate, dual telemetry, diagnostics & ServerTargetStore ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

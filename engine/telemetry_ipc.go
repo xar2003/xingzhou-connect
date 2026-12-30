@@ -50,15 +50,18 @@ type TelemetryTLS struct {
 }
 
 type TelemetrySnapshot struct {
-	Schema         string       `json:"schema"`
-	TsMs           int64        `json:"ts_ms"`
-	UptimeS        int64        `json:"uptime_s"`
-	Mode           string       `json:"mode"`
-	ActiveConns    int          `json:"active_conns"`
-	ClosedConns    uint64       `json:"closed_conns"`
-	TotalUpBytes   int64        `json:"total_up_bytes"`
-	TotalDownBytes int64        `json:"total_down_bytes"`
-	TLS            TelemetryTLS `json:"tls"`
+	Schema             string        `json:"schema"`
+	TsMs               int64         `json:"ts_ms"`
+	UptimeS            int64         `json:"uptime_s"`
+	Mode               string        `json:"mode"`
+	ActiveConns        int           `json:"active_conns"`
+	ClosedConns        uint64        `json:"closed_conns"`
+	TotalUpBytes       int64         `json:"total_up_bytes"`
+	TotalDownBytes     int64         `json:"total_down_bytes"`
+	TLS                TelemetryTLS  `json:"tls"`
+	SecondaryTLS       *TelemetryTLS `json:"secondary_tls,omitempty"`
+	SecondaryHealth    string        `json:"secondary_health,omitempty"`
+	SecondaryLatencyMs int64         `json:"secondary_latency_ms,omitempty"`
 }
 
 func validTelemetryPipeName(name string) bool {
@@ -72,6 +75,11 @@ type telemetryProvider struct {
 	startedAt time.Time
 	tracker   *connTrackerManager
 	tlsSrc    tlsTelemetrySource
+	secTlsSrc tlsTelemetrySource
+
+	secHealthMu sync.RWMutex
+	secHealth   string
+	secLatency  int64
 
 	mu           sync.Mutex
 	minInterval  time.Duration
@@ -79,13 +87,25 @@ type telemetryProvider struct {
 	lastLine     []byte
 }
 
-func newTelemetryProvider(startedAt time.Time, tracker *connTrackerManager, tlsSrc tlsTelemetrySource) *telemetryProvider {
+func newTelemetryProvider(startedAt time.Time, tracker *connTrackerManager, tlsSrc tlsTelemetrySource, secTlsSrc ...tlsTelemetrySource) *telemetryProvider {
+	var sec tlsTelemetrySource
+	if len(secTlsSrc) > 0 {
+		sec = secTlsSrc[0]
+	}
 	return &telemetryProvider{
 		startedAt:   startedAt,
 		tracker:     tracker,
 		tlsSrc:      tlsSrc,
+		secTlsSrc:   sec,
 		minInterval: telemetryMinInterval,
 	}
+}
+
+func (p *telemetryProvider) UpdateSecondaryHealth(state string, ms int64) {
+	p.secHealthMu.Lock()
+	p.secHealth = state
+	p.secLatency = ms
+	p.secHealthMu.Unlock()
 }
 
 func (p *telemetryProvider) buildSnapshot() TelemetrySnapshot {
@@ -110,6 +130,16 @@ func (p *telemetryProvider) buildSnapshot() TelemetrySnapshot {
 	if p.tlsSrc != nil {
 		snap.TLS = p.tlsSrc.telemetrySnapshot()
 	}
+	if p.secTlsSrc != nil {
+		secSnap := p.secTlsSrc.telemetrySnapshot()
+		snap.SecondaryTLS = &secSnap
+	}
+	p.secHealthMu.RLock()
+	if p.secHealth != "" {
+		snap.SecondaryHealth = p.secHealth
+		snap.SecondaryLatencyMs = p.secLatency
+	}
+	p.secHealthMu.RUnlock()
 	return snap
 }
 

@@ -180,6 +180,12 @@ public sealed record Node
     public bool TcpConfirmed { get; init; }
     public Guid? BackupNodeId { get; init; }
     public bool AutoFailover { get; init; }
+    public Guid? SecondaryNodeId { get; init; }
+    public string ExitRoleLabel { get; init; } = "";
+    [JsonIgnore]
+    public string PrimaryExitLabel => string.IsNullOrWhiteSpace(ExitRoleLabel) ? "主出口" : ExitRoleLabel.Trim();
+    public static string SecondaryExitLabelOf(Node? secondary) =>
+        secondary == null || string.IsNullOrWhiteSpace(secondary.ExitRoleLabel) ? "副出口" : secondary.ExitRoleLabel.Trim();
     [JsonIgnore]
     public string Mode => Protocol switch
     {
@@ -212,9 +218,18 @@ public sealed record Node
         Apps.SequenceEqual(other.Apps) &&
         Sites.SequenceEqual(other.Sites);
 
-    public byte[] Request(Adapter? nic = null)
+    static readonly JsonSerializerOptions RequestJsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public byte[] Request(Adapter? nic = null) => Request(nic, null);
+
+    public byte[] Request(Adapter? nic, Node? secondary)
     {
         Validation.Check(this);
+        if (secondary != null)
+            Validation.CheckSecondary(Guid.Empty, this, Guid.NewGuid(), secondary);
         return JsonSerializer.SerializeToUtf8Bytes(new
         {
             Mode,
@@ -240,13 +255,26 @@ public sealed record Node
             TlsIdleTimeoutSec,
             TlsPaddingMin,
             TlsPaddingMax,
+            Secondary = secondary == null ? null : new
+            {
+                secondary.Host,
+                secondary.Port,
+                secondary.TlsSni,
+                secondary.TlsCertSha256,
+                secondary.TlsPskHex,
+                secondary.TlsMinIdle,
+                secondary.TlsMaxIdle,
+                secondary.TlsIdleTimeoutSec,
+                secondary.TlsPaddingMin,
+                secondary.TlsPaddingMax
+            },
             Default,
             Apps,
             Sites,
             Uplink = nic?.Name ?? "",
             Source = nic?.Source ?? "",
             Index = nic?.Index ?? 0
-        });
+        }, RequestJsonOptions);
     }
 }
 public static class Validation
@@ -319,7 +347,7 @@ public static class Validation
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in app ? n.Apps : n.Sites)
             {
-                if (r.Via is not ("proxy" or "direct" or "deny") && !(app && r.Via == "web")) throw new InputError("无效的分流出口。");
+                if (r.Via is not ("proxy" or "secondary" or "direct" or "deny") && !(app && r.Via == "web")) throw new InputError("无效的分流出口。");
                 if (app ? AppName(r.Match) != r.Match || r.Suffix : Domain(r.Match) != r.Match) throw new InputError("规则格式不正确。");
                 if (!seen.Add(r.Match)) throw new InputError("同一应用或域名请只保留一条规则。");
             }
@@ -348,10 +376,31 @@ public static class Validation
             throw new InputError("备用节点需使用与主节点不同的协议。");
     }
 
+    public static void CheckSecondary(Guid primaryId, Node primary, Guid secondaryId, Node secondary)
+    {
+        ArgumentNullException.ThrowIfNull(primary);
+        ArgumentNullException.ThrowIfNull(secondary);
+        if (secondaryId == Guid.Empty || secondaryId == primaryId || (primaryId != Guid.Empty && primary.SecondaryNodeId == primaryId))
+            throw new InputError("副出口节点不能指向当前节点本身，且标识必须有效。");
+        Check(primary);
+        Check(secondary);
+        if (primary.Protocol != Protocol.AnyTls || secondary.Protocol != Protocol.AnyTls)
+            throw new InputError("双出口并行分流仅支持两个 AnyTLS 节点。");
+        if (primary.Host == secondary.Host &&
+            primary.Port == secondary.Port &&
+            primary.TlsSni.Equals(secondary.TlsSni, StringComparison.OrdinalIgnoreCase) &&
+            primary.TlsCertSha256 == secondary.TlsCertSha256 &&
+            primary.TlsPskHex == secondary.TlsPskHex)
+            throw new InputError("副出口节点不能与主出口使用完全相同的服务端地址与身份。");
+    }
+
     public static void Check(Node n)
     {
         if (string.IsNullOrWhiteSpace(n.Name) || n.Name.Length > 40 || n.Name.Any(char.IsControl)) throw new InputError("节点名称需在 1–40 个字符之间。");
         if (n.BackupNodeId == Guid.Empty) throw new InputError("备用节点标识无效。");
+        if (n.SecondaryNodeId == Guid.Empty) throw new InputError("副出口节点标识无效。");
+        if (n.ExitRoleLabel is { Length: > 16 } || (n.ExitRoleLabel != null && n.ExitRoleLabel.Any(char.IsControl)))
+            throw new InputError("出口角色标签不能超过 16 个字符，且不能包含控制字符。");
         if (!IsV4(n.Host)) throw new InputError("服务器请填写 IPv4 地址，暂不支持域名和 IPv6。");
         if (n.Port is < 1 or > 65535) throw new InputError("端口应在 1 到 65535 之间。");
         if (!Enum.IsDefined(n.Protocol)) throw new InputError("未知协议。");
@@ -447,6 +496,7 @@ public static class Validation
     static string PreviewViaLabel(string via) => via switch
     {
         "proxy" => "走代理",
+        "secondary" => "走副出口",
         "direct" => "本地直连",
         "deny" => "已拦截",
         "web" => "按网站分流",

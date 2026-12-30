@@ -123,6 +123,7 @@ public sealed class Storage
     {
         Validation.Check(node);
         if (node.BackupNodeId == id) throw new InputError("备用节点不能指向当前节点本身。");
+        if (node.SecondaryNodeId == id) throw new InputError("副出口节点不能指向当前节点本身。");
         var data = JsonSerializer.SerializeToUtf8Bytes(node);
         try
         {
@@ -142,6 +143,7 @@ public sealed class Storage
             var n = JsonSerializer.Deserialize<Node>(raw) ?? throw new InputError("节点为空。");
             Validation.Check(n);
             if (n.BackupNodeId == id) throw new InputError("备用节点不能指向当前节点本身。");
+            if (n.SecondaryNodeId == id) throw new InputError("副出口节点不能指向当前节点本身。");
             return n;
         }
         finally { CryptographicOperations.ZeroMemory(raw); }

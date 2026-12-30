@@ -71,9 +71,58 @@ public static class RulePresets
         new("huaweicloud.com", "direct", true)
     ];
 
+    static readonly Rule[] DualExitMediaToSecondarySitesData =
+    [
+        new("youtube.com", "secondary", true),
+        new("googlevideo.com", "secondary", true),
+        new("ytimg.com", "secondary", true),
+        new("ggpht.com", "secondary", true),
+        new("github.com", "secondary", true),
+        new("githubusercontent.com", "secondary", true),
+        new("githubassets.com", "secondary", true),
+        new("docker.io", "secondary", true),
+        new("docker.com", "secondary", true),
+        new("npmjs.org", "secondary", true),
+        new("pypi.org", "secondary", true),
+        new("netflix.com", "secondary", true),
+        new("nflxvideo.net", "secondary", true),
+        new("twitch.tv", "secondary", true),
+        new("ttvnw.net", "secondary", true),
+        new("steamcommunity.com", "secondary", true),
+        new("steampowered.com", "secondary", true),
+        new("steamstatic.com", "secondary", true),
+        new("cloudflarestorage.com", "secondary", true)
+    ];
+
+    static readonly Rule[] DualExitAiToSecondarySitesData =
+    [
+        new("openai.com", "secondary", true),
+        new("chatgpt.com", "secondary", true),
+        new("oaistatic.com", "secondary", true),
+        new("oaiusercontent.com", "secondary", true),
+        new("chat.com", "secondary", true),
+        new("claude.ai", "secondary", true),
+        new("anthropic.com", "secondary", true),
+        new("google.com", "secondary", true),
+        new("googleapis.com", "secondary", true),
+        new("gstatic.com", "secondary", true),
+        new("googleusercontent.com", "secondary", true),
+        new("antigravity.google", "secondary", true),
+        new("gemini.google.com", "secondary", true),
+        new("aistudio.google.com", "secondary", true),
+        new("perplexity.ai", "secondary", true),
+        new("cursor.com", "secondary", true),
+        new("cursor.sh", "secondary", true),
+        new("x.com", "secondary", true),
+        new("twitter.com", "secondary", true),
+        new("paypal.com", "secondary", true)
+    ];
+
     public static Rule[] StarterApps => [.. StarterAppsData];
     public static Rule[] StarterSites => [.. StarterSitesData];
     public static Rule[] DomesticDirectSites => [.. DomesticDirectSitesData];
+    public static Rule[] DualExitMediaToSecondarySites => [.. DualExitMediaToSecondarySitesData];
+    public static Rule[] DualExitAiToSecondarySites => [.. DualExitAiToSecondarySitesData];
 
     public static (Node Updated, int AddedApps, int AddedSites) ApplyStarter(Node node, bool overwriteExisting = false)
     {
@@ -134,7 +183,16 @@ public static class RulePresets
         return (updated, addedApps, addedSites);
     }
 
-    public static (Node Updated, int AddedSites) ApplyDomesticDirect(Node node, bool overwriteExisting = false)
+    public static (Node Updated, int AddedSites) ApplyDomesticDirect(Node node, bool overwriteExisting = false) =>
+        ApplySitePreset(node, DomesticDirectSitesData, overwriteExisting);
+
+    public static (Node Updated, int AddedSites) ApplyDualExitHighBandwidthToSecondary(Node node, bool overwriteExisting = true) =>
+        ApplySitePreset(node, DualExitMediaToSecondarySitesData, overwriteExisting);
+
+    public static (Node Updated, int AddedSites) ApplyDualExitAiCleanToSecondary(Node node, bool overwriteExisting = true) =>
+        ApplySitePreset(node, DualExitAiToSecondarySitesData, overwriteExisting);
+
+    static (Node Updated, int AddedSites) ApplySitePreset(Node node, Rule[] presetSites, bool overwriteExisting)
     {
         ArgumentNullException.ThrowIfNull(node);
 
@@ -144,7 +202,7 @@ public static class RulePresets
             siteIndex.TryAdd(sites[i].Match, i);
 
         int addedSites = 0;
-        foreach (var rule in DomesticDirectSitesData)
+        foreach (var rule in presetSites)
         {
             if (siteIndex.TryGetValue(rule.Match, out int existingIdx))
             {

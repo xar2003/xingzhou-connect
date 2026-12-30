@@ -32,7 +32,7 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 | **Cost Efficiency** | Per-person recurring fees on crowded exits | A single clean Linux host paired with AnyTLS (`TD-TLS-1 · BBR`) delivers hundreds of Mbps; **2–4 trusted friends or teammates sharing one self-hosted server often costs less per person than shared subscriptions** while keeping the exit strictly clean |
 | **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **Beginner 4-Step Guided Wizard**: enter IP, port, and one-time initial password to mint a dedicated Ed25519 key in memory over an ACL-protected Windows Named Pipe, lock SSH password auth safely after pure-key verification, auto-open `ufw`/`firewalld` + BBR/4MiB, verify `:443` over the physical uplink, and store credentials directly in **Windows DPAPI** with zero plaintext on disk |
 | **Multi-Device & Trusted-Circle Sharing** | Everyone shares one key; rotation breaks all clients | **Per-member 32B PSK, `:443` hosted subscriptions & zero-downtime revoke**: up to 16 active isolated credentials with zero extra ports or domains; revocation kills both tunnel and subscription, showing only session counts & aggregate bytes with **zero domain/IP logging** |
-| **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML required**: native Windows app icons across 3 clean tabs, interactive browser per-site prompt, and **zero-UAC hot policy reload** while connected |
+| **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML · Dual-Exit Split**: parallel residential + datacenter AnyTLS tunnels, 4-way colored action pills, golden presets, browser 3-way site prompt, and **zero-UAC hot policy reload** |
 | **Local LAN & Debugging NIC Protection** | Frequently disrupts secondary NICs / mDNS | Native passthrough for private subnets and secondary Ethernet/debugging adapters shown directly on the home screen; verified zero Win32 handle leaks during long sessions |
 | **Observability & Signed Updates** | Guesswork debugging; manual re-downloads | Decoupled client-pool + server-kernel **BBR telemetry** and local redacted diagnostic reports; **ECDSA P-256 offline-signed** dual-source smart updater with atomic rollback |
 
@@ -40,9 +40,14 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.9.0`)
+## Key Capabilities (`v0.9.5`)
 
-- **Beginner 4-Step Guided Deployment Wizard, Zero-Disk Password-to-Ed25519 Bootstrap, Auto Firewall/BBR & Physical-Uplink `:443` Verification (`0.9.0`)**:
+- **Dual-Exit Split Routing (Residential + Datacenter), Anti-Ban Anomaly Confirmation Gate, 10s Self-Heal & 1-Click Multi-Server / Multi-Node Switchers (`0.9.5`)**:
+  - **Parallel Dual-Exit AnyTLS Split Routing**: bind a secondary AnyTLS node to any primary AnyTLS node to keep two pre-warmed session pools and independent encrypted TLS 853 DNS tunnels active simultaneously. The home dashboard displays **side-by-side live BBR telemetry cards**, a 3-exit rule count strip, and a 1-click **Check Dual Exits (`检测双出口`)** probe; the Rules page upgrades to **4-way colored action pills** (`Primary` / `Secondary` / `Direct` / `Deny`, plus `Per-Site` for apps) with 1-click **High-Bandwidth Media/Downloads → Secondary** and **AI / Google → Secondary** golden presets and zero-UAC hot policy reload; the Chromium extension adds an additive **3-way choice** (`Primary` / `Secondary` / `Direct`) with zero additional permissions.
+  - **Anti-Ban Dual-IP Confirmation Gate (NEVER Silent Auto-Switch)**: dual-exit sessions automatically disable silent automatic failover. When the primary exit stays persistently unhealthy past the 10-second self-heal window, `PrimaryExitAlertGate` opens a calm confirmation dialog displaying both primary failure state and real-time secondary status — defaulting to **Stay on Primary** and switching ONLY when the user explicitly clicks **Manually Switch to Secondary**, preventing unexpected datacenter/region IP jumps from triggering account risk controls.
+  - **10s DoT / TLS Session Pool Self-Heal Fix**: clears stalled DoT 853 and idle TLS pool state automatically after persistent transient failures so tunnels recover promptly without manual reconnects.
+  - **1-Click Multi-Server & Multi-Node Switchers**: **Server Deployment** adds a **Saved Servers (1-Click Switch)** pill bar (`ServerTargetStore`, DPAPI-encrypted `ssh/targets.vault` storing strictly non-secret coordinates and local file paths — zero passwords or private key contents) plus **＋ Deploy New Server**; **Node Settings** adds a top **All Nodes (1-Click Switch)** bar, **Exit Role Tag** quick-fill chips (`住宅纯净`, `高速常规`, `清空`), and the Dual-Exit binding card.
+- **Beginner 4-Step Guided Deployment Wizard, Zero-Disk Password-to-Ed25519 Bootstrap, Auto Firewall/BBR & Physical-Uplink `:443` Verification (`0.9.0+`)**:
   - **4-Step Visual Progress Stepper & Dual Auth Modes**: guides beginners cleanly through `① Server Info → ② Init Security Key → ③ Deploy AnyTLS → ④ Verify Port & Connect`. Defaults to **Beginner Password-to-Key (Burn After Use)** using a WPF `PasswordBox` (never `TextBox`), collapses advanced SNI/WAN-NIC fields until needed, auto-detects previously managed Ed25519 keys for 1-click reuse, and lets advanced users switch to **Existing SSH Private Key** anytime.
   - **Zero-Disk-Persistence Named Pipe Bootstrap & Anti-Lockout SSH Hardening**: prompts an explicit **TOFU host fingerprint confirmation dialog** (`SHA256:...`) before sending any secret; passes the one-time password strictly in RAM via an ACL-protected Windows Named Pipe (`XINGZHOU_ASKPASS_PIPE` + `SSH_ASKPASS`) and immediately zeros memory (`CryptographicOperations.ZeroMemory`). Generates a dedicated Ed25519 keypair under `%LOCALAPPDATA%\XingzhouConnect\ssh` (strictly excluded from `StorageCleaner`), enforces a **mandatory pure-key login verification gate** before locking SSH password auth (`/etc/ssh/sshd_config.d/00-xingzhou-pubkey.conf`), and performs a **second pure-key re-verification** after `sshd` reload with automatic rollback on failure.
   - **Automatic Host Firewall & BBR/4MiB Tuning (`xz-server 0.9.0`)**: best-effort opens the chosen AnyTLS TCP port on an active `ufw` or `firewalld` (never modifying SSH `:22` or enabling an inactive firewall) and writes `/etc/sysctl.d/99-xingzhou-tls.conf` (`fq + bbr` + `4 MiB` buffers, automatically removed on `uninstall-tls`).
@@ -75,6 +80,10 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 - **Cross-Protocol Primary/Backup Failover & Client/Cloud Telemetry**:
   - Pair any primary protocol with a different backup protocol (e.g., AnyTLS + WireGuard/AWG/SSH TCP) with 5-state health probing, TUN-free pre-flight checks, and session-locked policy consistency.
   - Read-only `XINGZHOU_TELEM_PIPE` displays live client TLS session pool metrics alongside server Linux kernel BBR metrics (`RTT`, `minRTT`, `cwnd`, retransmit rate, `fq_dropped`) directly on the dashboard, plus local redacted diagnostic report export.
+
+![Dual-Exit Live Dashboard & BBR Telemetry](docs/images/dual-exit-home.png)
+
+![Dual-Exit 4-Way Colored Rule Pills & Golden Presets](docs/images/dual-exit-rules.png)
 
 ![Beginner 4-Step Guided Deployment Wizard](docs/images/server-beginner.png)
 
@@ -111,12 +120,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.0.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.5.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.0.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.5.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---
@@ -126,7 +135,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | Path | Responsibility |
 | --- | --- |
 | `src/Xingzhou.Desktop/` | WPF desktop UI, 4-step beginner deploy wizard & physical-uplink `:443` verification UI (`ServerPage.cs`), early Named Pipe `SSH_ASKPASS` handler (`App.xaml.cs`), per-member credential/subscription dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 3-tab hot-reload rules page, native app icons, cache cleanup card, live throughput charts, LAN passthrough strip, and redacted diagnostics |
-| `src/Xingzhou.Core/` | Zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
+| `src/Xingzhou.Core/` | Dual-exit model & anti-ban `PrimaryExitAlertGate`, DPAPI saved server coordinate store (`ServerTargetStore`), zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
 | `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |
 | `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |

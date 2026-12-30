@@ -365,7 +365,11 @@ func (c *Client) openSession(ctx context.Context) (*session, error) {
 	_, _ = rand.Read(req[38:])
 
 	startAuth := time.Now()
-	_ = uc.SetDeadline(time.Now().Add(8 * time.Second))
+	authDeadline := startAuth.Add(8 * time.Second)
+	if dl, ok := dialCtx.Deadline(); ok && dl.Before(authDeadline) {
+		authDeadline = dl
+	}
+	_ = uc.SetDeadline(authDeadline)
 	if _, err := uc.Write(req); err != nil {
 		_ = uc.Close()
 		return nil, err
@@ -782,9 +786,22 @@ func (c *Client) DialTCP(ctx context.Context, dst Target) (net.Conn, error) {
 		}
 		copy(req[3+pad:], addrBytes)
 
-		deadline := time.Now().Add(10 * time.Second)
+		now := time.Now()
+		deadline := now.Add(10 * time.Second)
 		if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
 			deadline = dl
+		}
+		if fromPool {
+			remaining := deadline.Sub(now)
+			if remaining > 0 {
+				var poolBudget time.Duration
+				if remaining < 1200*time.Millisecond {
+					poolBudget = min(remaining, 600*time.Millisecond)
+				} else {
+					poolBudget = min(remaining/2, 2200*time.Millisecond)
+				}
+				deadline = now.Add(poolBudget)
+			}
 		}
 		_ = sess.conn.SetDeadline(deadline)
 		_, werr := sess.conn.Write(req)

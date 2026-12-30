@@ -15,7 +15,7 @@ public enum ServerCompatState
 public static class XingzhouContract
 {
     public const string Schema = "xingzhou-contract/v1";
-    public const string ClientVersion = "0.9.0";
+    public const string ClientVersion = "0.9.5";
     public const string DefaultMinServerRev = "1.8.0-M1";
 
     internal readonly record struct SemRev(int Major, int Minor, int Patch, string Pre) : IComparable<SemRev>
@@ -159,7 +159,10 @@ public sealed record TelemetrySnapshot(
     [property: JsonPropertyName("total_down_bytes")] long TotalDownBytes = 0,
     [property: JsonPropertyName("connections"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TelemetryConnection[]? Connections = null,
     [property: JsonPropertyName("tls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TelemetryTls? Tls = null,
-    [property: JsonPropertyName("awg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TelemetryAwg? Awg = null);
+    [property: JsonPropertyName("awg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TelemetryAwg? Awg = null,
+    [property: JsonPropertyName("secondary_tls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TelemetryTls? SecondaryTls = null,
+    [property: JsonPropertyName("secondary_health"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SecondaryHealth = null,
+    [property: JsonPropertyName("secondary_latency_ms"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? SecondaryLatencyMs = null);
 
 public sealed record TelemetryView(
     bool Available,

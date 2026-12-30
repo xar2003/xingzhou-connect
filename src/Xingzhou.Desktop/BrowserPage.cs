@@ -37,35 +37,64 @@ public partial class Shell
             try { dialog.Close(); } catch { }
         }
     }
-    async Task<bool> AskSite(BrowserPeer peer, string host)
+    async Task<bool> AskSite(BrowserPeer peer, string host, string? requestedVia = null)
     {
         var node = Selected; var active = session; var id = current;
         if (node == null || active == null || !sessionConnected || !peer.Enabled(node) || !BrowserBridge.ValidAsk(host, new string('a', 24))) return false;
         if (node.Sites.Any(r => host == r.Match || r.Suffix && host.EndsWith("." + r.Match, StringComparison.Ordinal))) return true;
+        var secondary = activeSecondaryNode ?? ResolveSecondary(id, node);
         string via = "";
-        var dialog = new Window
+        if (!string.IsNullOrEmpty(requestedVia))
         {
-            Title = "新网站 · 行舟 Connect",
-            Width = 508,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
-            ResizeMode = ResizeMode.NoResize,
-            FontFamily = FontFamily,
-            Icon = Icon,
-            ShowInTaskbar = !IsVisible
-        };
-        if (IsVisible) dialog.Owner = this;
-        void Pick(string value) { via = value; dialog.DialogResult = true; }
-        var actions = Row(Btn("取消", () => dialog.Close()), Gap(9), Btn("仅本次", () => Pick("once")), Gap(9), Btn("直连", () => Pick("direct")), Gap(9), Btn("走节点", () => Pick("proxy"), true));
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
-        var panel = Stack(Label(peer.Image + "  ·  选择出口", 13, Muted), Gap(0, 9), Label(host, 20, Ink, true), Gap(0, 10),
-            Label("选择直连或节点会保存此域名。仅本次使用默认出口。", 13, Muted), Gap(0, 22), actions);
-        panel.Margin = new Thickness(24); dialog.Content = panel;
-        pendingAsk = dialog;
-        bool? accepted;
-        try { accepted = dialog.ShowDialog(); }
-        finally { if (ReferenceEquals(pendingAsk, dialog)) pendingAsk = null; }
-        if (accepted != true || session != active || !sessionConnected || Selected != node) return false;
+            if (requestedVia == "secondary" && secondary == null) return false;
+            if (requestedVia is not ("once" or "direct" or "proxy" or "secondary")) return false;
+            via = requestedVia;
+        }
+        else
+        {
+            var dialog = new Window
+            {
+                Title = "新网站 · 行舟 Connect",
+                Width = secondary != null ? 580 : 508,
+                SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                ResizeMode = ResizeMode.NoResize,
+                FontFamily = FontFamily,
+                Icon = Icon,
+                ShowInTaskbar = !IsVisible
+            };
+            if (IsVisible) dialog.Owner = this;
+            void Pick(string value) { via = value; dialog.DialogResult = true; }
+            var actionList = new List<UIElement>
+            {
+                Btn("取消", () => dialog.Close()), Gap(9),
+                Btn("仅本次", () => Pick("once")), Gap(9),
+                Btn("直连", () => Pick("direct")), Gap(9)
+            };
+            if (secondary != null)
+            {
+                var secBtn = Btn($"走{Node.SecondaryExitLabelOf(secondary)}", () => Pick("secondary"));
+                secBtn.Background = BrushOf("#EEF3FD");
+                secBtn.BorderBrush = BrushOf("#B8CEF5");
+                secBtn.Foreground = BrushOf("#1E5AA8");
+                secBtn.FontWeight = FontWeights.SemiBold;
+                actionList.Add(secBtn);
+                actionList.Add(Gap(9));
+            }
+            actionList.Add(Btn(secondary != null ? $"走{node.PrimaryExitLabel}" : "走节点", () => Pick("proxy"), true));
+            var actions = Row([.. actionList]);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            var panel = Stack(Label(peer.Image + "  ·  选择出口", 13, Muted), Gap(0, 9), Label(host, 20, Ink, true), Gap(0, 10),
+                Label(secondary != null
+                    ? $"选择直连、{node.PrimaryExitLabel}或{Node.SecondaryExitLabelOf(secondary)}会保存此域名。仅本次使用默认出口。"
+                    : "选择直连或节点会保存此域名。仅本次使用默认出口。", 13, Muted), Gap(0, 22), actions);
+            panel.Margin = new Thickness(24); dialog.Content = panel;
+            pendingAsk = dialog;
+            bool? accepted;
+            try { accepted = dialog.ShowDialog(); }
+            finally { if (ReferenceEquals(pendingAsk, dialog)) pendingAsk = null; }
+            if (accepted != true || session != active || !sessionConnected || Selected != node) return false;
+        }
         if (via == "once") return true;
         var next = node with { Sites = [.. node.Sites, new Rule(host, via)] };
         try

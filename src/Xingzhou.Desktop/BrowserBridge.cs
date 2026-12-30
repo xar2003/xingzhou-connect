@@ -16,10 +16,24 @@ internal sealed partial record BrowserPeer
             ? new(name) : null;
     }
     public bool Enabled(Node? plan) => plan?.AskBrowser == true && plan.Apps.Any(r => r.Via == "web" && r.Match.Equals(Image, StringComparison.OrdinalIgnoreCase));
-    public object State(Node? n)
+    public object State(Node? n, Node? secondary = null)
     {
         bool active = Enabled(n);
-        return new { op = "state", version = 2, active, sites = (active ? n!.Sites : []).Select(r => new { host = r.Match, sub = r.Suffix }).ToArray() };
+        var sites = (active ? n!.Sites : []).Select(r => new { host = r.Match, sub = r.Suffix }).ToArray();
+        if (active && secondary != null)
+        {
+            return new
+            {
+                op = "state",
+                version = 2,
+                active = true,
+                dual_exit = true,
+                primary_label = n!.PrimaryExitLabel,
+                secondary_label = Node.SecondaryExitLabelOf(secondary),
+                sites
+            };
+        }
+        return new { op = "state", version = 2, active, sites };
     }
 }
 
@@ -102,10 +116,14 @@ internal sealed partial class BrowserBridge : IDisposable
     public void Unregister() { foreach (var key in Keys) Unlink(key); link.Disconnect(); }
     readonly BrowserLink link;
     public BrowserBridge(Dispatcher dispatcher, Func<Node?> active, Func<BrowserPeer, string, Task<bool>> ask, Action refresh)
+        : this(dispatcher, active, () => null, (peer, site, _) => ask(peer, site), refresh) { }
+    public BrowserBridge(Dispatcher dispatcher, Func<Node?> active, Func<Node?> secondary, Func<BrowserPeer, string, string?, Task<bool>> ask, Action refresh)
     {
-        link = new BrowserLink(() => dispatcher.Invoke(active),
-             (peer, site) => dispatcher.InvokeAsync(() => ask(peer, site)).Task.Unwrap(),
-             () => dispatcher.InvokeAsync(refresh));
+        link = new BrowserLink(
+            () => dispatcher.Invoke(active),
+            () => dispatcher.Invoke(secondary),
+            (peer, site, via) => dispatcher.InvokeAsync(() => ask(peer, site, via)).Task.Unwrap(),
+            () => dispatcher.InvokeAsync(refresh));
     }
     public string[] Active => link.Peers.Select(p => p.Image).Distinct().Order().ToArray();
     public void Start() => _ = Task.Run(link.Run);

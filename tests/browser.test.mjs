@@ -235,3 +235,54 @@ test('bounded exponential backoff auto-reconnect, reset and cleanup on disconnec
   assert.equal(c.ports[0].disconnected,true);
   assert.equal(c.timers.size,0);
 });
+test('dual-exit 3-way choice supports secondary when dual_exit is active and stays backward-compatible when off',async()=>{
+  const h2=await reconnectHarness();
+  const url='https://video.example.org/watch';
+  const askUrl='chrome-extension://'+id+'/ask.html#'+url;
+  const send=(msg,tabId=23)=>{
+    const replies=[];
+    const open=h2.chrome.runtime.onMessage.fire(msg,{id,frameId:0,tab:{id:tabId},url:askUrl},m=>replies.push(m));
+    return {open,replies};
+  };
+  // Single-exit mode: dual_exit absent -> info reports false and secondary via is rejected locally.
+  h2.ports[0].onMessage.fire({op:'state',version:2,active:true,sites:[]});await tick();
+  const singleInfo=send({op:'info'});
+  assert.equal(singleInfo.replies[0].active,true);
+  assert.equal(singleInfo.replies[0].dual_exit,false);
+  const blockedSec=send({op:'ask',host:'video.example.org',via:'secondary'});
+  assert.equal(blockedSec.open,false);
+  assert.equal(blockedSec.replies[0].reason,'invalid');
+  assert.equal(h2.ports[0].messages.length,0);
+
+  // Dual-exit mode: info exposes labels, secondary/proxy/direct choices forward cleanly, invalid via rejected.
+  h2.ports[0].onMessage.fire({
+    op:'state',version:2,active:true,dual_exit:true,
+    primary_label:'住宅纯净',secondary_label:'高速常规',sites:[]
+  });await tick();
+  const dualInfo=send({op:'info'});
+  assert.deepEqual({...dualInfo.replies[0]},{
+    active:true,dual_exit:true,primary_label:'住宅纯净',secondary_label:'高速常规'
+  });
+  const badVia=send({op:'ask',host:'video.example.org',via:'evil'});
+  assert.equal(badVia.open,false);
+  assert.equal(badVia.replies[0].reason,'invalid');
+
+  const secReq=send({op:'ask',host:'video.example.org',via:'secondary'},29);
+  assert.equal(secReq.open,true);
+  const sent=h2.ports[0].messages.at(-1);
+  assert.deepEqual(Object.keys(sent).sort(),['host','op','qid','via']);
+  assert.equal(sent.host,'video.example.org');
+  assert.equal(sent.via,'secondary');
+  assert.match(sent.qid,/^[0-9a-f]{24}$/);
+  h2.ports[0].onMessage.fire({op:'decision',host:sent.host,qid:sent.qid,allow:true});await tick();
+  assert.equal(secReq.replies[0].allow,true);
+  assert([...h2.rules.values()].some(r=>r.priority===5 && r.condition.tabIds?.includes(29)));
+
+  // Verify ask.html & ask.js wire the 3rd secondary button cleanly without adding manifest permissions.
+  const askHtml=read('browser/ask.html');
+  const askJs=read('browser/ask.js');
+  assert(askHtml.includes('id="secondary"'));
+  assert(askJs.includes('走副出口（${secLabel}）'));
+  assert(askJs.includes('choose("secondary")'));
+  assert.deepEqual(manifest.permissions,['nativeMessaging','declarativeNetRequestWithHostAccess']);
+});

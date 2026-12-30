@@ -261,9 +261,9 @@ public sealed class Engine(Components components)
         return Process.Start(start) ?? throw new InputError("无法启动内核。");
     }
 
-    static async Task SendAsync(Stream stdin, Node node, Adapter? nic, CancellationToken ct)
+    static async Task SendAsync(Stream stdin, Node node, Adapter? nic, CancellationToken ct, Node? secondary = null)
     {
-        byte[] bytes = node.Request(nic);
+        byte[] bytes = node.Request(nic, secondary);
         try
         {
             await stdin.WriteAsync(bytes, ct);
@@ -273,8 +273,8 @@ public sealed class Engine(Components components)
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    static Task SendAsync(Process child, Node node, Adapter? nic, CancellationToken ct) =>
-        SendAsync(child.StandardInput.BaseStream, node, nic, ct);
+    static Task SendAsync(Process child, Node node, Adapter? nic, CancellationToken ct, Node? secondary = null) =>
+        SendAsync(child.StandardInput.BaseStream, node, nic, ct, secondary);
 
     static async Task Finish(Process child)
     {
@@ -295,16 +295,21 @@ public sealed class Engine(Components components)
         catch (InvalidOperationException) { }
     }
 
-    public async Task<ProbeResult> CheckDetailed(Node node, bool online, CancellationToken ct = default)
+    public Task<ProbeResult> CheckDetailed(Node node, bool online, CancellationToken ct = default) =>
+        CheckDetailed(node, secondary: null, online, ct);
+
+    public async Task<ProbeResult> CheckDetailed(Node node, Node? secondary, bool online, CancellationToken ct = default)
     {
         Validation.Check(node);
+        if (secondary != null)
+            Validation.CheckSecondary(Guid.Empty, node, Guid.NewGuid(), secondary);
         Adapter? adapter = null;
         if (online)
         {
             RequireSafeNetwork();
             adapter = Adapter.Pick(node.InterfaceId, Adapter.List());
         }
-        return await ProbeInternalAsync(node, online, adapter, ct);
+        return await ProbeInternalAsync(node, online, adapter, ct, secondary);
     }
 
     internal Task<ProbeResult> ProbeOnUplink(Node node, Adapter adapter, CancellationToken ct)
@@ -313,7 +318,7 @@ public sealed class Engine(Components components)
         return ProbeInternalAsync(node, true, adapter, ct);
     }
 
-    async Task<ProbeResult> ProbeInternalAsync(Node n, bool online, Adapter? adapter, CancellationToken stop)
+    async Task<ProbeResult> ProbeInternalAsync(Node n, bool online, Adapter? adapter, CancellationToken stop, Node? secondary = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromSeconds(online ? 22 : 13));
@@ -322,7 +327,7 @@ public sealed class Engine(Components components)
         {
             var errors = proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
             var output = proc.StandardOutput.ReadToEndAsync(timeout.Token);
-            await SendAsync(proc, n, adapter, timeout.Token);
+            await SendAsync(proc, n, adapter, timeout.Token, secondary);
             proc.StandardInput.Close();
             await proc.WaitForExitAsync(timeout.Token);
             await errors;
@@ -340,9 +345,12 @@ public sealed class Engine(Components components)
         finally { await Finish(proc); }
     }
 
-    public async Task Check(Node n, bool online = false, CancellationToken stop = default)
+    public Task Check(Node n, bool online = false, CancellationToken stop = default) =>
+        Check(n, secondary: null, online, stop);
+
+    public async Task Check(Node n, Node? secondary, bool online = false, CancellationToken stop = default)
     {
-        var result = await CheckDetailed(n, online, stop);
+        var result = await CheckDetailed(n, secondary, online, stop);
         if (!online || result.Verified) return;
         throw new InputError(SummarizeProbe(result.State, result.LatencyMs, n));
     }
@@ -399,9 +407,11 @@ public sealed class Engine(Components components)
             .MaxBy(r => r.Match.Length)?.Via;
 
     // Single-node legacy broker runner preserved for direct callers.
-    internal async Task Run(Node n, StreamWriter output, Stream commands, CancellationToken stop)
+    internal async Task Run(Node n, StreamWriter output, Stream commands, CancellationToken stop, Node? secondary = null)
     {
         Validation.Check(n);
+        if (secondary != null)
+            Validation.CheckSecondary(Guid.Empty, n, Guid.NewGuid(), secondary);
 #if XZ_LAB
         if (LabGuard.CheckTarget(n) != "") throw new InputError("测试网卡或环境已变化。");
 #endif
@@ -424,7 +434,7 @@ public sealed class Engine(Components components)
 #if XZ_LAB
             LabGuard.Stage = "FRAME";
 #endif
-            await SendAsync(child, n, adapter, stop);
+            await SendAsync(child, n, adapter, stop, secondary);
 #if XZ_LAB
             LabGuard.Stage = "FIRST_REPLY";
 #endif
@@ -476,11 +486,21 @@ public sealed class Engine(Components components)
         }
     }
 
-    // Managed broker runtime supporting dual-lane failover, locked session policy (R10),
-    // verified rollback (R1), deadlock-free generation lifecycle (R6a/R6b),
+    // Managed broker runtime supporting dual-lane failover, dual-exit AnyTLS split routing,
+    // locked session policy (R10), verified rollback (R1), deadlock-free generation lifecycle (R6a/R6b),
     // per-generation SITE receipt tracking (R8), DNS notes (R11), and decoupled TelemetryClient (R12).
-    internal Task RunManaged(Node primary, Node? backup, Storage storage, StreamWriter output, Stream commands, CancellationToken stop) =>
-        RunManagedCore(primary, backup, storage, output, commands, stop, hooks: null);
+    internal Task RunManaged(
+        Node primary,
+        Node? backup,
+        Storage storage,
+        StreamWriter output,
+        Stream commands,
+        CancellationToken stop,
+        Guid? primaryId = null,
+        Guid? backupId = null,
+        Guid? secondaryId = null,
+        Node? secondary = null) =>
+        RunManagedCore(primary, backup, storage, output, commands, stop, hooks: null, primaryId, backupId, secondaryId, secondary);
 
     internal async Task RunManagedCore(
         Node primary,
@@ -489,10 +509,20 @@ public sealed class Engine(Components components)
         StreamWriter output,
         Stream commands,
         CancellationToken stop,
-        EngineRuntimeHooks? hooks)
+        EngineRuntimeHooks? hooks,
+        Guid? primaryId = null,
+        Guid? backupId = null,
+        Guid? secondaryId = null,
+        Node? secondary = null)
     {
         Validation.Check(primary);
-        if (backup != null) Validation.CheckBackup(primary, backup);
+        if (backup != null) Validation.CheckBackup(primaryId ?? Guid.Empty, primary, backupId ?? primary.BackupNodeId, backup);
+        if (secondary != null)
+        {
+            Guid pId = primaryId ?? Guid.Empty;
+            Guid sId = secondaryId ?? primary.SecondaryNodeId ?? Guid.NewGuid();
+            Validation.CheckSecondary(pId, primary, sId, secondary);
+        }
 
         // R10: Lock a single effective routing policy (Default, Apps, Sites, AskBrowser)
         // from primary and project it onto backup for preflight, switch, failback, rollback,
@@ -566,6 +596,21 @@ public sealed class Engine(Components components)
         Node CurrentPolicy() => Volatile.Read(ref sessionPolicy);
         Node NodeFor(string lane) => lane == "backup" && Volatile.Read(ref effectiveBackup) is { } b ? b : Volatile.Read(ref effectivePrimary);
         Adapter AdapterFor(string lane) => lane == "backup" && backupAdapter != null ? backupAdapter : primaryAdapter;
+        Node? SecondaryForLane(string lane, Node laneNode)
+        {
+            if (secondary == null || laneNode.Protocol != Protocol.AnyTls)
+                return null;
+            Guid? activeLaneId = lane == "backup" ? backupId : primaryId;
+            if (secondaryId.HasValue && activeLaneId.HasValue && secondaryId.Value == activeLaneId.Value)
+                return null;
+            if (laneNode.Host == secondary.Host &&
+                laneNode.Port == secondary.Port &&
+                laneNode.TlsSni.Equals(secondary.TlsSni, StringComparison.OrdinalIgnoreCase) &&
+                laneNode.TlsCertSha256 == secondary.TlsCertSha256 &&
+                laneNode.TlsPskHex == secondary.TlsPskHex)
+                return null;
+            return secondary;
+        }
 
         async Task EmitPipeAsync(string line, CancellationToken ct = default)
         {
@@ -768,7 +813,7 @@ public sealed class Engine(Components components)
 #endif
                 using var startLimit = CancellationTokenSource.CreateLinkedTokenSource(ct, localCts.Token);
                 startLimit.CancelAfter(startTimeout);
-                await SendAsync(child.StdinStream, node, adapter, startLimit.Token);
+                await SendAsync(child.StdinStream, node, adapter, startLimit.Token, SecondaryForLane(lane, node));
 #if XZ_LAB
                 LabGuard.Stage = "FIRST_REPLY";
 #endif
@@ -1079,9 +1124,12 @@ public sealed class Engine(Components components)
             }
         }
 
+        // Dual-exit mode (secondary != null) NEVER silently auto-switches away from the primary exit;
+        // explicit manual SWITCH remains available when a backup lane is configured.
+        bool effectiveAutoFailover = primary.AutoFailover && hasBackup && secondary == null;
         supervisor = new FailoverSupervisor(
             hasBackup,
-            primary.AutoFailover && hasBackup,
+            effectiveAutoFailover,
             clockFn,
             (lane, ct) => probeFn(NodeFor(lane), AdapterFor(lane), ct),
             async (lane, ct) => (await StartLaneAsync(lane, waitForReceipt: true, emitSwitching: true, ct)).Started,
@@ -1244,7 +1292,7 @@ public sealed class Engine(Components components)
                 string[] parts = cmd.Split(' ');
                 if (parts.Length == 4 && parts[0] == "SITE" &&
                     Regex.IsMatch(parts[1], @"\A[0-9a-f]{32}\z") &&
-                    parts[2] is "proxy" or "direct" &&
+                    parts[2] is "proxy" or "secondary" or "direct" &&
                     Validation.Domain(parts[3]) == parts[3])
                 {
                     string ticket = parts[1], via = parts[2], host = parts[3];
@@ -1423,7 +1471,7 @@ public sealed class Session : IAsyncDisposable
 
     public async Task ApplySite(string host, string via)
     {
-        if (Volatile.Read(ref disposed) != 0 || server is not { IsConnected: true } || via is not ("proxy" or "direct") || Validation.Domain(host) != host)
+        if (Volatile.Read(ref disposed) != 0 || server is not { IsConnected: true } || via is not ("proxy" or "secondary" or "direct") || Validation.Domain(host) != host)
             throw new InputError("浏览器请求或当前会话不可用。");
         CancellationTokenSource timeout;
         try { timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token); }
@@ -1562,16 +1610,16 @@ public sealed class Session : IAsyncDisposable
     public static bool Admin => IsCurrentProcessAdmin;
 
     public Task Connect(Guid nodeId, Node shown, IProgress<string> updates) =>
-        ConnectCoreAsync(nodeId, shown, null, null, snap => updates.Report(LegacyStatusLine(snap)), null, default);
+        ConnectCoreAsync(nodeId, shown, null, null, null, null, snap => updates.Report(LegacyStatusLine(snap)), null, default);
 
     public Task Connect(Guid nodeId, Node shown, Action<string> onStatus, CancellationToken ct = default) =>
-        ConnectCoreAsync(nodeId, shown, null, null, snap => onStatus(LegacyStatusLine(snap)), null, ct);
+        ConnectCoreAsync(nodeId, shown, null, null, null, null, snap => onStatus(LegacyStatusLine(snap)), null, ct);
 
     public Task Connect(Guid nodeId, Node shown, Node? backup, Action<SessionSnapshot> onSnapshot, CancellationToken ct = default) =>
-        ConnectCoreAsync(nodeId, shown, backup != null ? shown.BackupNodeId : null, backup, onSnapshot, null, ct);
+        ConnectCoreAsync(nodeId, shown, backup != null ? shown.BackupNodeId : null, backup, null, null, onSnapshot, null, ct);
 
     public Task Connect(Guid nodeId, Node shown, Guid? backupId, Node? backup, Action<SessionSnapshot> onSnapshot, CancellationToken ct = default) =>
-        ConnectCoreAsync(nodeId, shown, backupId, backup, onSnapshot, null, ct);
+        ConnectCoreAsync(nodeId, shown, backupId, backup, null, null, onSnapshot, null, ct);
 
     public Task Connect(
         Guid nodeId,
@@ -1581,7 +1629,19 @@ public sealed class Session : IAsyncDisposable
         Action<SessionSnapshot> onSnapshot,
         Action<TelemetryView>? onTelemetry,
         CancellationToken ct = default) =>
-        ConnectCoreAsync(nodeId, shown, backupId, backup, onSnapshot, onTelemetry, ct);
+        ConnectCoreAsync(nodeId, shown, backupId, backup, null, null, onSnapshot, onTelemetry, ct);
+
+    public Task Connect(
+        Guid nodeId,
+        Node shown,
+        Guid? backupId,
+        Node? backup,
+        Guid? secondaryId,
+        Node? secondary,
+        Action<SessionSnapshot> onSnapshot,
+        Action<TelemetryView>? onTelemetry,
+        CancellationToken ct = default) =>
+        ConnectCoreAsync(nodeId, shown, backupId, backup, secondaryId, secondary, onSnapshot, onTelemetry, ct);
 
     static string LegacyStatusLine(SessionSnapshot snap)
     {
@@ -1608,6 +1668,8 @@ public sealed class Session : IAsyncDisposable
         Node shown,
         Guid? backupId,
         Node? backup,
+        Guid? secondaryId,
+        Node? secondary,
         Action<SessionSnapshot> onSnapshot,
         Action<TelemetryView>? onTelemetry,
         CancellationToken ct)
@@ -1621,20 +1683,18 @@ public sealed class Session : IAsyncDisposable
                 throw new InputError("备用节点标识无效。");
             Validation.CheckBackup(nodeId, shown, bid, backup);
         }
+        if (secondary != null)
+        {
+            if (secondaryId is not Guid sid || sid == Guid.Empty || sid == nodeId)
+                throw new InputError("副出口节点标识无效。");
+            Validation.CheckSecondary(nodeId, shown, sid, secondary);
+        }
 
         server = new NamedPipeServerStream(Channel(token), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         string program = Environment.ProcessPath ?? throw new InvalidOperationException();
         var info = new ProcessStartInfo(program) { Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = AppContext.BaseDirectory };
-        info.ArgumentList.Add("--broker");
-        info.ArgumentList.Add(token.ToString("N"));
-        info.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
-        info.ArgumentList.Add(nodeId.ToString("N"));
-        info.ArgumentList.Add(Digest(shown));
-        if (backup != null && backupId is Guid bId)
-        {
-            info.ArgumentList.Add(bId.ToString("N"));
-            info.ArgumentList.Add(Digest(backup));
-        }
+        foreach (string arg in BuildBrokerArgs(token, Environment.ProcessId, nodeId, shown, backupId, backup, secondaryId, secondary))
+            info.ArgumentList.Add(arg);
 #if XZ_LAB
         LabGuard.Stage = "ELEVATE";
 #endif
@@ -1809,23 +1869,149 @@ public sealed class Session : IAsyncDisposable
         }
     }
 
-    static string Digest(Node n) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(n)));
+    internal sealed record BrokerArgs(
+        Guid Token,
+        int ParentId,
+        Guid NodeId,
+        string PrimaryDigest,
+        Guid? BackupId,
+        string? BackupDigest,
+        Guid? SecondaryId,
+        string? SecondaryDigest);
 
-    public static async Task<int> Broker(string[] args, Storage storage, Engine engine)
+    internal static string Digest(Node n) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(n)));
+
+    internal static string[] BuildBrokerArgs(
+        Guid token,
+        int parentId,
+        Guid nodeId,
+        Node primary,
+        Guid? backupId = null,
+        Node? backup = null,
+        Guid? secondaryId = null,
+        Node? secondary = null)
     {
-        if (!Admin || args.Length is not (5 or 7) || args[0] != "--broker" || !Guid.TryParseExact(args[1], "N", out var token)
-            || !int.TryParse(args[2], out int parentId) || parentId <= 0 || !Guid.TryParseExact(args[3], "N", out var nodeId)) return 4;
+        var list = new List<string>(10)
+        {
+            "--broker",
+            token.ToString("N"),
+            parentId.ToString(CultureInfo.InvariantCulture),
+            nodeId.ToString("N"),
+            Digest(primary)
+        };
+        if (backup != null && backupId is Guid bId)
+        {
+            list.Add(bId.ToString("N"));
+            list.Add(Digest(backup));
+        }
+        if (secondary != null && secondaryId is Guid sId)
+        {
+            list.Add("--secondary");
+            list.Add(sId.ToString("N"));
+            list.Add(Digest(secondary));
+        }
+        return [.. list];
+    }
+
+    internal static bool TryParseBrokerArgs(string[] args, out BrokerArgs? parsed)
+    {
+        parsed = null;
+        if (args == null || args.Length is not (5 or 7 or 8 or 10) ||
+            args[0] != "--broker" ||
+            !Guid.TryParseExact(args[1], "N", out var token) ||
+            !int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out int parentId) || parentId <= 0 ||
+            !Guid.TryParseExact(args[3], "N", out var nodeId) ||
+            string.IsNullOrEmpty(args[4]))
+            return false;
+
         Guid? backupId = null;
         string? backupDigest = null;
-        if (args.Length == 7)
+        Guid? secondaryId = null;
+        string? secondaryDigest = null;
+
+        int pos = 5;
+        if (args.Length is 7 or 10)
         {
-            if (!Guid.TryParseExact(args[5], "N", out var bid) || bid == Guid.Empty || bid == nodeId) return 4;
+            if (!Guid.TryParseExact(args[pos], "N", out var bid) || bid == Guid.Empty || bid == nodeId ||
+                string.IsNullOrEmpty(args[pos + 1]))
+                return false;
             backupId = bid;
-            backupDigest = args[6];
+            backupDigest = args[pos + 1];
+            pos += 2;
+        }
+        if (args.Length is 8 or 10)
+        {
+            if (args[pos] != "--secondary" ||
+                !Guid.TryParseExact(args[pos + 1], "N", out var sid) || sid == Guid.Empty || sid == nodeId ||
+                string.IsNullOrEmpty(args[pos + 2]))
+                return false;
+            secondaryId = sid;
+            secondaryDigest = args[pos + 2];
         }
 
-        using var parent = Process.GetProcessById(parentId);
-        using var pipe = new NamedPipeClientStream(".", Channel(token), PipeDirection.InOut, PipeOptions.Asynchronous,
+        parsed = new BrokerArgs(token, parentId, nodeId, args[4], backupId, backupDigest, secondaryId, secondaryDigest);
+        return true;
+    }
+
+    internal static bool TryLoadVerifiedBrokerNodes(
+        BrokerArgs parsed,
+        Storage storage,
+        out Node? primary,
+        out Node? backup,
+        out Node? secondary,
+        out string failureCode)
+    {
+        primary = null;
+        backup = null;
+        secondary = null;
+        failureCode = "";
+
+        Node loadedPrimary = storage.Load(parsed.NodeId);
+        if (Digest(loadedPrimary) != parsed.PrimaryDigest)
+        {
+            failureCode = "CHANGED";
+            return false;
+        }
+
+        Node? loadedBackup = null;
+        if (parsed.BackupId is Guid bid)
+        {
+            loadedBackup = storage.Load(bid);
+            if (Digest(loadedBackup) != parsed.BackupDigest)
+            {
+                failureCode = "CHANGED";
+                return false;
+            }
+            Validation.CheckBackup(parsed.NodeId, loadedPrimary, bid, loadedBackup);
+        }
+
+        Node? loadedSecondary = null;
+        if (parsed.SecondaryId is Guid sid)
+        {
+            loadedSecondary = storage.Load(sid);
+            if (Digest(loadedSecondary) != parsed.SecondaryDigest)
+            {
+                failureCode = "CHANGED";
+                return false;
+            }
+            Validation.CheckSecondary(parsed.NodeId, loadedPrimary, sid, loadedSecondary);
+        }
+
+        primary = loadedPrimary;
+        backup = loadedBackup;
+        secondary = loadedSecondary;
+        return true;
+    }
+
+    public static Task<int> Broker(string[] args, Storage storage, Engine engine) =>
+        BrokerInternalAsync(args, storage, engine, requireAdmin: true);
+
+    internal static async Task<int> BrokerInternalAsync(string[] args, Storage storage, Engine engine, bool requireAdmin)
+    {
+        if ((requireAdmin && !Admin) || !TryParseBrokerArgs(args, out var parsed) || parsed == null) return 4;
+
+        using var parent = Process.GetProcessById(parsed.ParentId);
+        using var pipe = new NamedPipeClientStream(".", Channel(parsed.Token), PipeDirection.InOut, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Identification);
         await pipe.ConnectAsync(5000);
         if (!MatchesDesktop(pipe, parent)) return 4;
@@ -1866,20 +2052,16 @@ public sealed class Session : IAsyncDisposable
 #if XZ_LAB
             LabGuard.Stage = "DECRYPT";
 #endif
-            Node primary = storage.Load(nodeId);
-            if (Digest(primary) != args[4]) { await writer.WriteLineAsync("CHANGED"); return 4; }
-            Node? backup = null;
-            if (backupId is Guid bid)
+            if (!TryLoadVerifiedBrokerNodes(parsed, storage, out var primary, out var backup, out var secondary, out var failCode) || primary == null)
             {
-                backup = storage.Load(bid);
-                if (Digest(backup) != backupDigest) { await writer.WriteLineAsync("CHANGED"); return 4; }
-                Validation.CheckBackup(nodeId, primary, bid, backup);
+                await writer.WriteLineAsync(failCode);
+                return 4;
             }
             if (Engine.ActiveConflict() != "") { await writer.WriteLineAsync("CONFLICT"); return 4; }
 #if XZ_LAB
             LabGuard.Stage = "VALIDATE";
 #endif
-            await engine.RunManaged(primary, backup, storage, writer, pipe, stop.Token);
+            await engine.RunManaged(primary, backup, storage, writer, pipe, stop.Token, parsed.NodeId, parsed.BackupId, parsed.SecondaryId, secondary);
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }

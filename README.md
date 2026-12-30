@@ -32,7 +32,7 @@
 | **实际使用成本** | 单人按月持续付费，出口依然共享 | 1 台普通纯净 Linux 主机（约 ￥30–￥40/月）即可跑出数百 Mbps 级吞吐；**2–4 位亲友或同事自建合用，人均成本反而低于常见共享订阅**，且出口完全独立干净 |
 | **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | **新手 4 步零门槛向导**：填 IP、端口与一次性初始密码，经 Windows **一次性命名管道在内存转专属 Ed25519 密钥**、防锁死关闭 SSH 密码登录、自动放行防火墙与开启 BBR/4MiB、物理直连校验 443 并直入 **Windows DPAPI**，全程零明文落盘 |
 | **多设备与熟人合租** | 全员共用一把钥匙，泄露只能全员重配 | **独立 32B PSK 成员签发、`:443` 托管专属订阅与零中断一键吊销**：最多支持 16 个活跃副机/亲友独立凭据，复用 `:443` 端口零新端口零域名分发，吊销同时切断隧道与订阅，仅统计连接数与总流量，**零域名/IP 隐私日志** |
-| **Windows 分流体验** | 全局一刀切，或手写复杂 YAML 规则 | **无需写 YAML**：原生应用图标三标签分流 + 浏览器新网站即时弹窗一键选出口 + 连接中**零 UAC 规则热重载** |
+| **Windows 分流体验** | 全局一刀切，或手写复杂 YAML 规则 | **无需写 YAML · 双出口协同**：住宅 IP + 常规高速双 AnyTLS 隧道并行、四色直点出口胶囊、黄金预设、浏览器三向弹窗选出口 + 连接中**零 UAC 规则热重载** |
 | **多网卡与调试口保护** | 接管后常致本地调试口/mDNS 异常 | 首页直观展示主上网口与次级/调试网卡**原生直通**状态，私有网段自动直通，长时运行零句柄泄漏 |
 | **故障定位与软件更新** | 卡顿全靠猜；更新需手动重下覆盖 | 端侧会话池 + 云端内核 **BBR 分层遥测** + 本地脱敏诊断报告；**ECDSA P-256 离线验签**双源智能更新与失败自动回滚 |
 
@@ -40,9 +40,14 @@
 
 ---
 
-## 核心特性（当前版本 `0.9.0`）
+## 核心特性（当前版本 `0.9.5`）
 
-- **纯新手 4 步零门槛自建向导、零落盘密码转密钥、自动防火墙/BBR 与 443 物理直连校验（`0.9.0` 新增）**：
+- **双出口协同分流（住宅 IP + 常规高速）、防风控异常弹窗确认门、10s 自愈复位与多服务器/多节点 1 键直切（`0.9.5` 新增）**：
+  - **双出口并行分流（住宅纯净 + 高速常规）**：AnyTLS 主节点可绑定另一台 AnyTLS 节点作为副出口，同时保持两条独立的预热会话池与加密 TLS 853 DNS。首页并排呈现**主/副双出口实时 BBR 遥测卡片**、三出口规则统计条与一键 **「检测双出口」**；分流规则页自动升级为**四色直点出口胶囊**（`住宅纯净` / `高速常规` / `直连` / `拦截`，应用规则含 `按网站`），并提供 **「大流量媒体/下载 → 副出口」** 与 **「AI / Google → 副出口」** 一键黄金预设，支持连接中零 UAC 热更新；浏览器扩展同步支持双出口 **3 向选择**（`走主出口` / `走副出口` / `直连`，权限保持零新增）。
+  - **严格防风控底线（绝不静默切换出口 IP）**：双出口模式下自动禁用静默自动容灾切换。主出口连续异常并超过 10 秒 DoT / 会话池清池自愈窗口后，仅弹出**「主出口异常检测 · 请确认是否切换」**对话框展示主出口状态与副出口实时探测结果，默认保持主出口等待恢复，仅在用户主动点击 **「手动切换至副出口」** 时才安全断开并切换，彻底杜绝跨区/机房 IP 静默跳变触发账号风控。
+  - **DoT 与 TLS 会话池 10 秒自愈修复**：修复长连接或网络微抖动后 DoT 853 / 空闲会话池偶发假死问题，异常持续超 10 秒自动清池重建并快速恢复。
+  - **多服务器与多节点 1 键直切**：服务器部署页新增 **「已保存服务器（点击即切）」** 快捷栏（`ServerTargetStore`，仅经 DPAPI 加密保存非敏感坐标与本地文件路径，绝不存密码或私钥内容）与 **「＋ 部署新服务器」**；节点设置页新增顶部 **「全部节点（点击直切）」**、**「节点角色标签」**（含 `住宅纯净` / `高速常规` / `清空` 快捷填入）与副出口绑定卡片，无需反复退回首页。
+- **纯新手 4 步零门槛自建向导、零落盘密码转密钥、自动防火墙/BBR 与 443 物理直连校验（`0.9.0+`）**：
   - **4 步引导式进度条与双认证模式**：顶部清晰呈现 `① 填服务器信息 → ② 初始化安全密钥 → ③ 部署 AnyTLS → ④ 校验端口并连接`。默认进入「新手推荐：初始密码转密钥（用后即毁）」模式，仅需填入云商公网 IPv4、SSH 端口（支持自定义端口）、SSH 用户与一次性初始密码（强制使用 WPF `PasswordBox`），折叠 SNI / 遥测网卡等高级选项，并自动识别同主机已托管的 Ed25519 密钥一键复用；老用户可随时一键切换「进阶：已有 SSH 私钥」。
   - **零落盘一次性内存管道转 Ed25519 密钥与防锁死加固**：发密码前强制弹出 **TOFU 主机指纹核验窗**确认 `SHA256:...` 指纹；随后仅通过当前用户 SID 受限的 Windows 一次性命名管道（`XINGZHOU_ASKPASS_PIPE` + `SSH_ASKPASS`）在内存中向 OpenSSH 交付单次密码，用完立即 `ZeroMemory` 销毁，**绝不落盘、绝不写日志**。本机自动生成专用 Ed25519 密钥对写入受 ACL 保护的 `%LOCALAPPDATA%\XingzhouConnect\ssh`（旧缓存清理器永久排除），并强制通过**纯密钥免密登录验证闸门**后才写入 `/etc/ssh/sshd_config.d/00-xingzhou-pubkey.conf` 关闭 SSH 密码登录，重载 `sshd` 后执行**二次纯密钥复核**，异常自动回滚，绝不锁死服务器。
   - **自动系统防火墙放行与 BBR/4MiB 内核调优（`xz-server 0.9.0`）**：部署 AnyTLS 时自动检测已启用的 `ufw` / `firewalld` 并放行所选 TCP 端口（绝不触碰 SSH 22、绝不强开已关闭的防火墙），同时写入 `/etc/sysctl.d/99-xingzhou-tls.conf` 开启 `fq + bbr` 与 `4 MiB` 套接字缓冲（卸载时自动清理）。
@@ -64,6 +69,10 @@
 - **AnyTLS (`TD-TLS-1 · BBR`) 图形化一键部署与托管生命周期**：打开「服务器部署」，填写服务器 IPv4、SSH 账号、免密私钥与 `known_hosts`，点「检查服务器」自动识别 ARM64 / x86-64 与内核 BBR 状态，点「部署并导入」即全自动上传 `xz-server`、签发独立 ECDSA 证书与 PSK、配置受限 `xingzhou-tls.service` 并内存直拉加密入库；同页支持测试出口、原地升级（保留原证书与主密钥，客户端免重配）、重启、回滚与隔离卸载（绝不触碰 SSH 22 或既有 WireGuard 网关）。
 - **零 YAML 极简分流与热更新**：三标签清晰管理（「应用分流」「网站分流」「运行中应用」），原生提取 Windows `.exe` 图标与友好名称，支持扫描「包含本机已安装应用」（`F5`）、实时搜索（`Ctrl+F`）、快速添加（`Ctrl+N`）、多步撤销（`Ctrl+Z`）、纯通用版规则包导出/导入（`xingzhou-rules/v1`，绝不含节点地址与密钥）以及连接中**零 UAC 热重载**。
 - **跨协议主备容灾与端云分层遥测**：支持将不同协议节点（AnyTLS / WireGuard / AmneziaWG / SSH TCP）绑定为主备通道，30s/5s 五态探活、无 TUN 预检、切后回执核验与有界应急重试；通过独立只读命名管道 `XINGZHOU_TELEM_PIPE` 在首页原位展示端侧会话池与云端内核 BBR 指标（`RTT`、`minRTT`、`cwnd`、重传率、`fq_dropped`），并提供本地脱敏诊断报告预览。
+
+![双出口协同分流首页与实时 BBR 遥测](docs/images/dual-exit-home.png)
+
+![双出口四色胶囊规则与黄金预设](docs/images/dual-exit-rules.png)
 
 ![纯新手 4 步零门槛自建向导示例](docs/images/server-beginner.png)
 
@@ -101,12 +110,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.0.zip`（附 `.sha256` 与 `SHA256SUMS`）。
+离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.5.zip`（附 `.sha256` 与 `SHA256SUMS`）。
 
 维护者离线签发更新清单（首次通过 `-GenerateKey` 在 `%LOCALAPPDATA%\XingzhouReleaseKeys\` 生成 Windows DPAPI 密封私钥，绝不落盘明文、绝不进仓库）：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.0.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.5.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
 ```
 
 ---
@@ -116,7 +125,7 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | 路径 | 职责 |
 | --- | --- |
 | `src/Xingzhou.Desktop/` | WPF 桌面端、纯新手 4 步部署向导与 443 物理直连校验页（`ServerPage.cs`）、一次性命名管道 `SSH_ASKPASS` 入口（`App.xaml.cs`）、多成员独立凭据与订阅/分享码交付导入弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）、三标签热更新规则页、原生应用图标与已安装应用扫描、旧版缓存清理卡片、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
-| `src/Xingzhou.Core/` | 零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
+| `src/Xingzhou.Core/` | 双出口并行模型与防风控异常门控（`PrimaryExitAlertGate`）、多服务器坐标加密存储（`ServerTargetStore`）、零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
 | `engine/` | 四协议 Go 内核（`wg` / `awg` / `tcp` / `tls`）、精确上/下行流量计数、五态探活与 `XINGZHOU_TELEM_PIPE` 只读遥测 IPC |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、uTLS 预热会话池、服务端中继、ECDSA 凭据生成与零子进程 BBR/fq 遥测 |
 | `engine/cmd/xz-server/` | Linux 双架构（`amd64`/`arm64`）单程序托管服务端，覆盖 AnyTLS 与 WG/AWG 全生命周期 |

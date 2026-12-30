@@ -140,6 +140,20 @@ internal static class ServiceUi
                 protocol.SelectedIndex = 0;
                 var udpPortBox = Tree(Tree(panel).Single(e => AutomationProperties.GetName(e) == "UDP 端口")).OfType<TextBox>().Single();
                 Expect(udpPortBox.Text == "51820", "WG auto port switch back to 51820");
+                Expect(!Has("部署新服务器"), "empty profile shows zero saved-server switcher clutter");
+
+                await Press("节点设置");
+                var roleBox = Tree(panel).Single(e => AutomationProperties.GetName(e) == "节点角色标签") as TextBox;
+                Expect(roleBox != null, "node role label input visible");
+                await Press("角色快捷填入 住宅纯净");
+                Expect(roleBox!.Text == "住宅纯净", "role quick-fill residential chip works");
+                await Press("角色快捷填入 高速常规");
+                Expect(roleBox.Text == "高速常规", "role quick-fill datacenter chip works");
+                await Press("角色快捷填入 清空");
+                Expect(roleBox.Text == "", "role quick-fill clear chip works");
+                await Press("AnyTLS · TD-TLS-1");
+                var secBox = Tree(panel).Single(e => AutomationProperties.GetName(e) == "副出口节点") as ComboBox;
+                Expect(secBox != null && secBox.Visibility == Visibility.Visible, "dual-exit secondary dropdown visible for AnyTLS");
                 return;
             }
             await Press("检查服务器");
