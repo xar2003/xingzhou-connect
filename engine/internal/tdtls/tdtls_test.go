@@ -736,6 +736,12 @@ func TestDialTCPHalfOpenPooledSessionEvictionAndRecovery(t *testing.T) {
 			}
 			defer cli.Close()
 
+			// Suppress initial async telemetry refresh so it never steals the seeded half-open session
+			// between putIdle() and DialTCP() on loaded CI runners.
+			cli.telemMu.Lock()
+			cli.srvTelemOK = true
+			cli.telemMu.Unlock()
+
 			// Populate a real authenticated TLS 1.3 session in the idle pool, then freeze it half-open.
 			seedCtx, seedCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			sess, err := cli.openSession(seedCtx)
