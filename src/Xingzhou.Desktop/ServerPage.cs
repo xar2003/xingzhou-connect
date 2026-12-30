@@ -29,40 +29,48 @@ public partial class Shell
 #if XZ_LAB
         Say("验收工具不提供远程部署。");
 #else
+        bool openNewWizard = !preview && serverPageOpenNewWizard;
+        serverPageOpenNewWizard = false;
         var initialPlan = preview ? previewDeployment : null;
-        int initialProtocol = initialPlan != null
-            ? initialPlan.Target.Mode switch { "awg" => 1, "tls" => 3, _ => 0 }
-            : (preview && previewBeginnerMode
-                ? (int)Protocol.AnyTls
-                : (Selected != null ? (int)Selected.Protocol : (int)Protocol.AnyTls));
-        string initialHost = preview && previewHostOverride != null
-            ? previewHostOverride
+        int initialProtocol = openNewWizard
+            ? (int)Protocol.AnyTls
             : initialPlan != null
-                ? initialPlan.Target.Host
-                : (Selected?.Host ?? "");
-        int initialPort = initialPlan != null
-            ? initialPlan.Target.Port
-            : preview && previewBeginnerMode
-                ? 443
-                : Selected?.Protocol switch
-                {
-                    Protocol.Tcp => 51820,
-                    Protocol.AnyTls => Selected.Port,
-                    Protocol.WireGuard or Protocol.AmneziaWG => Selected.Port,
-                    _ => 443
-                };
-        string initialSni = preview && previewBeginnerMode
+                ? initialPlan.Target.Mode switch { "awg" => 1, "tls" => 3, _ => 0 }
+                : (preview && previewBeginnerMode
+                    ? (int)Protocol.AnyTls
+                    : (Selected != null ? (int)Selected.Protocol : (int)Protocol.AnyTls));
+        string initialHost = openNewWizard
+            ? ""
+            : preview && previewHostOverride != null
+                ? previewHostOverride
+                : initialPlan != null
+                    ? initialPlan.Target.Host
+                    : (Selected?.Host ?? "");
+        int initialPort = openNewWizard
+            ? 443
+            : initialPlan != null
+                ? initialPlan.Target.Port
+                : preview && previewBeginnerMode
+                    ? 443
+                    : Selected?.Protocol switch
+                    {
+                        Protocol.Tcp => 51820,
+                        Protocol.AnyTls => Selected.Port,
+                        Protocol.WireGuard or Protocol.AmneziaWG => Selected.Port,
+                        _ => 443
+                    };
+        string initialSni = openNewWizard || (preview && previewBeginnerMode)
             ? DeployTarget.DefaultTlsSni
             : initialPlan is { Target.Mode: "tls" }
                 ? initialPlan.Target.EffectiveSni
                 : Selected?.Protocol == Protocol.AnyTls && !string.IsNullOrWhiteSpace(Selected.TlsSni)
                     ? Selected.TlsSni
                     : (string.IsNullOrWhiteSpace(managementTlsSni) ? DeployTarget.DefaultTlsSni : managementTlsSni);
-        string initialWanDev = preview && previewBeginnerMode
+        string initialWanDev = openNewWizard || (preview && previewBeginnerMode)
             ? ""
             : initialPlan is { Target.Mode: "tls" } ? initialPlan.Target.WanDev : managementTlsWanDev;
 
-        int authMode = preview && previewBeginnerMode
+        int authMode = openNewWizard || (preview && previewBeginnerMode)
             ? 0
             : initialPlan != null || !string.IsNullOrWhiteSpace(managementIdentity)
                 ? 1
@@ -77,14 +85,14 @@ public partial class Shell
         host.Text = initialHost;
         AutomationProperties.SetName(host, "服务器 IPv4");
 
-        var user = Input(managementUser, 32);
-        var sshPort = Input(managementSshPort, 5);
+        var user = Input(openNewWizard ? "root" : managementUser, 32);
+        var sshPort = Input(openNewWizard ? "22" : managementSshPort, 5);
         sshPort.ToolTip = "Vultr / 阿里云 / 腾讯云多为 22；丽萨等请看面板自定义端口（如 19255）";
         var port = Input(initialPort.ToString(CultureInfo.InvariantCulture), 5);
         port.ToolTip = "AnyTLS 默认 443，如遇国内阻断可改 8443";
         var protocol = Dropdown(["WireGuard", "AmneziaWG", "纯 TCP · SSH", "AnyTLS (TD-TLS-1 · BBR)"], initialProtocol);
-        var identity = Input(managementIdentity, 1024);
-        var known = Input(preview ? "" : managementHosts, 1024);
+        var identity = Input(openNewWizard ? "" : managementIdentity, 1024);
+        var known = Input(preview || openNewWizard ? "" : managementHosts, 1024);
         var sni = Input(initialSni, 253);
         var (wanBox, wanDev, _) = PlaceholderInput("自动识别（默认）", 32, 38);
         wanDev.FontSize = 14;
@@ -140,7 +148,10 @@ public partial class Shell
         bool postProbeLoading = false;
         int postProbeGen = 0;
 
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.5";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.6";
+
+        bool IsTargetActiveServer(string? targetHost) =>
+            session != null && NodeSwitchPolicy.IsHostUsedBySession(targetHost, activePrimaryNode, activeSecondaryNode);
 
         string DeriveServerTargetLabel(DeployTarget target, DeploymentPlan? plan = null)
         {
@@ -519,7 +530,7 @@ public partial class Shell
         service.Padding = new Thickness(16, 8, 16, 8);
         service.Margin = new Thickness(0, 0, 0, 7);
 
-        // ---- Saved Servers 1-Click Switcher Strip (0.9.5) ----
+        // ---- Saved Servers 1-Click Switcher Strip (0.9.6) ----
         var savedTargetsHost = new Border
         {
             Background = BrushOf("#FFFFFF"),
@@ -531,8 +542,18 @@ public partial class Shell
             Visibility = Visibility.Collapsed
         };
 
+        var liveSessionHost = new Border
+        {
+            CornerRadius = new CornerRadius(11),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14, 7, 14, 7),
+            Margin = new Thickness(0, 0, 0, 7),
+            Visibility = Visibility.Collapsed
+        };
+
         Body.Children.Add(stepperHost);
         Body.Children.Add(savedTargetsHost);
+        Body.Children.Add(liveSessionHost);
         Body.Children.Add(compactTargetHost);
         Body.Children.Add(login);
         Body.Children.Add(service);
@@ -735,8 +756,6 @@ public partial class Shell
 
         async Task<string?> ImportTlsJsonIntoVaultAsync(string jsonText)
         {
-            if (session != null)
-                throw new InputError("请先断开当前连接，再将新签发凭据导入本机保险库。");
             var imported = Import.TlsNodesJson(jsonText);
             Node? policyDonor = GetPolicyDonor();
             var usedNames = new HashSet<string>(nodes.Values.Select(n => n.Name), StringComparer.OrdinalIgnoreCase);
@@ -762,19 +781,31 @@ public partial class Shell
             foreach (var (id, n) in prepared)
                 nodes[id] = n;
             var active = prepared[imported.ActiveIndex];
-            current = active.Id;
-            FootName.Text = active.Node.Name;
+            if (session == null)
+            {
+                current = active.Id;
+                FootName.Text = active.Node.Name;
+            }
             string policyNote = policyDonor != null ? "已沿用当前节点的分流规则" : "已附带常用分流预设";
-            string msg = $"已直接加密导入本机节点「{active.Node.Name}」（{policyNote}，全程未落盘明文）。";
+            string liveSuffix = session != null ? "，当前连接未中断" : "";
+            string msg = $"已直接加密导入本机节点「{active.Node.Name}」（{policyNote}，全程未落盘明文{liveSuffix}）。";
             Say(msg);
             return msg;
         }
 
         bool syncing = false;
 
+        async Task EnsureDisconnectedIfActiveHostAsync(string targetHost, string actionLabel)
+        {
+            if (!IsTargetActiveServer(targetHost)) return;
+            bool stopped = await StopSessionAndWaitAsync($"正在先安全断开当前连接，以便对活跃服务器执行「{actionLabel}」…");
+            if (!stopped)
+                throw new InputError("当前连接仍在断开中，请稍候手动断开后再重试。");
+        }
+
         async Task InspectCore()
         {
-            if (preview || session != null) return;
+            if (preview) return;
             checkedPlan = null;
             ResetMembers();
             ResetProbes();
@@ -790,7 +821,7 @@ public partial class Shell
 
         async Task BootstrapAndInspect()
         {
-            if (preview || session != null) return;
+            if (preview) return;
             string hostText = host.Text.Trim();
             if (!Validation.IsV4(hostText) || hostText is "1.1.1.1" or "10.99.0.2")
                 throw new InputError("请填写云商面板显示的公网 IPv4 地址。");
@@ -865,7 +896,7 @@ public partial class Shell
 
         async Task LockSshPasswordFlow(DeploymentPlan plan)
         {
-            if (preview || session != null) return;
+            if (preview) return;
             if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
             var answer = MessageBox.Show(
                 this,
@@ -892,10 +923,11 @@ public partial class Shell
 
         async Task Apply(string operation, string text)
         {
-            if (preview || session != null || checkedPlan == null) return;
+            if (preview || checkedPlan == null) return;
             var before = checkedPlan;
             if (before.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查。");
             bool isTls = before.Target.Mode == "tls";
+            bool affectsActive = IsTargetActiveServer(before.Target.Host);
             string warning = operation switch
             {
                 "uninstall" => isTls
@@ -912,8 +944,16 @@ public partial class Shell
                     : "将重启行舟服务，使用该节点的连接会暂时中断。",
                 _ => ""
             };
+            if (affectsActive)
+            {
+                string activeNote = "注意：此服务器正承载当前活跃连接，确认后将先自动安全断开本机连接，再执行该操作。";
+                warning = string.IsNullOrEmpty(warning) ? activeNote : warning + "\n\n" + activeNote;
+            }
             if (warning != "" && MessageBox.Show(this, $"{before.Name}   ·   {before.Target.Host}:{before.Target.Port}\n\n{warning}", text,
                 MessageBoxButton.YesNo, operation == "uninstall" ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+            if (affectsActive)
+                await EnsureDisconnectedIfActiveHostAsync(before.Target.Host, text);
 
             Node? donor = operation is "install" or "collect" && inheritRulesCheck.IsChecked == true ? GetPolicyDonor() : null;
             checkedPlan = null;
@@ -935,8 +975,11 @@ public partial class Shell
             {
                 var id = Guid.ParseExact(state.ID, "N");
                 nodes[id] = storage.Load(id);
-                current = id;
-                FootName.Text = nodes[id].Name;
+                if (session == null)
+                {
+                    current = id;
+                    FootName.Text = nodes[id].Name;
+                }
             }
             if (operation is "install" or "collect" or "upgrade")
                 SaveTargetToStore(before.Target, checkedPlan);
@@ -944,9 +987,10 @@ public partial class Shell
             if (operation is "install" or "collect")
             {
                 string ruleNote = donor != null ? "已沿用原有节点分流规则" : "已附带常用分流预设";
+                string liveTail = session != null ? "（当前主连接未中断；校验通过后可一键设为副出口或切换为主节点）" : "";
                 Say(isTls
-                    ? $"AnyTLS 服务端已部署，凭据已直接加密入库（{ruleNote}），正在执行本机物理直连 {before.Target.Port} 端口 TLS 校验…"
-                    : $"已加密保存节点（{ruleNote}），服务器导出已移除。尚未连接。");
+                    ? $"AnyTLS 服务端已部署，凭据已直接加密入库（{ruleNote}），正在执行本机物理直连 {before.Target.Port} 端口 TLS 校验…{liveTail}"
+                    : $"已加密保存节点（{ruleNote}），服务器导出已移除。{liveTail}");
                 if (isTls && state.Running && !state.CanClaim)
                     _ = RunPostDeployTlsProbeAsync(before.Target, state, userInitiated: false);
             }
@@ -960,8 +1004,10 @@ public partial class Shell
 
         async Task RedeployOn8443Async(DeploymentPlan currentPlan)
         {
-            if (preview || session != null) return;
+            if (preview) return;
             if (currentPlan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
+            bool affectsActive = IsTargetActiveServer(currentPlan.Target.Host);
+            string activeLine = affectsActive ? "\n\n注意：此服务器正承载当前活跃连接，确认后将先自动安全断开本机连接。" : "";
             var confirm = MessageBox.Show(
                 this,
                 $"{currentPlan.Name}   ·   当前端口 TCP {currentPlan.Target.Port} → 改用 TCP 8443\n\n" +
@@ -969,12 +1015,15 @@ public partial class Shell
                 $"1. 干净卸载 TCP {currentPlan.Target.Port} 上的 AnyTLS 服务（不改动 SSH 或其他服务）\n" +
                 "2. 将端口切换为 TCP 8443 并重新预检服务器\n" +
                 "3. 重新部署 AnyTLS 服务（自动放行 ufw/firewalld 8443 端口与 BBR 优化）并加密入库\n" +
-                "4. 自动复测本机物理直连 8443 端口的 TLS 握手与证书指纹\n\n确认执行吗？",
+                $"4. 自动复测本机物理直连 8443 端口的 TLS 握手与证书指纹{activeLine}\n\n确认执行吗？",
                 "改用 8443 端口重部署",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question,
                 MessageBoxResult.No);
             if (confirm != MessageBoxResult.Yes) return;
+
+            if (affectsActive)
+                await EnsureDisconnectedIfActiveHostAsync(currentPlan.Target.Host, "改用 8443 重部署");
 
             Node? donor = inheritRulesCheck.IsChecked == true ? GetPolicyDonor() : null;
             checkedPlan = null;
@@ -1006,8 +1055,11 @@ public partial class Shell
             var installed = await Task.Run(() => manager.Apply(newPlan, "install", progress, CancellationToken.None, donor));
             var newId = Guid.ParseExact(installed.ID, "N");
             nodes[newId] = storage.Load(newId);
-            current = newId;
-            FootName.Text = nodes[newId].Name;
+            if (session == null)
+            {
+                current = newId;
+                FootName.Text = nodes[newId].Name;
+            }
             checkedPlan = newPlan with { Remote = installed };
             SaveTargetToStore(newTarget, checkedPlan);
             Refresh();
@@ -1018,7 +1070,7 @@ public partial class Shell
 
         async Task IssueMemberFlow()
         {
-            if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
+            if (preview || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
             if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
             int maxMembers = memberList is { MaxMembers: > 0 } ? memberList.MaxMembers : (plan.Remote.MaxMembers > 0 ? plan.Remote.MaxMembers : Deployment.MaxTlsMembers);
             int activeCount = memberList != null
@@ -1080,7 +1132,7 @@ public partial class Shell
 
         async Task RotateMemberSubFlow(TlsMemberRecord member)
         {
-            if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
+            if (preview || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
             if (!Deployment.SupportsTlsSubscriptions(plan.Remote))
                 throw new InputError($"当前服务端不支持托管专属订阅，请先原地升级至 {bundle}。");
             if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
@@ -1131,7 +1183,7 @@ public partial class Shell
 
         async Task RevokeMemberFlow(TlsMemberRecord member)
         {
-            if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
+            if (preview || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
             if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
             if (!MemberDialogs.ConfirmRevokeMember(this, member, plan.Name)) return;
 
@@ -1183,7 +1235,7 @@ public partial class Shell
 
         async Task PruneMemberFlow(TlsMemberRecord member)
         {
-            if (preview || session != null || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
+            if (preview || checkedPlan is not { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } plan) return;
             if (plan.Target != ReadTarget()) throw new InputError("输入发生变化，请重新检查服务器。");
 
             await During(async () =>
@@ -1222,7 +1274,12 @@ public partial class Shell
 
         async Task TestLan()
         {
-            if (preview || session != null || checkedPlan == null) return;
+            if (preview || checkedPlan == null) return;
+            if (session != null)
+            {
+                Say("局域网通道自测需要独占本地测试通道；请先断开当前连接后再执行。", true);
+                return;
+            }
             var plan = checkedPlan;
             if (plan.Target != ReadTarget()) throw new InputError("请重新检查服务器。");
             Say("正在通过局域网节点测试 TCP、UDP 和出口…");
@@ -1349,21 +1406,52 @@ public partial class Shell
                 retryBtn.MinHeight = 32;
                 retryBtn.Padding = new Thickness(10, 3, 10, 3);
 
-                var goConnectBtn = SmallBtn("立即前往连接 →", () =>
+                var rightActions = new List<UIElement> { retryBtn, Gap(8) };
+                if (session != null && hasLocal && localId != activePrimaryId && nodes.TryGetValue(localId, out var deployedNode))
                 {
-                    if (hasLocal) current = localId;
-                    Go(0);
-                }, primary: true);
-                goConnectBtn.MinHeight = 34;
-                goConnectBtn.Padding = new Thickness(14, 4, 14, 4);
-                goConnectBtn.FontSize = 13;
-                goConnectBtn.Background = BrushOf("#0E6F5E");
-                goConnectBtn.BorderBrush = BrushOf("#0E6F5E");
+                    if (NodeSwitchPolicy.CanBindAsSecondary(activePrimaryId, activePrimaryNode, localId, deployedNode) &&
+                        activeSecondaryId != localId)
+                    {
+                        var bindSecBtn = SmallBtn("设为当前副出口并重连", () =>
+                        {
+                            _ = During(() => BindSecondaryAndApplyAsync(activePrimaryId, localId, applyRoleDefaultIfBlank: true, returnPage: 0));
+                        }, primary: true);
+                        bindSecBtn.MinHeight = 34;
+                        bindSecBtn.Padding = new Thickness(12, 4, 12, 4);
+                        bindSecBtn.FontSize = 12.6;
+                        bindSecBtn.Background = BrushOf("#1E5AA8");
+                        bindSecBtn.BorderBrush = BrushOf("#1E5AA8");
+                        rightActions.Add(bindSecBtn);
+                        rightActions.Add(Gap(8));
+                    }
+                    var switchBtn = SmallBtn("切换为主节点并重连", () =>
+                    {
+                        RequestSeamlessReconnect(localId, $"正在平滑断开并切换至「{deployedNode.Name}」…", returnPage: 0);
+                    }, primary: activeSecondaryId == localId);
+                    switchBtn.MinHeight = 34;
+                    switchBtn.Padding = new Thickness(12, 4, 12, 4);
+                    switchBtn.FontSize = 12.6;
+                    rightActions.Add(switchBtn);
+                }
+                else
+                {
+                    var goConnectBtn = SmallBtn(session != null ? "返回首页" : "立即前往连接 →", () =>
+                    {
+                        if (session == null && hasLocal) current = localId;
+                        Go(0);
+                    }, primary: true);
+                    goConnectBtn.MinHeight = 34;
+                    goConnectBtn.Padding = new Thickness(14, 4, 14, 4);
+                    goConnectBtn.FontSize = 13;
+                    goConnectBtn.Background = BrushOf("#0E6F5E");
+                    goConnectBtn.BorderBrush = BrushOf("#0E6F5E");
+                    rightActions.Add(goConnectBtn);
+                }
 
                 string routeTag = res.UsedPhysicalUplink ? "物理网卡直连通过" : "直连校验通过";
                 var header = Apart(
                     Row(Label("端口直连与指纹校验", 14.5, Ink, true), Gap(8), Badge(routeTag, "#0E6F5E", "#D8F2E8")),
-                    Row(retryBtn, Gap(8), goConnectBtn));
+                    Row([.. rightActions]));
 
                 var passDot = new Border
                 {
@@ -1724,9 +1812,38 @@ public partial class Shell
             bootstrapSummaryHost.Visibility = Visibility.Visible;
         }
 
+        void ResetToNewServerWizard()
+        {
+            syncing = true;
+            try
+            {
+                host.Text = "";
+                sshPort.Text = "22";
+                user.Text = "root";
+                protocol.SelectedIndex = 3;
+                port.Text = "443";
+                sni.Text = DeployTarget.DefaultTlsSni;
+                wanDev.Text = "";
+                identity.Text = "";
+                known.Text = "";
+                initialPwd.Clear();
+                authMode = 0;
+                tlsAdvancedExpanded = false;
+                runningConfigExpanded = false;
+            }
+            finally { syncing = false; }
+            checkedPlan = null;
+            ResetMembers();
+            ResetProbes();
+            Refresh();
+            Say(session != null
+                ? "已切换至第二台服务器部署向导（当前连接不断连）；填入公网 IPv4 与一次性初始密码即可一键配置。"
+                : "已切换至新服务器部署向导，填入云商公网 IPv4 与一次性初始密码即可一键配置。");
+        }
+
         void UpdateSavedTargetsStrip()
         {
-            if (protocol.SelectedIndex == 2 || savedTargets.Length == 0)
+            if (protocol.SelectedIndex == 2 || (savedTargets.Length == 0 && session == null))
             {
                 savedTargetsHost.Visibility = Visibility.Collapsed;
                 savedTargetsHost.Child = null;
@@ -1737,32 +1854,7 @@ public partial class Shell
             int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int curSshPort);
             string curMode = protocol.SelectedIndex switch { 0 => "wg", 1 => "awg", 3 => "tls", _ => "" };
 
-            var addNewBtn = SmallBtn("＋ 部署新服务器", () =>
-            {
-                syncing = true;
-                try
-                {
-                    host.Text = "";
-                    sshPort.Text = "22";
-                    user.Text = "root";
-                    protocol.SelectedIndex = 3;
-                    port.Text = "443";
-                    sni.Text = DeployTarget.DefaultTlsSni;
-                    wanDev.Text = "";
-                    identity.Text = "";
-                    known.Text = "";
-                    initialPwd.Clear();
-                    authMode = 0;
-                    tlsAdvancedExpanded = false;
-                    runningConfigExpanded = false;
-                }
-                finally { syncing = false; }
-                checkedPlan = null;
-                ResetMembers();
-                ResetProbes();
-                Refresh();
-                Say("已切换至新服务器部署向导，填入云商公网 IPv4 与一次性初始密码即可一键配置。");
-            });
+            var addNewBtn = SmallBtn(session != null ? "＋ 部署第二台服务器" : "＋ 部署新服务器", ResetToNewServerWizard);
             addNewBtn.MinHeight = 26;
             addNewBtn.Padding = new Thickness(10, 2, 10, 2);
             addNewBtn.FontSize = 11.8;
@@ -1776,6 +1868,7 @@ public partial class Shell
                     string.Equals(targetItem.Host, curHost, StringComparison.OrdinalIgnoreCase) &&
                     targetItem.SshPort == curSshPort &&
                     string.Equals(targetItem.Mode, curMode, StringComparison.OrdinalIgnoreCase);
+                bool isLiveTarget = IsTargetActiveServer(targetItem.Host);
 
                 string displayLabel = string.IsNullOrWhiteSpace(targetItem.Label)
                     ? targetItem.Host
@@ -1800,9 +1893,16 @@ public partial class Shell
                     targetItem.Mode == "tls" ? "#0E6F5E" : "#4A656E",
                     targetItem.Mode == "tls" ? "#DFF4EC" : "#EBF1F3");
 
+                var pillItems = new List<UIElement> { labelBlock, Gap(6), hostBlock, Gap(6), protoPill };
+                if (isLiveTarget)
+                {
+                    pillItems.Add(Gap(5));
+                    pillItems.Add(MiniBadge("连接中", "#0E6F5E", "#D8F2E8"));
+                }
+
                 var selectBtn = new Button
                 {
-                    Content = Row(labelBlock, Gap(6), hostBlock, Gap(6), protoPill),
+                    Content = Row([.. pillItems]),
                     MinHeight = 24,
                     Padding = new Thickness(2, 1, 4, 1),
                     Background = Brushes.Transparent,
@@ -1900,12 +2000,62 @@ public partial class Shell
                 pillsWrap.Children.Add(pillBorder);
             }
 
-            savedTargetsHost.Child = Stack(
-                Apart(
-                    Row(Label("已保存服务器（点击即切）", 13.5, Ink, true), Gap(8), MiniBadge($"{savedTargets.Length} 台", Green, "#E2F4EE")),
-                    addNewBtn),
-                pillsWrap);
+            if (pillsWrap.Children.Count > 0)
+            {
+                savedTargetsHost.Child = Stack(
+                    Apart(
+                        Row(Label("已保存服务器（点击即切）", 13.5, Ink, true), Gap(8), MiniBadge($"{savedTargets.Length} 台", Green, "#E2F4EE")),
+                        addNewBtn),
+                    pillsWrap);
+            }
+            else
+            {
+                savedTargetsHost.Child = Apart(
+                    Row(Label("已保存服务器（点击即切）", 13.5, Ink, true), Gap(8), Label("当前连接运行中，可直接部署第二台服务器组成双出口", 12, Muted)),
+                    addNewBtn);
+            }
             savedTargetsHost.Visibility = Visibility.Visible;
+        }
+
+        void UpdateLiveSessionStrip()
+        {
+            if (session == null || protocol.SelectedIndex == 2)
+            {
+                liveSessionHost.Visibility = Visibility.Collapsed;
+                liveSessionHost.Child = null;
+                return;
+            }
+            string activeName = activePrimaryNode?.Name ?? "主节点";
+            bool targetIsActive = IsTargetActiveServer(host.Text);
+            if (targetIsActive)
+            {
+                var newSecondBtn = SmallBtn("＋ 部署第二台服务器", ResetToNewServerWizard);
+                newSecondBtn.MinHeight = 26;
+                newSecondBtn.Padding = new Thickness(10, 2, 10, 2);
+                newSecondBtn.FontSize = 11.8;
+
+                var discBtn = SmallBtn("断开当前连接", () => session?.Stop());
+                discBtn.MinHeight = 26;
+                discBtn.Padding = new Thickness(10, 2, 10, 2);
+                discBtn.FontSize = 11.8;
+
+                liveSessionHost.Background = BrushOf("#FFF8EC");
+                liveSessionHost.BorderBrush = BrushOf("#F0D6A8");
+                liveSessionHost.Child = Apart(
+                    Row(MiniBadge("正承载当前连接", "#8F5700", "#FFEBC8"), Gap(8),
+                        Label($"「{activeName}」运行中 · 检查/校验/成员管理不断连；升级/重启/卸载确认后自动先断开。", 12.1, "#7A4B00")),
+                    Row(newSecondBtn, Gap(6), discBtn));
+            }
+            else
+            {
+                liveSessionHost.Background = BrushOf("#EEF8F4");
+                liveSessionHost.BorderBrush = BrushOf("#B8DFD3");
+                liveSessionHost.Child = Apart(
+                    Row(MiniBadge("不断连部署第 2 台", "#0E6F5E", "#D8F2E8"), Gap(8),
+                        Label($"当前「{activeName}」保持连接 · 可直接部署或管理第二台服务器，完成后一键绑定副出口并重连。", 12.1, "#0E6F5E")),
+                    Gap(0));
+            }
+            liveSessionHost.Visibility = Visibility.Visible;
         }
 
         void Refresh()
@@ -1921,6 +2071,7 @@ public partial class Shell
 
             stepperHost.Visibility = tcp ? Visibility.Collapsed : Visibility.Visible;
             UpdateSavedTargetsStrip();
+            UpdateLiveSessionStrip();
             login.Visibility = tcp || collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
             service.Visibility = collapseConfigForReadyTls ? Visibility.Collapsed : Visibility.Visible;
             beginnerPanel.Visibility = beginner ? Visibility.Visible : Visibility.Collapsed;
@@ -2011,8 +2162,6 @@ public partial class Shell
                 : DeployTarget.PrivateV4(host.Text.Trim())
                     ? $"私网模式 · 仅监听所填地址，仅接受本机直连网卡 IPv4。内置 xz-server {bundle} 兼容 0.1.0-preview.3 至 0.9.0 升级与回滚。"
                     : $"自动选择 ARM64 或 x86-64（xz-server {bundle} 兼容 0.1.0-preview.3 至 0.9.0 升级）。请按需放行所选 UDP 端口。";
-
-            if (session != null) { Say("请在此客户端的连接结束后管理服务器。"); return; }
 
             if (checkedPlan is not { } plan)
             {
@@ -2185,7 +2334,24 @@ public partial class Shell
                 if (r.CanClaim && r.Running) Action("取回节点", "collect", true);
                 else if (plan.CanUpgrade) Action("更新服务", "upgrade", true);
                 else if (hasLocal)
-                    AddActions(Buttons, Btn("查看节点", () => { current = localId; Go(0); }, true));
+                {
+                    if (session != null && localId != activePrimaryId && localNode != null)
+                    {
+                        var capturedLocal = localNode;
+                        if (NodeSwitchPolicy.CanBindAsSecondary(activePrimaryId, activePrimaryNode, localId, capturedLocal) &&
+                            activeSecondaryId != localId)
+                        {
+                            AddActions(Buttons, ActionButton("设为副出口并重连", () => During(() =>
+                                BindSecondaryAndApplyAsync(activePrimaryId, localId, applyRoleDefaultIfBlank: true, returnPage: 0)), true));
+                        }
+                        AddActions(Buttons, Btn("切换为主节点并重连", () =>
+                            RequestSeamlessReconnect(localId, $"正在平滑断开并切换至「{capturedLocal.Name}」…", returnPage: 0)));
+                    }
+                    else
+                    {
+                        AddActions(Buttons, Btn(session != null ? "返回首页" : "查看节点", () => { if (session == null) current = localId; Go(0); }, true));
+                    }
+                }
             }
 
             Say(plan.CanInstall

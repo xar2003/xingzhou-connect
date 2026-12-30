@@ -9,13 +9,12 @@ public partial class Shell
         return ("#1E5AA8", "#EAF2FD");
     }
 
-    Border BuildNodeSwitcherCard(Guid activeId, bool adding, bool readOnlyMode, Action<Guid> onSelectNode)
+    Border BuildNodeSwitcherCard(Guid activeId, bool adding, bool liveConnected, Action<Guid> onSelectNode)
     {
-        var addBtn = SmallBtn("＋ 新建节点", () => NewNode(Protocol.AnyTls), primary: adding && !readOnlyMode);
+        var addBtn = SmallBtn("＋ 新建节点", () => NewNode(Protocol.AnyTls), primary: adding);
         addBtn.MinHeight = 27;
         addBtn.Padding = new Thickness(10, 2, 10, 2);
         addBtn.FontSize = 12;
-        addBtn.IsEnabled = !readOnlyMode;
         AutomationProperties.SetName(addBtn, "新建节点");
 
         var pills = new WrapPanel { Margin = new Thickness(0, 7, 0, 0) };
@@ -24,6 +23,8 @@ public partial class Shell
             var id = kv.Key;
             var n = kv.Value;
             bool isSelected = !adding && id == activeId;
+            bool isLivePrimary = liveConnected && id == activePrimaryId;
+            bool isLiveSecondary = liveConnected && activeSecondaryId is Guid liveSid && id == liveSid;
 
             var nameBlock = Label(n.Name, 12.6, isSelected ? Green : Ink, true);
             nameBlock.MaxWidth = 165;
@@ -31,6 +32,16 @@ public partial class Shell
             nameBlock.TextWrapping = TextWrapping.NoWrap;
 
             var items = new List<UIElement> { nameBlock };
+            if (isLivePrimary)
+            {
+                items.Add(Gap(5));
+                items.Add(MiniBadge("运行中", "#0E6F5E", "#D8F2E8"));
+            }
+            else if (isLiveSecondary)
+            {
+                items.Add(Gap(5));
+                items.Add(MiniBadge("当前副出口", "#1E5AA8", "#DCEBFC"));
+            }
             if (!string.IsNullOrWhiteSpace(n.ExitRoleLabel))
             {
                 var (rfg, rbg) = RoleTagPalette(n.ExitRoleLabel);
@@ -39,7 +50,7 @@ public partial class Shell
             }
             items.Add(Gap(5));
             items.Add(MiniBadge(ShortProtoTag(n.Protocol), Muted, "#EDF2F4"));
-            if (n.Protocol == Protocol.AnyTls && n.SecondaryNodeId is Guid sid && sid != id &&
+            if (!isLiveSecondary && n.Protocol == Protocol.AnyTls && n.SecondaryNodeId is Guid sid && sid != id &&
                 nodes.TryGetValue(sid, out var sec) && sec.Protocol == Protocol.AnyTls)
             {
                 items.Add(Gap(4));
@@ -62,7 +73,7 @@ public partial class Shell
             pills.Children.Add(b);
         }
 
-        string countText = readOnlyMode ? $"{nodes.Count} 个节点 · 连接中只读浏览" : $"{nodes.Count} 个节点";
+        string countText = liveConnected ? $"{nodes.Count} 个节点 · 支持热编辑与一键切换" : $"{nodes.Count} 个节点";
         var card = PanelCard(
             Stack(
                 Apart(Row(Label("全部节点（点击直切）", 14, Ink, true), Gap(8), MiniBadge(countText, Green, "#E2F4EE")), addBtn),
@@ -73,40 +84,19 @@ public partial class Shell
         return card;
     }
 
-    void Editor(Node template, string? importNotice = null, Guid? viewedId = null)
+    void Editor(Node template, string? importNotice = null, Guid? editNodeId = null, bool isNew = false)
     {
         Body.Children.Clear(); Tools.Children.Clear(); Buttons.Children.Clear(); Scroll.ScrollToTop();
-        if (session != null)
-        {
-            Guid inspectId = viewedId is Guid vid && nodes.ContainsKey(vid) ? vid : current;
-            Node shown = nodes.GetValueOrDefault(inspectId) ?? template;
-            TitleBlock.Text = "节点设置";
-            if (nodes.Count > 0)
-            {
-                Body.Children.Add(BuildNodeSwitcherCard(inspectId, adding: false, readOnlyMode: true, id =>
-                {
-                    if (nodes.TryGetValue(id, out var nextView))
-                        Editor(nextView, viewedId: id);
-                }));
-            }
-            string roleText = string.IsNullOrWhiteSpace(shown.ExitRoleLabel) ? "未设置" : shown.ExitRoleLabel.Trim();
-            var secNode = ResolveSecondary(inspectId, shown);
-            string dualText = secNode != null
-                ? $"已绑定副出口「{secNode.Name}（{Node.SecondaryExitLabelOf(secNode)}）」"
-                : "未启用（单出口）";
-            var viewCard = PanelCard(Stack(
-                Apart(Label(shown.Name, 16, Ink, true), Badge(inspectId == current ? "当前连接节点" : "只读浏览", inspectId == current ? Green : Muted, inspectId == current ? "#E2F4EE" : "#EFF4F6")),
-                Gap(0, 8),
-                Label($"协议：{TitleOf(shown.Protocol)}    ·    地址：{shown.Host}:{shown.Port}    ·    角色标签：{roleText}", 13.5, Ink),
-                Gap(0, 4),
-                Label($"双出口协同：{dualText}", 13, Muted),
-                Gap(0, 10),
-                Label("当前连接运行中，节点参数为只读视图（分流规则可在「分流规则」页直接热更新）；断开后可编辑或切换主节点。", 12.5, Warning)), 18);
-            Body.Children.Add(viewCard);
-            Say("连接期间仅支持查看各节点配置；断开后可直接编辑或保存。");
-            return;
-        }
-        bool adding = current == Guid.Empty;
+        bool liveConnected = session != null;
+        bool adding = isNew || (!liveConnected && current == Guid.Empty) || (liveConnected && editNodeId == null && nodes.Count == 0);
+        Guid editingId = adding
+            ? Guid.Empty
+            : editNodeId is Guid eid && nodes.ContainsKey(eid)
+                ? eid
+                : (liveConnected && activePrimaryId != Guid.Empty && nodes.ContainsKey(activePrimaryId) ? activePrimaryId : current);
+        bool editingActivePrimary = liveConnected && !adding && editingId == activePrimaryId;
+        bool editingActiveSecondary = liveConnected && !adding && activeSecondaryId is Guid activeSid && editingId == activeSid;
+        bool editingActiveAny = editingActivePrimary || editingActiveSecondary;
         TitleBlock.Text = adding ? "添加节点" : "节点设置";
         AddActions(Tools, Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("协议组件", () => Go(4)));
         var name = Input(template.Name, 40);
@@ -219,17 +209,19 @@ public partial class Shell
         var uplink = Dropdown(new[] { "自动选择唯一上网网卡" }.Concat(interfaces.Select(x => x.ToString())),
             Array.FindIndex(interfaces, x => x.Selection(interfaces) == template.InterfaceId || x.Id + "|" + x.Source == template.InterfaceId) + 1);
         if (template.InterfaceId != "" && uplink.SelectedIndex == 0) uplink.SelectedIndex = -1;
+        AttachWheelSafeComboBox(uplink);
         var uplinkWarning = Label("检测到多个上网网卡，建议明确指定主网卡。", 13, Warning);
         void UpdateUplinkWarning() =>
             uplinkWarning.Visibility = interfaces.Length > 1 && uplink.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         uplink.SelectionChanged += (_, _) => UpdateUplinkWarning();
         UpdateUplinkWarning();
 
-        // Dual-exit binding (AnyTLS primary + AnyTLS secondary, 0.9.5)
+        // Dual-exit binding (AnyTLS primary + AnyTLS secondary, 0.9.6)
         Guid? preferredSecondaryId = template.SecondaryNodeId;
         Guid? selectedSecondaryId = template.SecondaryNodeId;
         List<Guid?> secondaryIds = [null];
         var secondaryBox = Dropdown(["不启用（单出口）"], 0);
+        AttachWheelSafeComboBox(secondaryBox);
         AutomationProperties.SetName(secondaryBox, "副出口节点");
         var dualExitAntiBanBadge = Badge("双出口模式下自动禁用静默切换（主出口异常仅弹窗确认）", "#8F5700", "#FFF4DE");
         dualExitAntiBanBadge.Margin = new Thickness(0, 8, 0, 0);
@@ -264,7 +256,7 @@ public partial class Shell
                     return;
                 }
                 var candidates = nodes
-                    .Where(kv => kv.Key != current && kv.Value.Protocol == Protocol.AnyTls)
+                    .Where(kv => kv.Key != editingId && kv.Value.Protocol == Protocol.AnyTls)
                     .OrderBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
                 secondaryIds = [null, .. candidates.Select(kv => (Guid?)kv.Key)];
@@ -297,6 +289,7 @@ public partial class Shell
         Guid? selectedBackupId = template.BackupNodeId;
         List<Guid?> backupIds = [null];
         var backupBox = Dropdown(["不启用备用"], 0);
+        AttachWheelSafeComboBox(backupBox);
         var autoFailover = new CheckBox
         {
             Content = "主通道异常时自动切换备用（关闭则仅手动切换）",
@@ -327,7 +320,7 @@ public partial class Shell
             try
             {
                 var candidates = nodes
-                    .Where(kv => kv.Key != current && kv.Value.Protocol != mode)
+                    .Where(kv => kv.Key != editingId && kv.Value.Protocol != mode)
                     .OrderBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
                 backupIds = [null, .. candidates.Select(kv => (Guid?)kv.Key)];
@@ -375,7 +368,7 @@ public partial class Shell
             bool tls = mode == Protocol.AnyTls;
             info.Text = mode switch
             {
-                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发、双出口协同分流与隧道 TLS 853 DNS，可导入 1.8.0 / 0.9.5 服务端 tls-nodes.json、专属订阅或一行分享码。",
+                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发、双出口协同分流与隧道 TLS 853 DNS，可导入 1.8.0 / 0.9.6 服务端 tls-nodes.json、专属订阅或一行分享码。",
                 Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端，隧道内走 TCP 53 解析。",
                 Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 混淆参数，支持 i1–i5 CPS 参数。",
                 _ => "仅在 UDP 不可用时使用，游戏、通话等 UDP 流量将被阻断。"
@@ -572,16 +565,106 @@ public partial class Shell
             Pair(cards[2].Button, cards[3].Button, 1, 12));
         if (nodes.Count > 0)
         {
-            Body.Children.Add(BuildNodeSwitcherCard(current, adding, readOnlyMode: false, id =>
+            Body.Children.Add(BuildNodeSwitcherCard(editingId, adding, liveConnected, id =>
             {
-                if (!adding && id == current) return;
+                if (!adding && id == editingId) return;
                 if (!nodes.TryGetValue(id, out var target)) return;
-                current = id;
-                lastDropSnapshot = null;
-                FootName.Text = target.Name;
-                Editor(target);
-                Say($"已切换至节点「{target.Name}」，可直接编辑。");
+                if (!liveConnected)
+                {
+                    current = id;
+                    lastDropSnapshot = null;
+                    FootName.Text = target.Name;
+                    Editor(target, editNodeId: id);
+                    Say($"已切换至节点「{target.Name}」，可直接编辑。");
+                }
+                else
+                {
+                    Editor(target, editNodeId: id);
+                    Say(id == activePrimaryId
+                        ? $"正在编辑当前主节点「{target.Name}」；仅改名称/角色免断连，改出口或参数保存后自动平滑重连。"
+                        : $"正在编辑节点「{target.Name}」（当前连接未中断），可直接编辑保存或一键切换/设为副出口。");
+                }
             }));
+        }
+        if (liveConnected)
+        {
+            Border liveBanner;
+            if (adding)
+            {
+                liveBanner = PanelCard(
+                    Apart(
+                        Row(MiniBadge("新建节点 · 不断连", Green, "#D8F2E8"), Gap(8),
+                            Label("当前连接运行中；保存此新节点不会中断现有连接，保存后可一键设为副出口或切换为主节点。", 12.4, Ink)),
+                        Gap(0)),
+                    12, "#F2FAF7", 12);
+                liveBanner.BorderBrush = BrushOf("#B8DFD3");
+            }
+            else if (editingActivePrimary)
+            {
+                liveBanner = PanelCard(
+                    Apart(
+                        Row(MiniBadge("当前连接主节点", Green, "#D8F2E8"), Gap(8),
+                            Label("仅改名称或角色标签可免断连热更新；修改副出口、端口或连接参数保存后将自动平滑断开并重连。", 12.4, Ink)),
+                        Gap(0)),
+                    12, "#F2FAF7", 12);
+                liveBanner.BorderBrush = BrushOf("#B8DFD3");
+            }
+            else if (editingActiveSecondary)
+            {
+                var switchPrimaryBtn = SmallBtn("切换为主节点并重连", () =>
+                {
+                    if (nodes.TryGetValue(editingId, out var target))
+                        RequestSeamlessReconnect(editingId, $"正在平滑断开并切换至主节点「{target.Name}」…", returnPage: 0);
+                });
+                switchPrimaryBtn.MinHeight = 28;
+                switchPrimaryBtn.Padding = new Thickness(10, 2, 10, 2);
+                switchPrimaryBtn.FontSize = 12;
+                liveBanner = PanelCard(
+                    Apart(
+                        Row(MiniBadge("当前连接副出口", "#1E5AA8", "#DCEBFC"), Gap(8),
+                            Label("正作为双出口副通道运行；仅改名称/角色免断连，修改连接参数保存后将自动重连。", 12.4, Ink)),
+                        switchPrimaryBtn),
+                    12, "#F3F7FD", 12);
+                liveBanner.BorderBrush = BrushOf("#C5D7F2");
+            }
+            else
+            {
+                var rightBtns = new List<UIElement>();
+                if (NodeSwitchPolicy.CanBindAsSecondary(activePrimaryId, activePrimaryNode, editingId, template))
+                {
+                    var bindSecBtn = SmallBtn("设为当前副出口并重连", () =>
+                    {
+                        _ = During(() => BindSecondaryAndApplyAsync(activePrimaryId, editingId, applyRoleDefaultIfBlank: true, returnPage: 0));
+                    }, primary: true);
+                    bindSecBtn.MinHeight = 28;
+                    bindSecBtn.Padding = new Thickness(10, 2, 10, 2);
+                    bindSecBtn.FontSize = 12;
+                    bindSecBtn.Background = BrushOf("#1E5AA8");
+                    bindSecBtn.BorderBrush = BrushOf("#1E5AA8");
+                    rightBtns.Add(bindSecBtn);
+                    rightBtns.Add(Gap(8));
+                }
+                var switchPrimaryBtn = SmallBtn("切换为主节点并重连", () =>
+                {
+                    if (nodes.TryGetValue(editingId, out var target))
+                        RequestSeamlessReconnect(editingId, $"正在平滑断开并切换至主节点「{target.Name}」…", returnPage: 0);
+                });
+                switchPrimaryBtn.MinHeight = 28;
+                switchPrimaryBtn.Padding = new Thickness(10, 2, 10, 2);
+                switchPrimaryBtn.FontSize = 12;
+                rightBtns.Add(switchPrimaryBtn);
+
+                liveBanner = PanelCard(
+                    Apart(
+                        Row(MiniBadge("待命节点 · 编辑不断连", Muted, "#EDF2F4"), Gap(8),
+                            Label("编辑保存不影响当前连接，也可直接一键切换或绑定为副出口。", 12.4, Ink)),
+                        Row([.. rightBtns])),
+                    12, "#F8FBFC", 12);
+                liveBanner.BorderBrush = BrushOf("#D8E3E6");
+            }
+            liveBanner.Padding = new Thickness(14, 8, 14, 8);
+            liveBanner.Margin = new Thickness(0, 0, 0, 10);
+            Body.Children.Add(liveBanner);
         }
         Body.Children.Add(PanelCard(Stack(Label("连接协议", 15, Ink, true), Gap(0, 12), protoGrid, Gap(0, 10), info), 18));
         var mainFields = Stack(
@@ -626,11 +709,11 @@ public partial class Shell
             int number = Validation.Number(port.Text.Trim(), 1, 65535, "端口");
             Guid? backupId = selectedBackupId;
             Node? backupNode = backupId is { } bid && nodes.TryGetValue(bid, out var found) ? found : null;
-            if (backupId != null && (backupId == current || backupNode == null))
+            if (backupId != null && (backupId == editingId || backupNode == null))
                 throw new InputError("所选备用节点不可用，请重新选择。");
             Guid? secondaryId = tls ? selectedSecondaryId : null;
             Node? secondaryNode = secondaryId is { } sid && nodes.TryGetValue(sid, out var sfound) ? sfound : null;
-            if (secondaryId != null && (secondaryId == current || secondaryNode == null))
+            if (secondaryId != null && (secondaryId == editingId || secondaryNode == null))
                 throw new InputError("所选副出口节点不可用，请重新选择。");
             var n = template with
             {
@@ -674,15 +757,16 @@ public partial class Shell
             Validation.Check(n);
             Validation.CheckBackup(n, backupNode);
             if (secondaryNode != null)
-                Validation.CheckSecondary(adding ? Guid.Empty : current, n, secondaryId!.Value, secondaryNode);
-            if (nodes.Any(k => k.Key != current && string.Equals(k.Value.Name, n.Name, StringComparison.OrdinalIgnoreCase)))
+                Validation.CheckSecondary(adding ? Guid.Empty : editingId, n, secondaryId!.Value, secondaryNode);
+            if (nodes.Any(k => k.Key != editingId && string.Equals(k.Value.Name, n.Name, StringComparison.OrdinalIgnoreCase)))
                 throw new InputError("同名节点已经存在，请换个名称。");
             return n;
         }
         async Task ValidateAndSave(bool save)
         {
             var n = Collect();
-            var id = adding ? Guid.NewGuid() : current;
+            var id = adding ? Guid.NewGuid() : editingId;
+            Node? existingBefore = !adding && nodes.TryGetValue(id, out var existingVal) ? existingVal : null;
             Node? secondaryNode = n.Protocol == Protocol.AnyTls && n.SecondaryNodeId is Guid sid && sid != id && nodes.TryGetValue(sid, out var s) && s.Protocol == Protocol.AnyTls ? s : null;
             var invalidatedDeps = save && !adding
                 ? nodes.Where(kv => kv.Key != id &&
@@ -713,9 +797,41 @@ public partial class Shell
             });
             if (save)
             {
+                var impact = NodeSwitchPolicy.ClassifyEditImpact(id, existingBefore, n, activePrimaryId, activeSecondaryId);
+                bool depAffectsActive = invalidatedDeps.Any(d => d.Key == activePrimaryId);
                 nodes[id] = n;
                 foreach (var dep in invalidatedDeps)
                     nodes[dep.Key] = dep.Node;
+
+                if (session != null)
+                {
+                    if (impact == NodeEditImpact.ReconnectRequired || depAffectsActive)
+                    {
+                        RequestSeamlessReconnect(activePrimaryId, $"已加密保存「{n.Name}」，正在平滑断开并重连以应用新配置…", returnPage: 0);
+                        return;
+                    }
+                    if (impact == NodeEditImpact.MetadataOnly)
+                    {
+                        if (id == activePrimaryId)
+                        {
+                            activePrimaryNode = n;
+                            FootName.Text = n.Name;
+                        }
+                        else if (id == activeSecondaryId)
+                        {
+                            activeSecondaryNode = n;
+                        }
+                        Editor(n, editNodeId: id);
+                        Say($"已热更新「{n.Name}」名称/角色标签（当前连接未中断）。");
+                        return;
+                    }
+                    Editor(n, editNodeId: id);
+                    Say(adding
+                        ? $"已加密保存新节点「{n.Name}」（当前连接未中断）；可点上方按钮一键设为副出口或切换为主节点。"
+                        : $"已加密保存节点「{n.Name}」（当前连接未中断）。");
+                    return;
+                }
+
                 current = id;
                 Go(0);
             }
@@ -727,13 +843,18 @@ public partial class Shell
         }
         async Task DeleteCurrentNode()
         {
-            if (adding || preview || !CanEdit() || !nodes.TryGetValue(current, out var existing)) return;
+            if (adding || preview || !nodes.TryGetValue(editingId, out var existing)) return;
+            if (session != null && (editingId == activePrimaryId || editingId == activeSecondaryId))
+            {
+                Say("当前活跃连接正在使用此节点，请先切换或断开后再删除。", true);
+                return;
+            }
             if (MessageBox.Show(this,
                 $"确定要删除节点「{existing.Name}」吗？\n\n将移除本机加密配置，且无法撤销。",
                 "删除节点 · 行舟 Connect",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
-            Guid removedId = current;
+            Guid removedId = editingId;
             string removedName = existing.Name;
             var dependents = nodes
                 .Where(kv => kv.Key != removedId && (kv.Value.BackupNodeId == removedId || kv.Value.SecondaryNodeId == removedId))
@@ -757,23 +878,45 @@ public partial class Shell
             foreach (var dep in dependents)
                 nodes[dep.Key] = dep.Node;
             nodes.Remove(removedId);
-            current = nodes.Keys.FirstOrDefault();
-            Go(0);
+            if (session != null)
+            {
+                if (nodes.TryGetValue(activePrimaryId, out var activeNode))
+                    Editor(activeNode, editNodeId: activePrimaryId);
+                else
+                    Go(0);
+            }
+            else
+            {
+                current = nodes.Keys.FirstOrDefault();
+                Go(0);
+            }
             Say(dependents.Length > 0
-                ? $"已删除节点「{removedName}」，并已清除 {dependents.Length} 个节点的备用引用。"
+                ? $"已删除节点「{removedName}」，并已清除 {dependents.Length} 个节点的引用。"
                 : $"已删除节点「{removedName}」。");
         }
         if (!adding)
         {
             var deleteBtn = ActionButton("删除节点", () => During(DeleteCurrentNode));
             deleteBtn.Foreground = BrushOf("#AA3B2C");
-            deleteBtn.IsEnabled = session == null && !preview;
+            deleteBtn.IsEnabled = !preview && !editingActiveAny;
+            if (editingActiveAny)
+                deleteBtn.ToolTip = "当前活跃连接正在使用此节点，请先切换或断开后再删除。";
             AddActions(Buttons, deleteBtn);
         }
-        AddActions(Buttons, Btn("取消", () => { if (adding) current = nodes.Keys.FirstOrDefault(); Go(0); }),
+        string saveLabel = !liveConnected
+            ? "保存节点"
+            : editingActiveAny
+                ? "保存并应用"
+                : "保存节点（不断连）";
+        var saveBtn = ActionButton(saveLabel, () => During(() => ValidateAndSave(true)), true);
+        if (liveConnected && editingActiveAny)
+            saveBtn.ToolTip = "仅改名称/角色标签将免断连热更新；改动副出口或连接参数将自动平滑断开并重连。";
+        AddActions(Buttons, Btn("取消", () => { if (adding && session == null) current = nodes.Keys.FirstOrDefault(); Go(0); }),
             ActionButton("离线检查", () => During(() => ValidateAndSave(false))),
-            ActionButton("保存节点", () => During(() => ValidateAndSave(true)), true));
-        Say("保存时自动准备内核，本机副本按 Windows 账户加密，导入源文件保持原样。");
+            saveBtn);
+        Say(liveConnected
+            ? "支持在连接中自由编辑或新建节点：待命节点与名称/角色改动不断连，主/副出口网络参数改动保存后自动平滑重连。"
+            : "保存时自动准备内核，本机副本按 Windows 账户加密，导入源文件保持原样。");
     }
     void ComponentPage()
     {

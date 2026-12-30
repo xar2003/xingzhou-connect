@@ -94,8 +94,8 @@ static class CoreV090Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.5", "v090 XingzhouContract.ClientVersion == 0.9.5");
-        check(DiagnosticReport.ClientVersion == "0.9.5", "v090 DiagnosticReport.ClientVersion == 0.9.5");
+        check(XingzhouContract.ClientVersion == "0.9.6", "v090 XingzhouContract.ClientVersion == 0.9.6");
+        check(DiagnosticReport.ClientVersion == "0.9.6", "v090 DiagnosticReport.ClientVersion == 0.9.6");
         check(XingzhouContract.DefaultMinServerRev == "1.8.0-M1", "v090 DefaultMinServerRev stays compatible with 1.8.0-M1");
         check(XingzhouContract.EvaluateServerCompat("1.8.0-M1") == ServerCompatState.Matched, "v090 server 1.8.0-M1 Matched");
         check(Deployment.SupportsTlsSubscriptions(new ServerState { Mode = "tls", Version = "0.8.0" }), "v090 server 0.8.0 subscriptions compatible");

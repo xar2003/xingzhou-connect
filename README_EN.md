@@ -40,9 +40,13 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.9.5`)
+## Key Capabilities (`v0.9.6`)
 
-- **Dual-Exit Split Routing (Residential + Datacenter), Anti-Ban Anomaly Confirmation Gate, 10s Self-Heal & 1-Click Multi-Server / Multi-Node Switchers (`0.9.5`)**:
+- **Seamless Live Hot-Selection (Primary/Secondary Exits & Node Editing) + Zero-Disconnect Second-Server Deployment (`0.9.6`)**:
+  - **Live Home Hot-Select Dropdowns (Scroll-Wheel Protected)**: switch the **Primary Exit** or **Secondary Exit (2nd Server)** directly from the Home card even while connected — Xingzhou validates, persists to Windows DPAPI, and performs a clean automatic disconnect → reconnect; when no second AnyTLS node exists yet, a 1-click **＋ Deploy 2nd Server** button opens the guided wizard without dropping your active tunnel.
+  - **Live Connected Node Editing & Smart Impact Classification (`NodeSwitchPolicy`)**: **Node Settings** is no longer locked read-only while connected — freely browse, edit, create, or import standby nodes without interrupting the active tunnel; metadata-only updates (`Name` / `ExitRoleLabel`) hot-apply with zero drop; tunnel or dual-exit binding edits save and seamlessly reconnect automatically, with 1-click **Set as Secondary & Reconnect** and **Switch Primary & Reconnect** actions.
+  - **Deploy & Manage Server #2 While Connected to Server #1**: **Server Deployment** checks whether the target host is carrying the active tunnel — bootstrapping, inspecting, deploying, verifying physical-uplink `:443` reachability (`IP_UNICAST_IF`), and managing members on a **second server** run completely live with zero interruption and finish with 1-click **Set as Secondary & Reconnect** / **Switch Primary & Reconnect** actions; disruptive ops (`upgrade` / `restart` / `uninstall`) on the *currently connected* server cleanly auto-disconnect after confirmation.
+- **Dual-Exit Split Routing (Residential + Datacenter), Anti-Ban Anomaly Confirmation Gate, 10s Self-Heal & 1-Click Multi-Server / Multi-Node Switchers (`0.9.5+`)**:
   - **Parallel Dual-Exit AnyTLS Split Routing**: bind a secondary AnyTLS node to any primary AnyTLS node to keep two pre-warmed session pools and independent encrypted TLS 853 DNS tunnels active simultaneously. The home dashboard displays **side-by-side live BBR telemetry cards**, a 3-exit rule count strip, and a 1-click **Check Dual Exits (`检测双出口`)** probe; the Rules page upgrades to **4-way colored action pills** (`Primary` / `Secondary` / `Direct` / `Deny`, plus `Per-Site` for apps) with 1-click **High-Bandwidth Media/Downloads → Secondary** and **AI / Google → Secondary** golden presets and zero-UAC hot policy reload; the Chromium extension adds an additive **3-way choice** (`Primary` / `Secondary` / `Direct`) with zero additional permissions.
   - **Anti-Ban Dual-IP Confirmation Gate (NEVER Silent Auto-Switch)**: dual-exit sessions automatically disable silent automatic failover. When the primary exit stays persistently unhealthy past the 10-second self-heal window, `PrimaryExitAlertGate` opens a calm confirmation dialog displaying both primary failure state and real-time secondary status — defaulting to **Stay on Primary** and switching ONLY when the user explicitly clicks **Manually Switch to Secondary**, preventing unexpected datacenter/region IP jumps from triggering account risk controls.
   - **10s DoT / TLS Session Pool Self-Heal Fix**: clears stalled DoT 853 and idle TLS pool state automatically after persistent transient failures so tunnels recover promptly without manual reconnects.
@@ -120,12 +124,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.5.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.6.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.5.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.6.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---

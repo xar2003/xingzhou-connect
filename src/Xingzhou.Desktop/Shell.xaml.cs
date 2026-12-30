@@ -30,11 +30,13 @@ public partial class Shell : Window
     SessionSnapshot? currentSnapshot;
     SessionSnapshot? lastDropSnapshot;
     TelemetryView? currentTelemetry;
+    sealed record PendingReconnect(Guid TargetNodeId, string Message, int ReturnPage = 0);
     Guid activePrimaryId;
     Node? activePrimaryNode;
     Guid? activeSecondaryId;
     Node? activeSecondaryNode;
-    Guid? pendingSwitchNodeId;
+    PendingReconnect? pendingReconnect;
+    bool serverPageOpenNewWizard;
     bool primaryAlertDialogOpen;
     bool previewConnected;
     string? previewDirectDns;
@@ -236,6 +238,112 @@ public partial class Shell : Window
         }
     }
 #endif
+    internal async Task<bool> StopSessionAndWaitAsync(string reason, TimeSpan? timeout = null)
+    {
+        if (session == null) return true;
+        pendingReconnect = null;
+        Say(reason);
+        session.Stop();
+        var limit = timeout ?? TimeSpan.FromSeconds(10);
+        var sw = Stopwatch.StartNew();
+        while (session != null && sw.Elapsed < limit)
+            await Task.Delay(100);
+        return session == null;
+    }
+    void RequestSeamlessReconnect(Guid targetId, string message, int returnPage = 0)
+    {
+        if (preview || windowClosed || closing || sessionEnding) return;
+        if (!nodes.TryGetValue(targetId, out var target)) return;
+        if (session == null)
+        {
+            current = targetId;
+            lastDropSnapshot = null;
+            Go(returnPage);
+            Say(message);
+            return;
+        }
+        pendingReconnect = new PendingReconnect(targetId, message, returnPage);
+        Say(message);
+        session.Stop();
+    }
+    void AttachWheelSafeComboBox(ComboBox box)
+    {
+        box.PreviewMouseWheel += (s, e) =>
+        {
+            if (s is ComboBox cb && !cb.IsDropDownOpen)
+            {
+                e.Handled = true;
+                var forwarded = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                {
+                    RoutedEvent = UIElement.MouseWheelEvent,
+                    Source = s
+                };
+                Scroll.RaiseEvent(forwarded);
+            }
+        };
+    }
+    void OpenNewServerWizard()
+    {
+        serverPageOpenNewWizard = true;
+        Go(5);
+    }
+    async Task BindSecondaryAndApplyAsync(Guid primaryId, Guid? secondaryId, bool applyRoleDefaultIfBlank = false, int returnPage = 0)
+    {
+        if (preview || windowClosed || !nodes.TryGetValue(primaryId, out var primary)) return;
+        if (primary.Protocol != Protocol.AnyTls)
+            throw new InputError("仅 AnyTLS 主节点支持双出口协同分流。");
+
+        Node? secNode = null;
+        bool saveSecRole = false;
+        if (secondaryId is Guid sid)
+        {
+            if (sid == primaryId || !nodes.TryGetValue(sid, out var found) || found.Protocol != Protocol.AnyTls)
+                throw new InputError("所选副出口节点不可用，请重新选择 AnyTLS 节点。");
+            secNode = applyRoleDefaultIfBlank ? NodeSwitchPolicy.ApplySecondaryRoleDefault(found) : found;
+            saveSecRole = !string.Equals(secNode.ExitRoleLabel, found.ExitRoleLabel, StringComparison.Ordinal);
+        }
+
+        if (primary.SecondaryNodeId == secondaryId && !saveSecRole)
+        {
+            Say(secNode != null ? $"副出口已绑定「{secNode.Name}」。" : "当前已为单出口模式。");
+            return;
+        }
+
+        var updatedPrimary = primary with { SecondaryNodeId = secondaryId };
+        Validation.Check(updatedPrimary);
+        if (secNode != null)
+            Validation.CheckSecondary(primaryId, updatedPrimary, secondaryId!.Value, secNode);
+
+        Say(secNode != null ? $"正在校验双出口组合（副出口「{secNode.Name}」）…" : "正在校验单出口配置…");
+        await Task.Run(async () =>
+        {
+            parts.Prepare("tls");
+            await engine.Check(updatedPrimary, secNode);
+            storage.Save(primaryId, updatedPrimary);
+            if (saveSecRole && secNode != null && secondaryId is Guid sid2)
+                storage.Save(sid2, secNode);
+        });
+        if (windowClosed) return;
+
+        nodes[primaryId] = updatedPrimary;
+        if (saveSecRole && secNode != null && secondaryId is Guid sid3)
+            nodes[sid3] = secNode;
+
+        if (session != null && activePrimaryId == primaryId)
+        {
+            string msg = secNode != null
+                ? $"已热选副出口「{secNode.Name}」，正在平滑断开并重连启用双出口…"
+                : "已切回单出口模式，正在平滑断开并重连…";
+            RequestSeamlessReconnect(primaryId, msg, returnPage);
+        }
+        else
+        {
+            Go(returnPage);
+            Say(secNode != null
+                ? $"已绑定副出口「{secNode.Name}」，点击「连接」即启用双出口协同分流。"
+                : "已切回单出口模式。");
+        }
+    }
     internal async Task<bool> ApplyVerifiedUpdateAsync(StagedUpdate staged)
     {
         if (!staged.TargetWritable)
@@ -243,17 +351,10 @@ public partial class Shell : Window
             Try(() => OpenFolder(staged.PackageDir));
             return false;
         }
-        if (session != null)
+        if (session != null && !await StopSessionAndWaitAsync("正在断开当前连接以应用更新…", TimeSpan.FromSeconds(8)))
         {
-            session.Stop();
-            var sw = Stopwatch.StartNew();
-            while (session != null && sw.Elapsed < TimeSpan.FromSeconds(8))
-                await Task.Delay(100);
-            if (session != null)
-            {
-                Say("当前连接仍在断开中，请稍候手动断开后再重试更新。", true);
-                return false;
-            }
+            Say("当前连接仍在断开中，请稍候手动断开后再重试更新。", true);
+            return false;
         }
         string targetDir = AppContext.BaseDirectory.TrimEnd('\\', '/');
         var psi = new ProcessStartInfo
@@ -474,9 +575,9 @@ public partial class Shell : Window
     bool CanEdit()
     {
         if (session == null) return true;
-        Say("请先结束本次连接，再编辑或导入节点配置（分流规则可在连接中直接热更新）。", true); return false;
+        Say("请先结束本次连接，再替换本机协议内核组件（节点配置与分流规则均可在连接中直接编辑）。", true); return false;
     }
-    bool CanDrop() => !busy && session == null && page is 0 or 1 or 4;
+    bool CanDrop() => !busy && (page is 0 or 1 || (page == 4 && session == null));
     void OpenConfig(string path)
     {
         var (parsed, notice) = Import.ParseWithNotice(Import.ReadText(path), Path.GetFileNameWithoutExtension(path));
@@ -492,9 +593,10 @@ public partial class Shell : Window
             (parsed, _, _) = RulePresets.ApplyStarter(parsed);
             policyNote = "已附带常用直连与浏览器分流预设（可在「分流规则」调整），";
         }
-        current = Guid.Empty;
-        Go(1); Editor(parsed, notice);
-        string msg = "已识别 " + TitleOf(parsed.Protocol) + "，" + policyNote + "保存前不会连接。";
+        if (session == null)
+            current = Guid.Empty;
+        Go(1); Editor(parsed, notice, editNodeId: null, isNew: true);
+        string msg = "已识别 " + TitleOf(parsed.Protocol) + "，" + policyNote + (session != null ? "保存为新节点不会中断当前连接。" : "保存前不会连接。");
         if (!string.IsNullOrWhiteSpace(notice))
             Say(msg + " " + notice, true);
         else
@@ -516,7 +618,6 @@ public partial class Shell : Window
     }
     async Task ImportTlsNodesAsync(string path)
     {
-        if (!CanEdit()) return;
         Say("正在解析并校验 tls-nodes.json…");
         var imported = Import.TlsNodesFile(path);
         Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
@@ -544,19 +645,27 @@ public partial class Shell : Window
         foreach (var (id, n) in prepared)
             nodes[id] = n;
         var active = prepared[imported.ActiveIndex];
-        current = active.Id;
-        lastDropSnapshot = null;
-        Go(0);
         string policyNote = policyDonor != null
             ? "（已沿用当前节点的分流规则）"
             : "（已附带常用直连与浏览器分流预设，可在「分流规则」调整）";
+        if (session != null)
+        {
+            if (page == 1) Editor(active.Node, editNodeId: active.Id);
+            else Go(page == 0 ? 0 : page);
+            Say(prepared.Length == 1
+                ? $"已导入并加密保存 AnyTLS 节点「{active.Node.Name}」{policyNote}（当前连接未中断；可在首页副出口热选或节点设置一键切换）。"
+                : $"已导入并加密保存 {prepared.Length} 个 AnyTLS 节点{policyNote}（当前连接未中断；可在首页或节点设置一键切换）。");
+            return;
+        }
+        current = active.Id;
+        lastDropSnapshot = null;
+        Go(0);
         Say(prepared.Length == 1
             ? $"已导入并加密保存 AnyTLS 节点「{active.Node.Name}」{policyNote}，尚未连接。"
             : $"已导入并加密保存 {prepared.Length} 个 AnyTLS 节点，当前选中「{active.Node.Name}」{policyNote}，尚未连接。");
     }
     async Task ImportLocal(string path, string? expectedMode = null)
     {
-        if (!CanEdit()) return;
         string ext = Path.GetExtension(path);
         if (ext.Equals(".conf", StringComparison.OrdinalIgnoreCase)) { OpenConfig(path); return; }
         if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) { await ImportTlsNodesAsync(path); return; }
@@ -566,6 +675,7 @@ public partial class Shell : Window
             Say("已按原厂程序名称选择协议，未执行文件。请导入客户端配置或手动填写。");
             return;
         }
+        if (!CanEdit()) return;
         Say("正在核验组件…");
         var installed = await Task.Run(() =>
         {
@@ -578,23 +688,19 @@ public partial class Shell : Window
     }
     void NewNode(Protocol protocol = Protocol.WireGuard)
     {
-        if (!CanEdit()) return;
-        current = Guid.Empty;
+        if (session == null)
+            current = Guid.Empty;
         Go(1);
-        if (protocol != Protocol.WireGuard)
+        int defaultPort = protocol switch
         {
-            int defaultPort = protocol switch
-            {
-                Protocol.Tcp => 22,
-                Protocol.AnyTls => 443,
-                _ => 51820
-            };
-            Editor(new Node { Protocol = protocol, Port = defaultPort });
-        }
+            Protocol.Tcp => 22,
+            Protocol.AnyTls => 443,
+            _ => 51820
+        };
+        Editor(new Node { Protocol = protocol, Port = defaultPort }, editNodeId: null, isNew: true);
     }
     void PickFile()
     {
-        if (!CanEdit()) return;
         Try(() =>
         {
             var path = Choose("导入客户端配置", "客户端配置 (*.conf)|*.conf");
@@ -604,14 +710,12 @@ public partial class Shell : Window
     }
     void PickShareOrSub()
     {
-        if (!CanEdit()) return;
         string? raw = MemberDialogs.OpenShareImportDialog(this);
         if (string.IsNullOrWhiteSpace(raw)) return;
         _ = During(() => ImportShareOrSubAsync(raw.Trim()));
     }
     async Task ImportShareOrSubAsync(string uri)
     {
-        if (!CanEdit()) return;
         if (Subscription.IsShareUri(uri))
         {
             Say("正在解析离线一行分享码…");
@@ -639,6 +743,13 @@ public partial class Shell : Window
                 storage.Save(id, candidate);
             });
             nodes[id] = candidate;
+            if (session != null)
+            {
+                if (page == 1) Editor(candidate, editNodeId: id);
+                else Go(0);
+                Say($"已从一行分享码导入节点「{candidate.Name}」{policyNote}（当前连接未中断；可在首页副出口热选或节点设置一键切换）。");
+                return;
+            }
             current = id;
             lastDropSnapshot = null;
             Go(0);
@@ -665,7 +776,21 @@ public partial class Shell : Window
                     await engine.Check(merged);
                     storage.Save(existingMatch.Key, merged);
                 });
+                var impact = NodeSwitchPolicy.ClassifyEditImpact(existingMatch.Key, existingMatch.Value, merged, activePrimaryId, activeSecondaryId);
                 nodes[existingMatch.Key] = merged;
+                if (session != null)
+                {
+                    if (impact == NodeEditImpact.ReconnectRequired)
+                        RequestSeamlessReconnect(activePrimaryId, $"已同步订阅「{merged.Name}」最新凭据，正在平滑重连以生效…");
+                    else
+                    {
+                        if (existingMatch.Key == activePrimaryId) activePrimaryNode = merged;
+                        else if (existingMatch.Key == activeSecondaryId) activeSecondaryNode = merged;
+                        Go(0);
+                        Say($"已同步最新节点配置「{merged.Name}」（本地分流规则已保留，当前连接未中断）。");
+                    }
+                    return;
+                }
                 current = existingMatch.Key;
                 lastDropSnapshot = null;
                 Go(0);
@@ -696,6 +821,13 @@ public partial class Shell : Window
                 storage.Save(newId, fresh);
             });
             nodes[newId] = fresh;
+            if (session != null)
+            {
+                if (page == 1) Editor(fresh, editNodeId: newId);
+                else Go(0);
+                Say($"已从专属订阅导入节点「{fresh.Name}」{policyNote}（当前连接未中断；可在首页副出口热选或节点设置一键切换）。");
+                return;
+            }
             current = newId;
             lastDropSnapshot = null;
             Go(0);
@@ -721,22 +853,26 @@ public partial class Shell : Window
             Validation.Check(merged);
             await Task.Run(() => storage.Save(nodeId, merged));
             if (windowClosed) return;
+            var impact = NodeSwitchPolicy.ClassifyEditImpact(nodeId, existing, merged, activePrimaryId, activeSecondaryId);
             nodes[nodeId] = merged;
-            bool connChanged =
-                !string.Equals(existing.Host, merged.Host, StringComparison.OrdinalIgnoreCase) ||
-                existing.Port != merged.Port ||
-                !string.Equals(existing.TlsSni, merged.TlsSni, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(existing.TlsCertSha256, merged.TlsCertSha256, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(existing.TlsPskHex, merged.TlsPskHex, StringComparison.OrdinalIgnoreCase);
+
+            if (session != null && impact == NodeEditImpact.ReconnectRequired)
+            {
+                RequestSeamlessReconnect(activePrimaryId, "已同步最新订阅端点/密钥，正在平滑断开并重连以生效…");
+                return;
+            }
+            if (session != null)
+            {
+                if (nodeId == activePrimaryId) activePrimaryNode = merged;
+                else if (nodeId == activeSecondaryId) activeSecondaryNode = merged;
+            }
 
             if (!IsTunnelConnected && page == 0 && current == nodeId)
                 Go(0);
             else if (refreshBtn != null)
                 refreshBtn.ToolTip = $"来源：{Subscription.MaskUri(merged.SubscriptionUri)}\n上次同步：{MemberDialogs.FormatMemberTime(merged.SubscriptionSyncedUtc)}";
 
-            Say(IsTunnelConnected && connChanged
-                ? "已同步最新节点配置（本地分流规则已保留）；检测到端点或密钥已变化，请断开后重连以生效。"
-                : "已同步最新节点配置（本地分流规则已保留）。");
+            Say("已同步最新节点配置（本地分流规则已保留）。");
         }
         catch (Exception ex)
         {
@@ -755,7 +891,6 @@ public partial class Shell : Window
     }
     void PickTlsNodes()
     {
-        if (!CanEdit()) return;
         _ = During(async () =>
         {
             var path = Choose("导入 AnyTLS 节点配置 (tls-nodes.json)", "TLS 节点配置 (*.json)|*.json");
@@ -851,7 +986,7 @@ public partial class Shell : Window
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 8, 0, 8) };
             Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ 复用 :443 专属订阅（xingzhou://sub）与 0.7.0+ 一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
             rows.Children.Add(SlimDivider());
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.5 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.6 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
@@ -1034,8 +1169,32 @@ public partial class Shell : Window
             RefreshHomeNetworkStrip(node);
 
             var ids = nodes.Keys.ToArray();
-            var list = Dropdown(ids.Select(i => nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)), Array.IndexOf(ids, current)); list.IsEnabled = !isLive;
-            list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0 && !isLive) { current = ids[list.SelectedIndex]; lastDropSnapshot = null; Go(0); } };
+            var list = Dropdown(ids.Select(i =>
+                string.IsNullOrWhiteSpace(nodes[i].ExitRoleLabel)
+                    ? nodes[i].Name + "   ·   " + TitleOf(nodes[i].Protocol)
+                    : $"{nodes[i].Name}（{nodes[i].ExitRoleLabel.Trim()}）   ·   {TitleOf(nodes[i].Protocol)}"),
+                Array.IndexOf(ids, current));
+            list.IsEnabled = ids.Length > 1;
+            list.ToolTip = isLive ? "点击下拉可直接热切主节点（将自动平滑断开并重连）" : "选择要连接的主节点";
+            AutomationProperties.SetName(list, "首页主节点选择");
+            AttachWheelSafeComboBox(list);
+            list.SelectionChanged += (_, _) =>
+            {
+                if (preview || list.SelectedIndex < 0 || list.SelectedIndex >= ids.Length) return;
+                var chosenId = ids[list.SelectedIndex];
+                if (chosenId == current) return;
+                if (session != null)
+                {
+                    if (nodes.TryGetValue(chosenId, out var chosen))
+                        RequestSeamlessReconnect(chosenId, $"正在平滑断开并切换至主节点「{chosen.Name}」…", returnPage: 0);
+                }
+                else
+                {
+                    current = chosenId;
+                    lastDropSnapshot = null;
+                    Go(0);
+                }
+            };
             UIElement nodeHeaderLeft;
             UIElement nodeHeaderRight;
             if (node.HasSubscription)
@@ -1051,10 +1210,83 @@ public partial class Shell : Window
             }
             else
             {
-                nodeHeaderLeft = Label("当前节点", 16, Ink, true);
+                nodeHeaderLeft = Row(Label("当前节点", 16, Ink, true),
+                    Gap(8),
+                    isLive ? MiniBadge("支持热选并自动重连", Green, "#E2F4EE") : Gap(0));
                 nodeHeaderRight = Btn("编辑", () => Go(1));
             }
-            var summary = Stack(Apart(nodeHeaderLeft, nodeHeaderRight), Gap(0, 10), list,
+            UIElement selectorBlock = list;
+            if (node.Protocol == Protocol.AnyTls)
+            {
+                var secCandidates = nodes
+                    .Where(kv => kv.Key != current && kv.Value.Protocol == Protocol.AnyTls)
+                    .OrderBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var secIds = new List<Guid?> { null };
+                secIds.AddRange(secCandidates.Select(kv => (Guid?)kv.Key));
+                var secItems = secCandidates.Length == 0
+                    ? new[] { "不启用（尚无第 2 台 AnyTLS 节点）" }
+                    : new[] { "不启用（单出口）" }.Concat(secCandidates.Select(kv =>
+                        string.IsNullOrWhiteSpace(kv.Value.ExitRoleLabel)
+                            ? $"{kv.Value.Name}  ·  {kv.Value.Host}:{kv.Value.Port}"
+                            : $"{kv.Value.Name}（{kv.Value.ExitRoleLabel.Trim()}）  ·  {kv.Value.Host}:{kv.Value.Port}")).ToArray();
+                int secIdx = node.SecondaryNodeId is Guid boundSid ? secIds.IndexOf(boundSid) : 0;
+                if (secIdx < 0) secIdx = 0;
+                var secDrop = Dropdown(secItems, secIdx);
+                secDrop.IsEnabled = secCandidates.Length > 0;
+                secDrop.ToolTip = isLive
+                    ? "支持连接中热选副出口（第二台服务器），选定后将自动平滑断开并重连启用双出口"
+                    : "选择第二台 AnyTLS 服务器作为双出口副通道";
+                AutomationProperties.SetName(secDrop, "首页副出口热选");
+                AttachWheelSafeComboBox(secDrop);
+                Guid capturedPrimaryId = current;
+                bool secSwitching = false;
+                secDrop.SelectionChanged += (_, _) =>
+                {
+                    if (preview || secSwitching || secDrop.SelectedIndex < 0 || secDrop.SelectedIndex >= secIds.Count) return;
+                    var chosenSec = secIds[secDrop.SelectedIndex];
+                    if (nodes.TryGetValue(capturedPrimaryId, out var curPri) && curPri.SecondaryNodeId == chosenSec) return;
+                    secSwitching = true;
+                    _ = During(async () =>
+                    {
+                        try { await BindSecondaryAndApplyAsync(capturedPrimaryId, chosenSec, applyRoleDefaultIfBlank: false, returnPage: 0); }
+                        catch
+                        {
+                            if (!windowClosed && page == 0) Go(0);
+                            throw;
+                        }
+                        finally { secSwitching = false; }
+                    });
+                };
+
+                UIElement secControl = secDrop;
+                if (secCandidates.Length == 0)
+                {
+                    var deploySecondBtn = SmallBtn("＋ 部署第二台", OpenNewServerWizard);
+                    deploySecondBtn.MinHeight = 36;
+                    deploySecondBtn.Padding = new Thickness(11, 4, 11, 4);
+                    deploySecondBtn.FontSize = 12.2;
+                    deploySecondBtn.ToolTip = isLive
+                        ? "无需断开当前连接，直接进入新手向导部署第二台服务器，部署完成后可一键绑定为副出口"
+                        : "进入服务器部署向导部署第二台 AnyTLS 服务器";
+                    AutomationProperties.SetName(deploySecondBtn, "部署第二台服务器");
+                    var rowGrid = new Grid();
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+                    rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    Grid.SetColumn(secDrop, 0);
+                    Grid.SetColumn(deploySecondBtn, 2);
+                    rowGrid.Children.Add(secDrop);
+                    rowGrid.Children.Add(deploySecondBtn);
+                    secControl = rowGrid;
+                }
+
+                selectorBlock = Pair(
+                    Stack(Label("主出口节点", 12.2, Muted, true), Gap(0, 4), list),
+                    Stack(Label("副出口 · 第二台服务器（热选）", 12.2, Muted, true), Gap(0, 4), secControl),
+                    1, 14);
+            }
+            var summary = Stack(Apart(nodeHeaderLeft, nodeHeaderRight), Gap(0, 10), selectorBlock,
                 Divider(), Pair(Stack(Label("默认出口", 13, Muted), Label(node.Default == "proxy" ? "节点" : "直连", 16, Ink, true)),
                     Stack(Label("分流规则", 13, Muted), Label($"{node.Apps.Length} 个应用   ·   {node.Sites.Length} 个网站", 15, Ink, true))));
             if (node.Protocol == Protocol.AnyTls)
@@ -1099,7 +1331,7 @@ public partial class Shell : Window
         }
         UpdateHomeLive();
         string text = damaged > 0 ? $"{damaged} 个节点无法解密，原文件已保留。" : isLive ?
-            status + "   ·   关闭窗口后继续在托盘运行；可在「分流规则」热更新规则。" : node != null ? "尚未接管本机网络。" : "可直接拖入 tls-nodes.json、.conf 或同版组件。保存时自动准备内核。";
+            status + "   ·   关闭窗口后继续在托盘运行；支持热改规则、热选主/副出口及不断连部署第二台服务器。" : node != null ? "尚未接管本机网络。" : "可直接拖入 tls-nodes.json、.conf 或同版组件。保存时自动准备内核。";
         Say(text, damaged > 0);
     }
     void RefreshHomeNetworkStrip(Node node)
@@ -1279,7 +1511,7 @@ public partial class Shell : Window
             homeSparkline?.Refresh();
         }
 
-        // In-place Dual-Exit Telemetry Cards update (0.9.5, zero flicker).
+        // In-place Dual-Exit Telemetry Cards update (0.9.6, zero flicker).
         if (homeDualPriStateBadge != null && homeDualPriStateText != null &&
             homeDualPriPoolText != null && homeDualPriBbrText != null &&
             homeDualSecStateBadge != null && homeDualSecStateText != null &&
@@ -1550,9 +1782,7 @@ public partial class Shell : Window
 
         if (switchRequested && session == active && !closing && !sessionEnding && !windowClosed && nodes.ContainsKey(secId))
         {
-            pendingSwitchNodeId = secId;
-            Say($"已确认手动切换：正在安全断开当前双出口会话并连接至「{secNode.Name}」…");
-            active.Stop();
+            RequestSeamlessReconnect(secId, $"已确认手动切换：正在安全断开当前双出口会话并连接至「{secNode.Name}」…", returnPage: 0);
         }
     }
     void OnDegradedAlertTick()
@@ -1800,7 +2030,7 @@ public partial class Shell : Window
         activePrimaryNode = n;
         activeSecondaryId = secondaryId;
         activeSecondaryNode = secondary;
-        pendingSwitchNodeId = null;
+        pendingReconnect = null;
         primaryExitAlertGate.Reset();
         throughput.Reset();
         status = "等待授权";
@@ -1857,8 +2087,8 @@ public partial class Shell : Window
             degradedAlertTimer?.Stop();
             ClosePendingAsk();
             try { await active.DisposeAsync(); } catch (Exception e) { message = Message(e); error = true; }
-            Guid? switchToId = pendingSwitchNodeId;
-            pendingSwitchNodeId = null;
+            var reconnectReq = pendingReconnect;
+            pendingReconnect = null;
             session = null;
             sessionConnected = false;
             currentSnapshot = null;
@@ -1881,12 +2111,12 @@ public partial class Shell : Window
             }
             else if (!windowClosed)
             {
-                if (switchToId is Guid targetId && nodes.TryGetValue(targetId, out var switchNode))
+                if (reconnectReq is { } req && nodes.TryGetValue(req.TargetNodeId, out var switchNode))
                 {
-                    current = targetId;
+                    current = req.TargetNodeId;
                     lastDropSnapshot = null;
-                    Go(0);
-                    Say($"已手动切换至「{switchNode.Name}」，正在建立连接…");
+                    Go(req.ReturnPage);
+                    Say(req.Message);
                     _ = Dispatcher.BeginInvoke(() => _ = Connect(switchNode));
                 }
                 else

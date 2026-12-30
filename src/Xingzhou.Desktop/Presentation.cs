@@ -99,22 +99,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.9.6",
-            PublishedUtc: "2026-12-30T08:00:00Z",
-            AssetName: "Xingzhou-Connect-0.9.6.zip",
+            Version: "0.9.7",
+            PublishedUtc: "2026-12-30T11:00:00Z",
+            AssetName: "Xingzhou-Connect-0.9.7.zip",
             AssetSize: 55_120_640,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
             MinClientVersion: "0.9.0",
             Notes:
             [
                 "优化双出口协同分流下主/副 AnyTLS 会话池 10 秒自愈复位体验",
-                "增强服务器与节点 1 键直切卡片的键盘导航与视觉反馈",
+                "支持首页与节点设置热选主/副出口并自动平滑重连，连接中不断连部署第二台服务器",
                 "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.9.5",
+            CurrentVersion: "0.9.6",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -124,7 +124,7 @@ public partial class Shell
         previewDirectDns = "192.0.2.53";
         Go(0); Draw("ready");
 
-        // Offline render of the verified Update & Smart Routing Settings panel (0.9.5 -> 0.9.6).
+        // Offline render of the verified Update & Smart Routing Settings panel (0.9.6 -> 0.9.7).
         var previewUpdateSettings = new UpdateSettings(
             AutoCheck: true,
             MirrorUrl: Updater.DefaultMirrorBaseUrl,
@@ -214,7 +214,7 @@ public partial class Shell
         Go(2); Draw("rules-sites");
         ruleTab = 0;
 
-        // 0.9.5 Dual-Exit Preview: Residential Primary + Datacenter Secondary live Home, Rules & Multi-Node Editor.
+        // 0.9.6 Dual-Exit Preview: Residential Primary + Datacenter Secondary live Home, Rules & Multi-Node Editor.
         Guid singlePrimaryId = current;
         Guid dualPrimaryId = Guid.NewGuid();
         nodes[dualPrimaryId] = new Node
@@ -331,7 +331,7 @@ public partial class Shell
         throughput.Reset();
         status = "未连接";
 
-        // Render node.png showcasing 0.9.5 1-click multi-node switcher, role tag chips, and dual-exit binding.
+        // Render node.png showcasing 0.9.6 1-click multi-node switcher, role tag chips, and dual-exit binding.
         Go(1); Draw("node");
 
         current = singlePrimaryId;
@@ -343,7 +343,7 @@ public partial class Shell
 #if XZ_LAB
         Go(5); Draw("server-tls");
 #else
-        // 0.9.5 Pure-Beginner 4-Step Guided Deploy Preview (password-to-key mode, zero saved-server clutter).
+        // 0.9.6 Pure-Beginner 4-Step Guided Deploy Preview (password-to-key mode, zero saved-server clutter).
         previewBeginnerMode = true;
         previewHostOverride = "";
         previewDeployment = null;
@@ -371,7 +371,7 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.9.5",
+            Version = "0.9.6",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -556,7 +556,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.9.5", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.9.6", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with

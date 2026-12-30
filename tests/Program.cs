@@ -196,6 +196,8 @@ await CoreV090Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.9.0 SSH bootstrap, physical-uplink port/TLS probe, ssh folder protection & policy inheritance ({assertions})");
 await CoreV095Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.9.5 dual-exit model, presets, broker, PrimaryExitAlertGate, dual telemetry, diagnostics & ServerTargetStore ({assertions})");
+await CoreV096Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.9.6 hot-select node/secondary edit impact policy & active-session host isolation ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.
