@@ -586,10 +586,34 @@ func TestDualExitEndToEndTrafficChoicesStallResetAndTelemetry(t *testing.T) {
 		t.Fatalf("choices fallback did not hit A: A=%d B=%d", srvA.TotalStreams(), srvB.TotalStreams())
 	}
 
-	// 4. Stall reset hooks are strictly isolated between primary and secondary.
+	// 4. Refresh telemetry first and let background pre-warmers settle so stall-reset
+	// isolation is not raced by step 1-3's async telemetry or idle-refill goroutines.
+	_, err = tlsA.client.RefreshTelemetry(ctx)
+	labOK(t, err)
+	_, err = tlsB.client.RefreshTelemetry(ctx)
+	labOK(t, err)
+	settleUntil := time.Now().Add(3 * time.Second)
+	lastOpensA := tlsA.client.PoolOpens()
+	stableSince := time.Now()
+	for time.Now().Before(settleUntil) {
+		cur := tlsA.client.PoolOpens()
+		if cur != lastOpensA || tlsA.client.IdleCount() < 1 || tlsA.client.ActiveStreams() != 0 {
+			lastOpensA = cur
+			stableSince = time.Now()
+		} else if time.Since(stableSince) >= 150*time.Millisecond {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Stall reset hooks are strictly isolated between primary and secondary.
 	opensABefore := tlsA.client.PoolOpens()
+	idleABefore := tlsA.client.IdleCount()
 	opensBBefore := tlsB.client.PoolOpens()
 	core.resetSecondaryStall()
+	if tlsA.client.IdleCount() < idleABefore {
+		t.Fatalf("resetSecondaryStall drained primary idle pool: before=%d after=%d", idleABefore, tlsA.client.IdleCount())
+	}
 	waitUntil := time.Now().Add(3 * time.Second)
 	for time.Now().Before(waitUntil) && tlsB.client.PoolOpens() == opensBBefore {
 		time.Sleep(25 * time.Millisecond)
@@ -602,10 +626,6 @@ func TestDualExitEndToEndTrafficChoicesStallResetAndTelemetry(t *testing.T) {
 	}
 
 	// 5. Dual telemetry snapshot over real Windows Named Pipe contains primary + secondary stats & health.
-	_, err = tlsA.client.RefreshTelemetry(ctx)
-	labOK(t, err)
-	_, err = tlsB.client.RefreshTelemetry(ctx)
-	labOK(t, err)
 
 	pipeName := "XingzhouConnect-Telem-dual" + strconv.Itoa(os.Getpid()) + "cd"
 	fullPath, err := windows.UTF16PtrFromString(`\\.\pipe\` + pipeName)
