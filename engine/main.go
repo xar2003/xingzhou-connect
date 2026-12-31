@@ -59,6 +59,9 @@ type engineBox struct {
 	secondaryDNS  adapter.DNSTransport
 	serverHost    netip.Addr
 	secondaryHost netip.Addr
+	serverPort    uint16
+	secondaryPort uint16
+	mode          string
 	tracker       *connTrackerManager
 }
 
@@ -211,8 +214,16 @@ func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, e
 	}
 	serverHost, _ := netip.ParseAddr(p.Host)
 	var secondaryHost netip.Addr
+	var secondaryPort uint16
 	if p.hasSecondary() {
 		secondaryHost, _ = netip.ParseAddr(p.Secondary.Host)
+		if p.Secondary.Port > 0 && p.Secondary.Port <= 65535 {
+			secondaryPort = uint16(p.Secondary.Port)
+		}
+	}
+	var serverPort uint16
+	if p.Port > 0 && p.Port <= 65535 {
+		serverPort = uint16(p.Port)
 	}
 	return &engineBox{
 		Box:           b,
@@ -221,6 +232,9 @@ func createConfigured(ctx context.Context, p profile, config obj) (*engineBox, e
 		secondaryDNS:  secondaryDNS,
 		serverHost:    serverHost,
 		secondaryHost: secondaryHost,
+		serverPort:    serverPort,
+		secondaryPort: secondaryPort,
+		mode:          p.Mode,
 		tracker:       tracker,
 	}, nil
 }

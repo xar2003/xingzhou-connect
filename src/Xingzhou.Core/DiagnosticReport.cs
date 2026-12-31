@@ -1,7 +1,7 @@
 namespace Xingzhou;
 
 // Mullvad-style local-preview redacted diagnostic report.
-// Contains client version (0.9.6), 3-state server compat, transport/failover/dual-exit state,
+// Contains client version (0.9.7), 3-state server compat, transport/failover/dual-exit state,
 // rule COUNTS ONLY, layered telemetry (BBR/RTT/cwnd/retrans%/AWG/secondary TLS), and sanitized
 // HealthJournal entries.
 // ZERO domains, ZERO exe paths, ZERO IPs, ZERO keys/64-hex secrets, ZERO usernames.
@@ -64,6 +64,11 @@ public static class DiagnosticReport
             report.Contains("private_key", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("PrivateKey", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("TlsPskHex", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("reality_public_key", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("reality_private_key", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("reality_short_id", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("TlsRealityPublicKey", StringComparison.OrdinalIgnoreCase) ||
+            report.Contains("TlsRealityShortId", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("SSHKey", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("SubscriptionUri", StringComparison.OrdinalIgnoreCase) ||
             report.Contains("sub_uri", StringComparison.OrdinalIgnoreCase))
@@ -89,6 +94,8 @@ public static class DiagnosticReport
             CheckNoLeak(report, node.TlsSni, "TLS SNI");
             CheckNoLeak(report, node.TlsCertSha256, "TLS cert digest");
             CheckNoLeak(report, node.TlsPskHex, "TLS PSK");
+            CheckNoLeak(report, node.TlsRealityPublicKey, "REALITY public key");
+            CheckNoLeakRealityShortId(report, node.TlsRealityShortId);
             CheckNoLeak(report, node.SubscriptionUri, "subscription URI");
             CheckNoLeak(report, node.SubscriptionMemberId, "subscription member ID");
             if (!string.IsNullOrWhiteSpace(node.User) && node.User.Length >= 3)
@@ -111,6 +118,29 @@ public static class DiagnosticReport
         if (!string.IsNullOrWhiteSpace(secret) && report.Contains(secret, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Diagnostic report leaked {label}.");
     }
+
+    static void CheckNoLeakRealityShortId(string report, string? shortId)
+    {
+        if (string.IsNullOrWhiteSpace(shortId)) return;
+        string trimmed = shortId.Trim();
+        if (trimmed.Length >= 8)
+        {
+            if (report.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Diagnostic report leaked REALITY short ID.");
+            return;
+        }
+        if (trimmed.Length >= 4 && trimmed.Any(static c => c is (>= 'a' and <= 'f') or (>= 'A' and <= 'F')))
+        {
+            if (Regex.IsMatch(report, @"(?<![0-9a-fA-F])" + Regex.Escape(trimmed) + @"(?![0-9a-fA-F])", RegexOptions.IgnoreCase))
+                throw new InvalidOperationException("Diagnostic report leaked REALITY short ID.");
+        }
+    }
+
+    static string FormatTransportLabel(Node node) => node.Protocol switch
+    {
+        Protocol.AnyTls => node.IsReality ? "AnyTLS · REALITY" : "AnyTLS · Pin-TLS",
+        _ => node.Protocol.ToString()
+    };
 
     static string FormatBytes(long bytes)
     {
@@ -137,6 +167,11 @@ public static class DiagnosticReport
             if (!string.IsNullOrWhiteSpace(n.TlsSni) && s.Contains(n.TlsSni, StringComparison.OrdinalIgnoreCase))
                 return "[REDACTED_LABEL]";
             if (!string.IsNullOrWhiteSpace(n.Host) && s.Contains(n.Host, StringComparison.OrdinalIgnoreCase))
+                return "[REDACTED_LABEL]";
+            if (!string.IsNullOrWhiteSpace(n.TlsRealityPublicKey) && s.Contains(n.TlsRealityPublicKey, StringComparison.OrdinalIgnoreCase))
+                return "[REDACTED_LABEL]";
+            if (!string.IsNullOrWhiteSpace(n.TlsRealityShortId) && n.TlsRealityShortId.Length >= 4 &&
+                s.Contains(n.TlsRealityShortId, StringComparison.OrdinalIgnoreCase))
                 return "[REDACTED_LABEL]";
         }
         return s;
@@ -184,15 +219,15 @@ public static class DiagnosticReport
             string tlsPool = primary.Protocol == Protocol.AnyTls
                 ? FormattableString.Invariant($"，空闲池 {primary.TlsMinIdle}-{primary.TlsMaxIdle}，超时 {primary.TlsIdleTimeoutSec}s，填充 {primary.TlsPaddingMin}-{primary.TlsPaddingMax}B")
                 : "";
-            sb.AppendLine($"- 主节点协议：{primary.Protocol}（mode={primary.Mode}，角色={primaryRole}{tlsPool}）");
+            sb.AppendLine($"- 主节点协议：{FormatTransportLabel(primary)}（mode={primary.Mode}，角色={primaryRole}{tlsPool}）");
             sb.AppendLine(backup == null
                 ? "- 备用节点：未配置"
-                : $"- 备用节点协议：{backup.Protocol}（mode={backup.Mode}，自动容灾={(primary.AutoFailover ? "开启" : "关闭")}）");
+                : $"- 备用节点协议：{FormatTransportLabel(backup)}（mode={backup.Mode}，自动容灾={(primary.AutoFailover ? "开启" : "关闭")}）");
         }
         if (secondary != null || snap?.SecondaryTls?.Configured == true)
         {
             string secRole = SanitizeRoleLabel(Node.SecondaryExitLabelOf(secondary), primary, backup, secondary);
-            Protocol secProto = secondary?.Protocol ?? Protocol.AnyTls;
+            string secTransport = secondary != null ? FormatTransportLabel(secondary) : Protocol.AnyTls.ToString();
             string secMode = secondary?.Mode ?? "tls";
             string secPool = secondary?.Protocol == Protocol.AnyTls
                 ? FormattableString.Invariant($"，空闲池 {secondary.TlsMinIdle}-{secondary.TlsMaxIdle}，超时 {secondary.TlsIdleTimeoutSec}s，填充 {secondary.TlsPaddingMin}-{secondary.TlsPaddingMax}B")
@@ -200,7 +235,7 @@ public static class DiagnosticReport
             string secRuntime = snap?.SecondaryTls is { Configured: true } st2Sec
                 ? FormattableString.Invariant($"，状态={(string.IsNullOrWhiteSpace(snap.SecondaryHealth) ? (st2Sec.Ready ? "READY" : "UNREADY") : Sanitize(snap.SecondaryHealth))}，RTT={(snap.SecondaryLatencyMs is >= 0 ? snap.SecondaryLatencyMs.Value.ToString(CultureInfo.InvariantCulture) + "ms" : FormattableString.Invariant($"{st2Sec.LastRttMs:F1}ms"))}")
                 : "";
-            sb.AppendLine($"- 副出口协议（双出口并行）：{secProto}（mode={secMode}，角色={secRole}{secPool}{secRuntime}）");
+            sb.AppendLine($"- 副出口协议（双出口并行）：{secTransport}（mode={secMode}，角色={secRole}{secPool}{secRuntime}）");
         }
         else if (primary != null)
         {

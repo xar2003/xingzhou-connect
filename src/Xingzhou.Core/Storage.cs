@@ -133,6 +133,8 @@ public sealed class Storage
         }
         finally { CryptographicOperations.ZeroMemory(data); }
     }
+    public Node? TryLoad(Guid id) =>
+        id != Guid.Empty && File.Exists(FileOf(id)) ? Load(id) : null;
     public Node Load(Guid id)
     {
         string path = FileOf(id); Protect(path);

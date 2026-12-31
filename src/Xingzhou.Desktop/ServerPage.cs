@@ -63,9 +63,9 @@ public partial class Shell
             ? DeployTarget.DefaultTlsSni
             : initialPlan is { Target.Mode: "tls" }
                 ? initialPlan.Target.EffectiveSni
-                : Selected?.Protocol == Protocol.AnyTls && !string.IsNullOrWhiteSpace(Selected.TlsSni)
+                : Selected?.Protocol == Protocol.AnyTls && Validation.IsPublicRealitySni(Selected.TlsSni)
                     ? Selected.TlsSni
-                    : (string.IsNullOrWhiteSpace(managementTlsSni) ? DeployTarget.DefaultTlsSni : managementTlsSni);
+                    : (Validation.IsPublicRealitySni(managementTlsSni) ? managementTlsSni : DeployTarget.DefaultTlsSni);
         string initialWanDev = openNewWizard || (preview && previewBeginnerMode)
             ? ""
             : initialPlan is { Target.Mode: "tls" } ? initialPlan.Target.WanDev : managementTlsWanDev;
@@ -117,7 +117,7 @@ public partial class Shell
 
         identity.ToolTip = "私钥文件仅由本机 OpenSSH 读取。";
         known.ToolTip = "请使用已核对过主机指纹的 known_hosts 文件。";
-        sni.ToolTip = "TLS 握手伪装域名，默认即可，无需手动购买域名";
+        sni.ToolTip = "REALITY 伪装目标公网域名（默认 www.apple.com，无需购买域名，主动探测自动透明回落真实大站）";
         wanDev.ToolTip = "留空将自动读取服务器默认路由网卡，用于精确上报内核 fq 队列遥测";
 
         var details = Stack();
@@ -148,7 +148,7 @@ public partial class Shell
         bool postProbeLoading = false;
         int postProbeGen = 0;
 
-        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.6";
+        string bundle = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.9.7";
 
         bool IsTargetActiveServer(string? targetHost) =>
             session != null && NodeSwitchPolicy.IsHostUsedBySession(targetHost, activePrimaryNode, activeSecondaryNode);
@@ -503,13 +503,36 @@ public partial class Shell
         };
         AutomationProperties.SetName(advancedToggleBtn, "展开高级选项");
 
-        var tlsInlineHint = Label("默认 443，如遇阻断可改 8443 · 自动配置防火墙与 BBR 4MiB", 11.6, Muted);
+        var tlsInlineHint = Label("默认 REALITY 伪装 www.apple.com (:443) · 自动配置防火墙与 BBR 4MiB", 11.6, Muted);
         tlsInlineHint.HorizontalAlignment = HorizontalAlignment.Right;
         var tlsToolsRow = Apart(advancedToggleBtn, tlsInlineHint);
         tlsToolsRow.Margin = new Thickness(0, 4, 0, 0);
 
+        Button DeploySniChip(string domain)
+        {
+            var chip = SmallBtn(domain, () =>
+            {
+                sni.Text = domain;
+                sni.CaretIndex = sni.Text.Length;
+                sni.Focus();
+            });
+            chip.MinHeight = 24;
+            chip.Padding = new Thickness(8, 1, 8, 1);
+            chip.FontSize = 11.4;
+            return chip;
+        }
+        var sniQuickRow = Row(
+            Label("伪装大站快捷选择：", 11.6, Muted),
+            Gap(4),
+            DeploySniChip("www.apple.com"),
+            Gap(6),
+            DeploySniChip("learn.microsoft.com"),
+            Gap(6),
+            DeploySniChip("www.icloud.com"));
+        sniQuickRow.Margin = new Thickness(0, 5, 0, 0);
+
         var wanField = Stack(Label("遥测网卡（可选）", 13, Muted, true), Gap(0, 4), wanBox);
-        var tlsExtraRow = Pair(Field("伪装域名 (SNI)", sni), wanField, 1.65);
+        var tlsExtraRow = Stack(Pair(Field("伪装域名 (SNI)", sni), wanField, 1.65), sniQuickRow);
         tlsExtraRow.Margin = new Thickness(0, 4, 0, 0);
 
         var inheritRulesCheck = new CheckBox
@@ -687,12 +710,17 @@ public partial class Shell
             postProbeResult = null;
             if (PageAlive()) Refresh();
             if (userInitiated)
-                Say($"正在经本机物理网卡直连校验 {target.Host}:{target.Port} 的 TLS 握手与证书指纹…");
+            {
+                Say(state.IsReality
+                    ? $"正在经本机物理网卡直连校验 {target.Host}:{target.Port} 的 REALITY 真实大站伪装回落…"
+                    : $"正在经本机物理网卡直连校验 {target.Host}:{target.Port} 的 TLS 握手与证书指纹…");
+            }
             try
             {
                 string effectiveSni = string.IsNullOrWhiteSpace(state.SNI) ? target.EffectiveSni : state.SNI;
-                var res = await Task.Run(() => PortReachabilityProbe.ProbePostDeployTlsAsync(
-                    target.Host, target.Port, effectiveSni, state.CertSHA256));
+                var res = await Task.Run(() => state.IsReality
+                    ? PortReachabilityProbe.ProbeRealityDecoyAsync(target.Host, target.Port, effectiveSni)
+                    : PortReachabilityProbe.ProbePostDeployTlsAsync(target.Host, target.Port, effectiveSni, state.CertSHA256));
                 if (!PageAlive() || gen != postProbeGen || checkedPlan?.Remote.ID != state.ID) return;
                 postProbeResult = res;
                 if (userInitiated)
@@ -937,8 +965,12 @@ public partial class Shell
                     ? $"将恢复 AnyTLS 服务版本 {(before.Remote.Recoverable ? before.Remote.Version : before.Remote.Previous)} 并重启 xingzhou-tls.service，原有证书与 PSK 保持不变。"
                     : $"将恢复版本 {(before.Remote.Recoverable ? before.Remote.Version : before.Remote.Previous)} 并重启行舟服务，保留现有配对。",
                 "upgrade" => isTls
-                    ? $"当前 {before.Remote.Version}  →  客户端内置 {bundle}  ({before.ImageHash[..12]})\n\n将保留当前程序供回滚，替换更早的备份并重启 AnyTLS 服务。现有证书与主 PSK 完整保留，客户端无需重新配置。请确认版本方向。"
+                    ? $"当前 {before.Remote.Version}  →  客户端内置 {bundle}  ({before.ImageHash[..12]})\n\n将保留当前程序供回滚，替换更早的备份并重启 AnyTLS 服务。现有凭据与主 PSK 完整保留，客户端无需重新配置。请确认版本方向。"
                     : $"当前 {before.Remote.Version}  →  客户端内置 {bundle}  ({before.ImageHash[..12]})\n\n将保留当前程序供回滚，替换更早的备份并重启服务。请确认版本方向。",
+                "enable-reality" =>
+                    $"当前 传统证书钉扎（SNI: {before.Remote.SNI}）  →  REALITY 防阻断伪装（伪装目标: {(Validation.IsPublicRealitySni(before.Target.EffectiveSni) ? before.Target.EffectiveSni : DeployTarget.DefaultTlsSni)}）\n\n" +
+                    $"将自动原地升级至 xz-server {bundle}（如需），生成 X25519 REALITY 密钥对与 ShortID，彻底消除自签证书与 .internal 域名特征并开启首包分片随机填充；本机节点将同步原地加密更新（完整保留主密钥、合租成员与全部分流规则）。\n" +
+                    "提示：若曾签发副机/好友凭据，升级后让对方点一次「刷新订阅」或重新发一行分享码即可。确认立即升级吗？",
                 "restart" => isTls
                     ? "将重启 AnyTLS 服务（xingzhou-tls.service），使用该节点的连接会暂时中断。"
                     : "将重启行舟服务，使用该节点的连接会暂时中断。",
@@ -970,26 +1002,61 @@ public partial class Shell
                     : "已移除服务、开机启动及服务器配对文件。原本机节点仍保留。");
                 return;
             }
-            checkedPlan = before with { Remote = state };
-            if (operation is "install" or "collect")
+            if (operation == "enable-reality" && !string.IsNullOrWhiteSpace(state.SNI))
+            {
+                syncing = true;
+                try { sni.Text = state.SNI; }
+                finally { syncing = false; }
+                Remember();
+            }
+            var updatedTarget = operation == "enable-reality" ? ReadTarget() : before.Target;
+            checkedPlan = before with { Target = updatedTarget, Remote = state };
+            if (operation is "install" or "collect" or "enable-reality")
             {
                 var id = Guid.ParseExact(state.ID, "N");
-                nodes[id] = storage.Load(id);
-                if (session == null)
+                var loadedNode = storage.Load(id);
+                nodes[id] = loadedNode;
+                if (operation == "enable-reality")
+                {
+                    foreach (var dup in nodes.Where(kv =>
+                        kv.Key != id &&
+                        kv.Value.Protocol == Protocol.AnyTls &&
+                        string.Equals(kv.Value.Host, loadedNode.Host, StringComparison.OrdinalIgnoreCase) &&
+                        kv.Value.Port == loadedNode.Port &&
+                        string.Equals(kv.Value.TlsPskHex, loadedNode.TlsPskHex, StringComparison.OrdinalIgnoreCase)).ToArray())
+                    {
+                        var syncedDup = dup.Value with
+                        {
+                            TlsSni = loadedNode.TlsSni,
+                            TlsCertSha256 = "",
+                            TlsRealityPublicKey = loadedNode.TlsRealityPublicKey,
+                            TlsRealityShortId = loadedNode.TlsRealityShortId
+                        };
+                        storage.Save(dup.Key, syncedDup);
+                        nodes[dup.Key] = syncedDup;
+                    }
+                }
+                if (session == null && (operation != "enable-reality" || current == id || current == Guid.Empty))
                 {
                     current = id;
                     FootName.Text = nodes[id].Name;
                 }
             }
-            if (operation is "install" or "collect" or "upgrade")
-                SaveTargetToStore(before.Target, checkedPlan);
+            if (operation is "install" or "collect" or "upgrade" or "enable-reality")
+                SaveTargetToStore(updatedTarget, checkedPlan);
             Refresh();
-            if (operation is "install" or "collect")
+            if (operation == "enable-reality")
+            {
+                Say($"已原地升级为 REALITY 防阻断伪装（SNI: {state.SNI}），本机加密节点与分流规则已自动同步，正在校验物理直连 {updatedTarget.Port} 端口…");
+                if (state.Running && !state.CanClaim)
+                    _ = RunPostDeployTlsProbeAsync(updatedTarget, state, userInitiated: false);
+            }
+            else if (operation is "install" or "collect")
             {
                 string ruleNote = donor != null ? "已沿用原有节点分流规则" : "已附带常用分流预设";
                 string liveTail = session != null ? "（当前主连接未中断；校验通过后可一键设为副出口或切换为主节点）" : "";
                 Say(isTls
-                    ? $"AnyTLS 服务端已部署，凭据已直接加密入库（{ruleNote}），正在执行本机物理直连 {before.Target.Port} 端口 TLS 校验…{liveTail}"
+                    ? $"AnyTLS (REALITY) 服务端已部署，凭据已直接加密入库（{ruleNote}），正在执行本机物理直连 {before.Target.Port} 端口校验…{liveTail}"
                     : $"已加密保存节点（{ruleNote}），服务器导出已移除。{liveTail}");
                 if (isTls && state.Running && !state.CanClaim)
                     _ = RunPostDeployTlsProbeAsync(before.Target, state, userInitiated: false);
@@ -997,7 +1064,7 @@ public partial class Shell
             else
             {
                 Say(isTls
-                    ? "AnyTLS 服务状态与运行版本已核对，现有证书与 PSK 保持不变。"
+                    ? "AnyTLS 服务状态与运行版本已核对，现有凭据与主 PSK 保持不变。"
                     : "服务状态与运行版本已核对，原有配对保持不变。");
             }
         }
@@ -1380,15 +1447,21 @@ public partial class Shell
         UIElement? BuildPostProbeCard(DeploymentPlan plan, bool hasLocal, Guid localId)
         {
             if (!postProbeLoading && postProbeResult == null) return null;
+            bool realityMode = plan.Remote.IsReality;
+            string cardTitle = realityMode ? "端口直连与 REALITY 伪装校验" : "端口直连与指纹校验";
+            string effectiveSni = string.IsNullOrWhiteSpace(plan.Remote.SNI) ? plan.Target.EffectiveSni : plan.Remote.SNI;
 
             if (postProbeLoading)
             {
+                string loadingText = realityMode
+                    ? $"正在经本机物理网卡直连校验 {plan.Target.Host}:{plan.Target.Port} 的 REALITY 真实大站伪装回落（{effectiveSni}）…"
+                    : $"正在经本机物理网卡直连校验 {plan.Target.Host}:{plan.Target.Port} 的 TLS 握手与服务端证书指纹…";
                 var loadingCard = PanelCard(
                     Apart(
                         Stack(
-                            Row(Label("端口直连与指纹校验", 14.5, Ink, true), Gap(8), Badge("检测中…", Muted, "#EFF4F6")),
+                            Row(Label(cardTitle, 14.5, Ink, true), Gap(8), Badge("检测中…", Muted, "#EFF4F6")),
                             Gap(0, 4),
-                            Label($"正在经本机物理网卡直连校验 {plan.Target.Host}:{plan.Target.Port} 的 TLS 握手与服务端证书指纹…", 12.5, Muted)),
+                            Label(loadingText, 12.5, Muted)),
                         Gap(0)),
                     14, "#F7FBFA", 13);
                 loadingCard.BorderBrush = BrushOf("#D2E6E1");
@@ -1398,7 +1471,6 @@ public partial class Shell
             }
 
             var res = postProbeResult!;
-            string effectiveSni = string.IsNullOrWhiteSpace(plan.Remote.SNI) ? plan.Target.EffectiveSni : plan.Remote.SNI;
 
             if (res.Status == PortProbeStatus.TlsMatched)
             {
@@ -1450,7 +1522,7 @@ public partial class Shell
 
                 string routeTag = res.UsedPhysicalUplink ? "物理网卡直连通过" : "直连校验通过";
                 var header = Apart(
-                    Row(Label("端口直连与指纹校验", 14.5, Ink, true), Gap(8), Badge(routeTag, "#0E6F5E", "#D8F2E8")),
+                    Row(Label(cardTitle, 14.5, Ink, true), Gap(8), Badge(routeTag, "#0E6F5E", "#D8F2E8")),
                     Row([.. rightActions]));
 
                 var passDot = new Border
@@ -1470,13 +1542,17 @@ public partial class Shell
                         VerticalAlignment = VerticalAlignment.Center
                     }
                 };
+                string passText = realityMode
+                    ? $"本机物理网络直连 {res.Port} 端口校验通过 · TCP {res.TcpMs}ms · TLS {res.TlsMs}ms · 真实公网 CA 证书匹配"
+                    : $"本机物理网络直连 {res.Port} 端口校验通过 · TCP {res.TcpMs}ms · TLS {res.TlsMs}ms · 证书指纹完全匹配";
                 var passRow = Row(
                     passDot,
                     Gap(7),
-                    Label($"本机物理网络直连 {res.Port} 端口校验通过 · TCP {res.TcpMs}ms · TLS {res.TlsMs}ms · 证书指纹完全匹配", 12.8, "#0E6F5E", true));
-                var subLine = Label(
-                    $"SNI {effectiveSni} · 证书前缀 {res.ServerCertPrefix}… · 已绕开本机虚拟网卡实测，可直接回到首页一键连接。",
-                    11.6, Muted);
+                    Label(passText, 12.8, "#0E6F5E", true));
+                string subText = realityMode
+                    ? $"REALITY 伪装目标 {effectiveSni} · 回落证书前缀 {res.ServerCertPrefix}… · 主动探测完全呈现真实公网大站，可直接连接。"
+                    : $"SNI {effectiveSni} · 证书前缀 {res.ServerCertPrefix}… · 已绕开本机虚拟网卡实测，可直接回到首页一键连接。";
+                var subLine = Label(subText, 11.6, Muted);
 
                 var okCard = PanelCard(Stack(header, Gap(0, 5), passRow, Gap(0, 2), subLine), 14, "#ECF8F4", 13);
                 okCard.BorderBrush = BrushOf("#A8DBC9");
@@ -1494,7 +1570,7 @@ public partial class Shell
             {
                 PortProbeStatus.TimeoutBlocked => "超时 / 疑似阻断",
                 PortProbeStatus.PortClosedRefused => "端口被拒绝",
-                PortProbeStatus.TlsFingerprintMismatch => "证书指纹不匹配",
+                PortProbeStatus.TlsFingerprintMismatch => realityMode ? "伪装 CA 校验未通过" : "证书指纹不匹配",
                 _ => "校验未通过"
             };
 
@@ -1502,7 +1578,9 @@ public partial class Shell
             {
                 PortProbeStatus.TimeoutBlocked => $"⚠️ 服务端已正常运行，但本机物理直连 {res.Port} 端口超时",
                 PortProbeStatus.PortClosedRefused => $"⚠️ 服务端已配置，但本机物理直连 {res.Port} 端口被拒绝（RST）",
-                PortProbeStatus.TlsFingerprintMismatch => $"⚠️ 端口可连通，但 TLS 证书指纹不匹配（收到 {res.ServerCertPrefix}…）",
+                PortProbeStatus.TlsFingerprintMismatch => realityMode
+                    ? $"⚠️ 端口可连通，但 REALITY 回落证书未通过 {effectiveSni} 公网 CA 校验"
+                    : $"⚠️ 端口可连通，但 TLS 证书指纹不匹配（收到 {res.ServerCertPrefix}…）",
                 _ => $"⚠️ {res.Summary}"
             };
 
@@ -1527,7 +1605,7 @@ public partial class Shell
             }
 
             var failHeader = Apart(
-                Row(Label("端口直连与指纹校验", 14.8, Ink, true), Gap(8), Badge(badgeLabel, accentFg, badgeBg)),
+                Row(Label(cardTitle, 14.8, Ink, true), Gap(8), Badge(badgeLabel, accentFg, badgeBg)),
                 Row([.. actionList]));
 
             var failCard = PanelCard(
@@ -1929,8 +2007,8 @@ public partial class Shell
                             _ => 0
                         };
                         port.Text = targetItem.Port.ToString(CultureInfo.InvariantCulture);
-                        sni.Text = targetItem.Mode == "tls"
-                            ? (string.IsNullOrWhiteSpace(targetItem.Sni) ? DeployTarget.DefaultTlsSni : targetItem.Sni)
+                        sni.Text = targetItem.Mode == "tls" && Validation.IsPublicRealitySni(targetItem.Sni)
+                            ? targetItem.Sni
                             : DeployTarget.DefaultTlsSni;
                         wanDev.Text = targetItem.Mode == "tls" ? targetItem.WanDev : "";
                         tlsAdvancedExpanded = targetItem.Mode == "tls" &&
@@ -2168,9 +2246,9 @@ public partial class Shell
                 if (beginner)
                 {
                     var guideCard = PanelCard(Stack(
-                        Apart(Label("新手 4 步零门槛自建向导", 15, Ink, true), Badge("零明文落盘 · 自动防爆破")),
+                        Apart(Label("新手 4 步零门槛自建向导", 15, Ink, true), Badge("REALITY 防阻断 · 零落盘")),
                         Gap(0, 4),
-                        Label($"填入云商提供的公网 IPv4、SSH 端口与一次性初始密码后，点右下角「① 初始化密钥并检查服务器」：行舟将在内存完成密码转专属 Ed25519 密钥、防锁死关闭密码登录，并一键部署 {bundle} AnyTLS（自动配置防火墙、BBR 优化与 443 物理直连校验）。", 12.5, Muted)),
+                        Label($"填入云商提供的公网 IPv4、SSH 端口与一次性初始密码后，点右下角「① 初始化密钥并检查服务器」：行舟将在内存完成密码转专属 Ed25519 密钥、防锁死关闭密码登录，并一键部署 {bundle} AnyTLS REALITY（伪装 {DeployTarget.DefaultTlsSni} 免域名免证书、自动放行防火墙、BBR 优化与 443 物理直连校验）。", 12.5, Muted)),
                         13, "#F0F8F6", 13);
                     guideCard.Padding = new Thickness(16, 9, 16, 9);
                     guideCard.Margin = new Thickness(0);
@@ -2181,9 +2259,9 @@ public partial class Shell
                 else if (tls)
                 {
                     var tlsIntro = PanelCard(Stack(
-                        Apart(Label("AnyTLS 一键部署与维护", 15.5, Ink, true), Badge("全程零明文落盘")),
+                        Apart(Label("AnyTLS (REALITY 防阻断) 一键部署与维护", 15.5, Ink, true), Badge("全程零明文落盘")),
                         Gap(0, 5),
-                        Label($"自动识别 ARM64 / x86-64，上传内置 xz-server {bundle}、生成独立 ECDSA 证书与 PSK、配置受限 systemd 服务、自动放行 ufw/firewalld 并开启 BBR 4MiB 调优，经加密 SSH 通道直接写入本机 DPAPI 保险库并校验物理直连端口。", 13, Muted)),
+                        Label($"自动识别 ARM64 / x86-64，上传内置 xz-server {bundle}、生成 X25519 REALITY 密钥与 PSK（伪装真实公网大站 {DeployTarget.DefaultTlsSni} + 首包分片随机填充，无需域名与自签证书）、配置受限 systemd 服务、放行防火墙并开启 BBR 4MiB，经加密 SSH 直入本机 DPAPI 并校验物理直连端口。", 13, Muted)),
                         14, "#F0F8F6", 13);
                     tlsIntro.Padding = new Thickness(16, 10, 16, 10);
                     tlsIntro.Margin = new Thickness(0);
@@ -2213,9 +2291,24 @@ public partial class Shell
             title.HorizontalAlignment = HorizontalAlignment.Left;
 
             var statusBadge = Badge(label, r.Running || plan.CanInstall ? Green : Warning, r.Running || plan.CanInstall ? "#E2F4EE" : "#FFF2DA");
-            UIElement headerRight = isTls
-                ? Row(r.BbrEnabled ? Badge("内核 BBR 已开启", Green, "#E2F4EE") : Badge("安装时自动开启 BBR", Warning, "#FFF2DA"), Gap(8), statusBadge)
-                : statusBadge;
+            UIElement headerRight;
+            if (isTls)
+            {
+                var tlsBadges = new List<UIElement>();
+                if (plan.CanInstall || r.IsReality)
+                    tlsBadges.Add(Badge("REALITY 防阻断", "#0E6F5E", "#D8F2E8"));
+                else
+                    tlsBadges.Add(Badge("传统证书钉扎", Warning, "#FFF2DA"));
+                tlsBadges.Add(Gap(6));
+                tlsBadges.Add(r.BbrEnabled ? Badge("内核 BBR 已开启", Green, "#E2F4EE") : Badge("安装时自动开启 BBR", Warning, "#FFF2DA"));
+                tlsBadges.Add(Gap(6));
+                tlsBadges.Add(statusBadge);
+                headerRight = Row([.. tlsBadges]);
+            }
+            else
+            {
+                headerRight = statusBadge;
+            }
             var header = Apart(title, headerRight);
 
             var info = Stack();
@@ -2227,18 +2320,28 @@ public partial class Shell
                     : r.WanDev;
                 if (plan.CanInstall)
                 {
-                    info.Children.Add(Label($"将安装 AnyTLS {r.Version}（TCP :{r.Port} · SNI {sniShown} · 网卡 {wanShown}），自动放行防火墙、开启 BBR 4MiB，入库后销毁副本。", 12.3, Muted));
+                    info.Children.Add(Label($"将安装 AnyTLS {r.Version}（REALITY 伪装 {sniShown} · TCP :{r.Port} · 网卡 {wanShown}），自动放行防火墙、开启 BBR 4MiB，入库后销毁副本。", 12.3, Muted));
                     if (BuildPreProbeBanner(plan.Target) is { } preBanner)
                         info.Children.Add(preBanner);
                 }
                 else
                 {
                     info.Children.Add(Label($"AnyTLS · 版本 {r.Version} · TCP :{r.Port} · 自启{(r.Enabled ? "已开启" : "未开启")} · {(r.Active ? "PID " + r.PID : "未运行或检查未通过")}", 12.8, Muted));
-                    string fp = string.IsNullOrWhiteSpace(r.CertSHA256)
-                        ? "—"
-                        : r.CertSHA256[..Math.Min(12, r.CertSHA256.Length)] + "…";
                     string prevPart = !plan.CanInstall && r.Previous != "" ? $" · 可回滚 {r.Previous}" : "";
-                    info.Children.Add(Label($"SNI {sniShown} · 证书指纹 {fp} · 网卡 {wanShown}{prevPart}", 12.2, Muted));
+                    if (r.IsReality)
+                    {
+                        string pubPrefix = r.RealityPublicKey.Length > 12
+                            ? r.RealityPublicKey[..12] + "…"
+                            : r.RealityPublicKey;
+                        info.Children.Add(Label($"REALITY 伪装目标 {sniShown} · 公钥 {pubPrefix} · ShortID {r.RealityShortID} · 网卡 {wanShown}{prevPart}", 12.2, Muted));
+                    }
+                    else
+                    {
+                        string fp = string.IsNullOrWhiteSpace(r.CertSHA256)
+                            ? "—"
+                            : r.CertSHA256[..Math.Min(12, r.CertSHA256.Length)] + "…";
+                        info.Children.Add(Label($"SNI {sniShown} · 证书指纹 {fp} · 网卡 {wanShown}{prevPart}", 12.2, Muted));
+                    }
                 }
                 if (!r.BbrEnabled && !plan.CanInstall)
                     info.Children.Add(Label($"提示：远端当前未使用 BBR 拥塞控制，升级至 {bundle} 或重新部署将自动写入 BBR/4MiB 优化。", 11.8, Muted));
@@ -2317,6 +2420,35 @@ public partial class Shell
             summaryCard.Margin = new Thickness(0);
             details.Children.Add(summaryCard);
 
+            if (plan.CanEnableReality)
+            {
+                string targetRealitySni = Validation.IsPublicRealitySni(plan.Target.EffectiveSni)
+                    ? plan.Target.EffectiveSni
+                    : DeployTarget.DefaultTlsSni;
+                var realityBtn = SmallBtn("一键升级 REALITY 防阻断", () =>
+                {
+                    _ = During(() => Apply("enable-reality", "升级为 REALITY 防阻断"));
+                }, primary: true);
+                realityBtn.MinHeight = 33;
+                realityBtn.Padding = new Thickness(13, 4, 13, 4);
+                realityBtn.FontSize = 12.6;
+                realityBtn.Background = BrushOf("#0E6F5E");
+                realityBtn.BorderBrush = BrushOf("#0E6F5E");
+
+                var realityCallout = PanelCard(
+                    Apart(
+                        Stack(
+                            Row(Label("建议升级为 REALITY 防阻断伪装", 14.5, "#8F5700", true), Gap(8), Badge("消除 443 动态阻断特征", "#0E6F5E", "#D8F2E8")),
+                            Gap(0, 3),
+                            Label($"当前服务端使用传统自签证书（SNI: {r.SNI}），跨境链路易触发 443 端口动态阻断。点击右侧一键原地切换为 REALITY（伪装 {targetRealitySni} + 首包分片随机填充），自动同步本机节点并完整保留全部规则与合租成员。", 12.1, "#6F4E12")),
+                        realityBtn),
+                    14, "#FFF8EC", 13);
+                realityCallout.BorderBrush = BrushOf("#F0D6A8");
+                realityCallout.Padding = new Thickness(16, 9, 16, 9);
+                realityCallout.Margin = new Thickness(0, 7, 0, 0);
+                details.Children.Add(realityCallout);
+            }
+
             if (isTls && r.Running && !r.CanClaim && BuildPostProbeCard(plan, hasLocal, localId) is { } probeCard)
                 details.Children.Add(probeCard);
 
@@ -2332,6 +2464,11 @@ public partial class Shell
                 if (r.Enabled) Action("重启服务", "restart");
                 if (plan.CanRollback) Action("回滚", "rollback");
                 if (r.CanClaim && r.Running) Action("取回节点", "collect", true);
+                else if (plan.CanEnableReality)
+                {
+                    if (plan.CanUpgrade) Action("仅更新二进制", "upgrade");
+                    Action("升级为 REALITY 防阻断", "enable-reality", true);
+                }
                 else if (plan.CanUpgrade) Action("更新服务", "upgrade", true);
                 else if (hasLocal)
                 {

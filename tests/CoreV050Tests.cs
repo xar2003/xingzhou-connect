@@ -58,8 +58,8 @@ static class CoreV050Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.6", "v050 XingzhouContract.ClientVersion == 0.9.6");
-        check(DiagnosticReport.ClientVersion == "0.9.6", "v050 DiagnosticReport.ClientVersion == 0.9.6");
+        check(XingzhouContract.ClientVersion == "0.9.7", "v050 XingzhouContract.ClientVersion == 0.9.7");
+        check(DiagnosticReport.ClientVersion == "0.9.7", "v050 DiagnosticReport.ClientVersion == 0.9.7");
     }
 
     static (string IdPath, string KnownHostsPath) CreateDummySshFiles(string tempDir)
@@ -78,7 +78,7 @@ static class CoreV050Tests
         // Valid TLS targets: port 443, 8443, 1, 65535; default SNI, custom SNI; auto and explicit WanDev.
         var tlsDefault = new DeployTarget("203.0.113.50", 22, "root", idPath, khPath, "tls", 443);
         tlsDefault.Check();
-        check(tlsDefault.EffectiveSni == DeployTarget.DefaultTlsSni && tlsDefault.EffectiveSni == "node-01.xingzhou.internal",
+        check(tlsDefault.EffectiveSni == DeployTarget.DefaultTlsSni && tlsDefault.EffectiveSni == "www.apple.com",
               "v050 DeployTarget default EffectiveSni");
         check(tlsDefault.EffectiveWanDev == "auto", "v050 DeployTarget default EffectiveWanDev == auto");
 

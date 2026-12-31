@@ -8,7 +8,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20amd64%2Farm64-1F2937.svg)](#build-from-source)
 
 **An open-source, zero-trust Windows split-tunneling client and self-hosted Linux gateway built for developers, AI power users, and engineers.**
-Includes four modular protocol engines — **AnyTLS (`TD-TLS-1 · BBR` session pool)**, **WireGuard**, **AmneziaWG**, and optional **SSH TCP** — turning your own clean Linux server into a fast, dedicated encrypted exit in ~1 minute without disrupting local LAN or industrial debugging interfaces.
+Includes four modular protocol engines — **AnyTLS (`TD-TLS-1 · REALITY · BBR` session pool)**, **WireGuard**, **AmneziaWG**, and optional **SSH TCP** — turning your own clean Linux server into a fast, dedicated encrypted exit in ~1 minute without disrupting local LAN or industrial debugging interfaces.
 
 ![Xingzhou Connect Home](docs/images/home.png)
 
@@ -30,7 +30,7 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 | --- | --- | --- |
 | **Dedicated Exit & Host Compatibility** | Shared public IPs, unpredictable reputation | **100% dedicated & self-controlled**: single static `xz-server` binary (`amd64` & `arm64`) runs on clean Linux VPS hosts, static residential ISP servers, or home ARM64 SBCs (e.g., Raspberry Pi) |
 | **Cost Efficiency** | Per-person recurring fees on crowded exits | A single clean Linux host paired with AnyTLS (`TD-TLS-1 · BBR`) delivers hundreds of Mbps; **2–4 trusted friends or teammates sharing one self-hosted server often costs less per person than shared subscriptions** while keeping the exit strictly clean |
-| **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **Beginner 4-Step Guided Wizard**: enter IP, port, and one-time initial password to mint a dedicated Ed25519 key in memory over an ACL-protected Windows Named Pipe, lock SSH password auth safely after pure-key verification, auto-open `ufw`/`firewalld` + BBR/4MiB, verify `:443` over the physical uplink, and store credentials directly in **Windows DPAPI** with zero plaintext on disk |
+| **Deployment & Key Hygiene** | Manual SSH commands and plaintext config files | **Beginner 4-Step Wizard + REALITY Camouflage**: camouflages `:443` as a real public TLS 1.3 + H2 site (`www.apple.com` by default — zero domain/cert purchase, active probes transparently relay to the real CA-signed site), mints an Ed25519 key in RAM over an ACL-protected Named Pipe, locks SSH password auth safely, auto-opens `ufw`/`firewalld` + BBR/4MiB, verifies `:443` over the physical uplink, and stores credentials directly in **Windows DPAPI** |
 | **Multi-Device & Trusted-Circle Sharing** | Everyone shares one key; rotation breaks all clients | **Per-member 32B PSK, `:443` hosted subscriptions & zero-downtime revoke**: up to 16 active isolated credentials with zero extra ports or domains; revocation kills both tunnel and subscription, showing only session counts & aggregate bytes with **zero domain/IP logging** |
 | **Zero-YAML Split Tunneling** | Global mode or fragile hand-edited YAML rules | **No YAML · Dual-Exit Split**: parallel residential + datacenter AnyTLS tunnels, 4-way colored action pills, golden presets, browser 3-way site prompt, and **zero-UAC hot policy reload** |
 | **Local LAN & Debugging NIC Protection** | Frequently disrupts secondary NICs / mDNS | Native passthrough for private subnets and secondary Ethernet/debugging adapters shown directly on the home screen; verified zero Win32 handle leaks during long sessions |
@@ -40,9 +40,14 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.9.6`)
+## Key Capabilities (`v0.9.7`)
 
-- **Seamless Live Hot-Selection (Primary/Secondary Exits & Node Editing) + Zero-Disconnect Second-Server Deployment (`0.9.6`)**:
+- **XTLS REALITY Anti-Blocking Camouflage, Coalesced First-Packet Fragment Padding, Honest `PORT_BLOCKED` Diagnostics & 1-Click In-Place Migration (`0.9.7`)**:
+  - **Default XTLS REALITY Camouflage (Zero Domain / Zero Self-Signed Cert)**: new AnyTLS deployments and nodes default to **XTLS REALITY** targeting `www.apple.com` (with 1-click chips for `learn.microsoft.com` / `www.icloud.com`), eliminating fake `.internal` SNIs and self-signed certificate fingerprints. Unauthenticated active probes are rate-limited and transparently relayed to the real destination, receiving its genuine public CA-signed certificate; 100% backward-compatible with legacy certificate-pinned AnyTLS nodes.
+  - **Symmetric Coalesced First-Packet Fragment + Padding Obfuscation**: both client and server split inner TLS ClientHello/ServerHello across the first 8 packets per stream into randomized fragments coalesced with `FramePad` inside a single outer TLS 1.3 record write — defeating TLS-in-TLS length fingerprinting with zero bulk-transfer overhead from packet 8 onward.
+  - **Physical-Uplink Verification & Honest `PORT_BLOCKED` ("端口疑似阻断") Diagnostics**: when an in-tunnel DoT probe times out, the engine performs a 2.5s direct physical-uplink TCP check against `server:port`; if the outer port is blackholed along the route, it reports **`PORT_BLOCKED`** instead of a misleading `"DNS 待核实"` (`DNS_FAILED`), while dual-exit sessions continue enforcing the strict anti-ban confirmation gate (never silent IP auto-switching).
+  - **1-Click In-Place Server REALITY Migration (`enable-reality-tls`)**: **Server Deployment** detects legacy Pin-TLS servers and offers a 1-click **Upgrade to REALITY Anti-Blocking (`升级为 REALITY 防阻断`)** workflow that upgrades `xz-server` to `0.9.7` if needed, generates X25519 REALITY keys + ShortID, updates the local DPAPI profile in-place while preserving owner PSK, members, and all split-routing rules, and verifies the real public CA decoy handshake over the physical NIC.
+- **Seamless Live Hot-Selection (Primary/Secondary Exits & Node Editing) + Zero-Disconnect Second-Server Deployment (`0.9.6+`)**:
   - **Live Home Hot-Select Dropdowns (Scroll-Wheel Protected)**: switch the **Primary Exit** or **Secondary Exit (2nd Server)** directly from the Home card even while connected — Xingzhou validates, persists to Windows DPAPI, and performs a clean automatic disconnect → reconnect; when no second AnyTLS node exists yet, a 1-click **＋ Deploy 2nd Server** button opens the guided wizard without dropping your active tunnel.
   - **Live Connected Node Editing & Smart Impact Classification (`NodeSwitchPolicy`)**: **Node Settings** is no longer locked read-only while connected — freely browse, edit, create, or import standby nodes without interrupting the active tunnel; metadata-only updates (`Name` / `ExitRoleLabel`) hot-apply with zero drop; tunnel or dual-exit binding edits save and seamlessly reconnect automatically, with 1-click **Set as Secondary & Reconnect** and **Switch Primary & Reconnect** actions.
   - **Deploy & Manage Server #2 While Connected to Server #1**: **Server Deployment** checks whether the target host is carrying the active tunnel — bootstrapping, inspecting, deploying, verifying physical-uplink `:443` reachability (`IP_UNICAST_IF`), and managing members on a **second server** run completely live with zero interruption and finish with 1-click **Set as Secondary & Reconnect** / **Switch Primary & Reconnect** actions; disruptive ops (`upgrade` / `restart` / `uninstall`) on the *currently connected* server cleanly auto-disconnect after confirmation.
@@ -124,12 +129,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.6.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.7.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.6.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.7.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---
@@ -141,10 +146,10 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | `src/Xingzhou.Desktop/` | WPF desktop UI, 4-step beginner deploy wizard & physical-uplink `:443` verification UI (`ServerPage.cs`), early Named Pipe `SSH_ASKPASS` handler (`App.xaml.cs`), per-member credential/subscription dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 3-tab hot-reload rules page, native app icons, cache cleanup card, live throughput charts, LAN passthrough strip, and redacted diagnostics |
 | `src/Xingzhou.Core/` | Dual-exit model & anti-ban `PrimaryExitAlertGate`, DPAPI saved server coordinate store (`ServerTargetStore`), zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
 | `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
-| `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, uTLS pre-warmed session pool, server relay, ECDSA provisioning, and zero-subprocess Linux BBR/fq telemetry |
+| `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, XTLS REALITY handshake & rate-limited decoy fallback, coalesced first-8-packet fragment padding, uTLS pre-warmed session pool, server relay, and zero-subprocess Linux BBR/fq telemetry |
 | `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |
 | `browser/` | Chromium Manifest V3 extension (strictly sends only tab domain + correlation ID; never reads browsing history) |
-| `tests/` | 1,100+ .NET core/multi-member/updater/failover/handle-leak assertions, Go 4-engine & server tests, Node browser tests, and WPF UI control smoke tests |
+| `tests/` | 1,560+ .NET core/REALITY/multi-member/updater/failover/handle-leak assertions, Go 4-engine & server tests, Node browser tests, and WPF UI control smoke tests |
 | `scripts/` | Build, deterministic packaging, DPAPI offline release signing (`Sign-Release.ps1`), source security review, and third-party notice generation |
 | `.github/workflows/` | Automated GitHub Actions audit, test, and reproducible build workflow |
 

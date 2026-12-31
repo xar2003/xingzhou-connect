@@ -36,7 +36,7 @@ public sealed class Engine(Components components)
 {
     static readonly HashSet<string> HealthStates = new(StringComparer.Ordinal)
     {
-        "VERIFIED", "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED"
+        "VERIFIED", "PORT_BLOCKED", "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED"
     };
 
     public const int MaxPolicyReloadBytes = 256 * 1024;
@@ -216,6 +216,7 @@ public sealed class Engine(Components components)
         {
             "CHECKED" => "内核已接受配置，尚未测试实际网络。",
             "VERIFIED" => "出口检查通过" + lat + "，系统路由未更改。",
+            "PORT_BLOCKED" => "无法连接到服务器端口（疑似防火墙/安全组未放行或国内单端口阻断），请先实测端口或切换端口/启用 REALITY。",
             "DNS_FAILED" when node != null && Validation.IsPrivateV4(node.DNS) =>
                 "所选私网 DNS 的 TCP 53 无响应；行舟内置服务端网关仅转发公网目标，请改用公网 DNS 或核对自建服务端策略。",
             "DNS_FAILED" when node?.Protocol is Protocol.Tcp or Protocol.AnyTls =>
@@ -230,6 +231,8 @@ public sealed class Engine(Components components)
 
     static string? FormatDiagnosticDetail(string state, Node node)
     {
+        if (state == "PORT_BLOCKED")
+            return "服务器端口无响应或疑似被阻断（请检查安全组、端口或启用 REALITY 伪装）";
         if (state != "DNS_FAILED") return null;
         return Validation.IsPrivateV4(node.DNS)
             ? "所选私网 DNS 的 TCP 53 无响应（内置服务端仅转发公网目标）"
@@ -607,7 +610,9 @@ public sealed class Engine(Components components)
                 laneNode.Port == secondary.Port &&
                 laneNode.TlsSni.Equals(secondary.TlsSni, StringComparison.OrdinalIgnoreCase) &&
                 laneNode.TlsCertSha256 == secondary.TlsCertSha256 &&
-                laneNode.TlsPskHex == secondary.TlsPskHex)
+                laneNode.TlsRealityPublicKey == secondary.TlsRealityPublicKey &&
+                laneNode.TlsRealityShortId.Equals(secondary.TlsRealityShortId, StringComparison.OrdinalIgnoreCase) &&
+                laneNode.TlsPskHex.Equals(secondary.TlsPskHex, StringComparison.OrdinalIgnoreCase))
                 return null;
             return secondary;
         }
@@ -1649,6 +1654,7 @@ public sealed class Session : IAsyncDisposable
         {
             "VERIFIED" => "VERIFIED",
             "STARTED" or "STARTING" or "RECHECKING" or "SWITCHING" => "STARTED",
+            "PORT_BLOCKED" => "PORT_BLOCKED",
             "DNS_FAILED" => "DNS_FAILED",
             _ => "TLS_FAILED"
         };
@@ -1792,11 +1798,14 @@ public sealed class Session : IAsyncDisposable
                     if (snap.State is "STARTED" or "VERIFIED") started = true;
                     if (!started && !snap.UnexpectedDrop)
                         throw new InputError("通信异常，已结束本次会话。");
-                    string? detail = snap.State == "DNS_FAILED"
-                        ? (Validation.IsPrivateV4(shown.DNS)
+                    string? detail = snap.State switch
+                    {
+                        "PORT_BLOCKED" => "服务器端口无响应或疑似被阻断（请检查安全组、端口或启用 REALITY 伪装）",
+                        "DNS_FAILED" => Validation.IsPrivateV4(shown.DNS)
                             ? "所选私网 DNS 的 TCP 53 无响应（内置服务端仅转发公网目标）"
-                            : "所选 DNS 的 TCP 53 无响应")
-                        : snap.Detail;
+                            : "所选 DNS 的 TCP 53 无响应",
+                        _ => snap.Detail
+                    };
                     onSnapshot(snap with { Detail = detail, Telemetry = CurrentTelemetry });
                     continue;
                 }

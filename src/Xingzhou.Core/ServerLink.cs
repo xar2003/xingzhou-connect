@@ -11,7 +11,7 @@ public sealed record DeployTarget(
     string Sni = "",
     string WanDev = "")
 {
-    public const string DefaultTlsSni = "node-01.xingzhou.internal";
+    public const string DefaultTlsSni = "www.apple.com";
     static readonly Regex TlsSniRx = new(@"\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}\z", RegexOptions.Compiled);
     static readonly Regex WanDevRx = new(@"\A[A-Za-z0-9._-]{1,32}\z", RegexOptions.Compiled);
     public string EffectiveSni => string.IsNullOrWhiteSpace(Sni) ? DefaultTlsSni : Sni.Trim().ToLowerInvariant();
@@ -150,6 +150,9 @@ public sealed class ServerLink : IRemoteServerLink
             "UNSUPPORTED_SERVER_VERSION" => "当前服务端尚未升级至 0.7.0 成员管理单元，请先点击「更新服务」升级后再使用。",
             "INVALID_LABEL" => "成员备注格式无效（请使用 1–40 个可见字符，勿含换行或控制符）。",
             "PIPE_REQUIRED" => "凭据签发仅允许通过安全管道回传，已中止操作。",
+            "REALITY_ALREADY_ENABLED" => "该服务器已启用 REALITY 伪装模式，无需重复迁移。",
+            "ENABLE_REALITY_ROLLED_BACK" => "升级 REALITY 失败，已自动恢复原 Pin-TLS 配置并保持服务运行。",
+            "INVALID_REALITY_SNI" => "REALITY 伪装域名无效，请使用可公开访问的真实 TLS 1.3 域名（如 www.apple.com）。",
             _ when error.Contains("XZ_UPLOAD_CHECK") => "服务端程序上传校验失败。",
             _ => "SSH 操作未确认。请检查主机、密钥及服务状态，勿重复执行写入。"
         });
@@ -234,6 +237,7 @@ public sealed class ServerLink : IRemoteServerLink
             args[0] is not (
                 "status" or "plan" or "install" or "claim" or "ack" or "restart" or "upgrade" or "rollback" or "uninstall" or
                 "status-tls" or "plan-tls" or "install-tls" or "claim-tls" or "ack-tls" or "restart-tls" or "upgrade-tls" or "rollback-tls" or "uninstall-tls" or
+                "enable-reality-tls" or
                 "list-tls-members" or "issue-tls-member" or "revoke-tls-member" or "prune-tls-member" or "rotate-tls-member-sub"))
             throw new InputError("无效的部署参数。");
     }

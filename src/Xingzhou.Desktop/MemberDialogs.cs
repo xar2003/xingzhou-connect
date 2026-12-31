@@ -201,11 +201,11 @@ internal static class MemberDialogs
         return b;
     }
 
-    static (Button Button, TextBlock Caption) BuildSubPrimaryButton(Action click, double minHeight = 40)
+    static (Button Button, TextBlock Caption) BuildSubPrimaryButton(Action click, double minHeight = 40, bool isReality = false)
     {
         var caption = Label("复制专属订阅链接", 13.5, "#FFFFFF", true);
         caption.TextWrapping = TextWrapping.NoWrap;
-        var pill = MiniBadge("复用 443 · 证书锚定", Emerald, EmeraldBg);
+        var pill = MiniBadge(isReality ? "复用 443 · REALITY 防阻断" : "复用 443 · 证书锚定", Emerald, EmeraldBg);
         var b = StyledEmeraldButton("", click, minHeight, 13.5);
         b.Content = Row(caption, Gap(9), pill);
         b.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -353,6 +353,8 @@ internal static class MemberDialogs
     {
         bool hasSub = !string.IsNullOrWhiteSpace(issued.SubUri);
         bool hasShare = !string.IsNullOrWhiteSpace(issued.ShareUri);
+        bool isReality = issued.ShareUri.Contains("pbk=", StringComparison.Ordinal) ||
+                         issued.ClientJson.Contains("\"reality_public_key\"", StringComparison.Ordinal);
 
         var onceBadge = Badge("已签发 · 仅展示一次", Emerald, EmeraldBg);
         var reloadBadge = issued.HotReloaded
@@ -368,9 +370,11 @@ internal static class MemberDialogs
         titleRow.Margin = new Thickness(0, 8, 0, 0);
 
         string createdText = FormatMemberTime(issued.Member.CreatedUtc);
-        string compatText = hasSub
-            ? "0.8.0+ 专属订阅 · 0.7.0+ 分享码 · tls-nodes.json"
-            : "标准 tls-nodes.json（兼容 0.7.0+ 分享码）";
+        string compatText = isReality
+            ? "0.9.7+ REALITY 专属订阅 · 分享码 · tls-nodes.json"
+            : hasSub
+                ? "0.8.0+ 专属订阅 · 0.7.0+ 分享码 · tls-nodes.json"
+                : "标准 tls-nodes.json（兼容 0.7.0+ 分享码）";
         var metaText = Label(
             $"目标网关 {serverHost}:{serverPort}  ·  {compatText}  ·  签发于 {createdText}",
             12, Muted);
@@ -405,7 +409,7 @@ internal static class MemberDialogs
 
         if (hasSub)
         {
-            var subBtn = copySubButton ?? BuildSubPrimaryButton(onCopySub ?? (() => { }), minHeight: 39).Button;
+            var subBtn = copySubButton ?? BuildSubPrimaryButton(onCopySub ?? (() => { }), minHeight: 39, isReality: isReality).Button;
             subBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             subBtn.Margin = new Thickness(0, 9, 0, 0);
             AutomationProperties.SetName(subBtn, "复制专属订阅链接");
@@ -635,8 +639,10 @@ internal static class MemberDialogs
             }
         }
 
+        bool isReality = issued.ShareUri.Contains("pbk=", StringComparison.Ordinal) ||
+                         issued.ClientJson.Contains("\"reality_public_key\"", StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(issued.SubUri))
-            (copySubBtn, copySubCaption) = BuildSubPrimaryButton(HandleCopySub, minHeight: 39);
+            (copySubBtn, copySubCaption) = BuildSubPrimaryButton(HandleCopySub, minHeight: 39, isReality: isReality);
         copyShareBtn = Btn("复制一行分享码", HandleCopyShare);
         copyJsonBtn = Btn("复制 JSON 配置", HandleCopyJson);
         importBtn = Btn("直接加密导入本机", HandleImportLocal);
@@ -701,6 +707,7 @@ internal static class MemberDialogs
         labelText.TextTrimming = TextTrimming.CharacterEllipsis;
         labelText.TextWrapping = TextWrapping.NoWrap;
 
+        bool isRealitySub = rotated.SubUri.Contains("pbk=", StringComparison.Ordinal);
         var heroCard = PanelCard(
             Stack(
                 Apart(
@@ -711,7 +718,7 @@ internal static class MemberDialogs
                 Gap(0, 8),
                 Row(labelText, Gap(9), MemberIdBadge(rotated.Member.Id)),
                 Gap(0, 4),
-                Label($"目标网关 {serverHost}:{serverPort}  ·  复用 443 · 证书 SHA-256 锚定", 12, Muted)),
+                Label($"目标网关 {serverHost}:{serverPort}  ·  复用 443 · {(isRealitySub ? "REALITY 公钥验真" : "证书 SHA-256 锚定")}", 12, Muted)),
             14, "#FAFDFC", 13);
         heroCard.BorderBrush = BrushOf(EmeraldBorder);
         heroCard.Margin = new Thickness(0, 0, 0, 10);
@@ -756,7 +763,7 @@ internal static class MemberDialogs
             labelElement: copySubCaption,
             countdownPrefix: "已复制订阅");
 
-        (copySubBtn, copySubCaption) = BuildSubPrimaryButton(HandleCopy, minHeight: 40);
+        (copySubBtn, copySubCaption) = BuildSubPrimaryButton(HandleCopy, minHeight: 40, isReality: isRealitySub);
 
         var actionCard = PanelCard(Stack(copySubBtn, tipText), 14, "#FFFFFF", 13);
         actionCard.Margin = new Thickness(0, 0, 0, 12);
@@ -896,18 +903,20 @@ internal static class MemberDialogs
             }
             else if (Subscription.IsSubUri(trimmed))
             {
+                bool reality = trimmed.Contains("pbk=", StringComparison.Ordinal);
                 detectBadge.Background = BrushOf(EmeraldBg);
-                detectText.Text = "已识别：专属订阅链接";
+                detectText.Text = reality ? "已识别：REALITY 专属订阅" : "已识别：专属订阅链接";
                 detectText.Foreground = BrushOf(Emerald);
-                detectDetail.Text = "复用 443 · 证书锚定 · 联网同步";
+                detectDetail.Text = reality ? "复用 443 · REALITY 公钥验真 · 联网同步" : "复用 443 · 证书锚定 · 联网同步";
                 submitBtn.Content = "同步并导入";
             }
             else if (Subscription.IsShareUri(trimmed))
             {
+                bool reality = trimmed.Contains("pbk=", StringComparison.Ordinal);
                 detectBadge.Background = BrushOf("#E8F4F5");
-                detectText.Text = "已识别：离线一行分享码";
+                detectText.Text = reality ? "已识别：REALITY 一行分享码" : "已识别：离线一行分享码";
                 detectText.Foreground = BrushOf("#23688A");
-                detectDetail.Text = "离线解析 · 立即入库";
+                detectDetail.Text = reality ? "REALITY 防阻断 · 离线解析 · 立即入库" : "离线解析 · 立即入库";
                 submitBtn.Content = "立即导入";
             }
             else

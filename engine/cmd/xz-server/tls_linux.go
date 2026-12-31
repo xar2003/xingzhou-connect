@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -221,6 +222,19 @@ func readTLSDeployment() (tlsRegistry, string, error) {
 		}
 		clear(memRaw)
 	}
+	if m.RealityHash != "" {
+		cfgFiles["reality.json"] = true
+		realRaw, err := trustedFile(tlsRealityPath, 0600, 8192, m.RealityHash)
+		if err != nil {
+			return fail()
+		}
+		rc, priv, perr := tdtls.ParseRealityConfigFile(realRaw)
+		clear(realRaw)
+		clear(priv)
+		if perr != nil || rc.PublicKey != m.RealityPublicKey || rc.ShortID != strings.ToLower(m.RealityShortID) {
+			return fail()
+		}
+	}
 	if !exact(tlsConfigDir, cfgFiles) {
 		return fail()
 	}
@@ -263,6 +277,10 @@ func readTLSDeployment() (tlsRegistry, string, error) {
 	u, err := getTLSUnit()
 	if err != nil || (m.Pending == nil && !tlsUnitOwned(u)) || (m.Pending != nil && !tlsUnitOwnedPending(u)) {
 		return fail()
+	}
+	if m.RealityHash != "" {
+		// REALITY nodes never pin the legacy self-signed certificate.
+		return m, "", nil
 	}
 	return m, certSHA256, nil
 }
@@ -324,7 +342,7 @@ func showTLSReport() error {
 		return unsafeState
 	}
 	pid, ok := tlsRunning(u, m.Current, m.Port)
-	supportsMembers := m.isV2UnitHash(m.UnitHash) && m.MembersHash != ""
+	supportsMembers := m.supportsMembersUnit(m.UnitHash) && m.MembersHash != ""
 	r := tlsReport{
 		State:           "stopped",
 		ID:              m.ID,
@@ -345,6 +363,9 @@ func showTLSReport() error {
 		BbrEnabled:            detectBbrEnabled(),
 		SupportsMembers:       supportsMembers,
 		SupportsSubscriptions: m.MembersHash != "",
+		RealityPublicKey:      m.RealityPublicKey,
+		RealityShortID:        m.RealityShortID,
+		SupportsReality:       versionAtLeast(m.Current.Version, "0.9.7"),
 	}
 	if supportsMembers {
 		r.MaxMembers = tlsMaxMembers
@@ -557,6 +578,9 @@ func replaceTLSImage(m tlsRegistry, rollback bool) error {
 		if err != nil {
 			return err
 		}
+		if m.isReality() && (pending.Pending == nil || !versionAtLeast(pending.Pending.Version, "0.9.7")) {
+			return errors.New("ROLLBACK_BLOCKED_REALITY: the previous image cannot serve REALITY; upgrade instead of rolling back")
+		}
 		targetUnit := pending.effectivePendingUnitHash()
 		if pending.isV1UnitHash(targetUnit) && pending.MembersHash != "" {
 			store, raw, rerr := readMembersFile(pending.MembersHash)
@@ -710,6 +734,11 @@ func uninstallTLS(expected tlsRegistry) error {
 			return recovery
 		}
 	}
+	if m.RealityHash != "" || !absent(tlsRealityPath) {
+		if os.Remove(tlsRealityPath) != nil {
+			return recovery
+		}
+	}
 	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsRegistryPath, tlsConfigDir} {
 		if os.Remove(p) != nil {
 			return recovery
@@ -740,7 +769,7 @@ func removeTLSDeployment(m tlsRegistry) error {
 		_ = os.Remove(tlsImagePath(i))
 	}
 	_ = os.Remove(tlsImagesDir)
-	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsClientPath, tlsMembersPath, tlsRegistryPath, tlsConfigDir} {
+	for _, p := range []string{tlsCertPath, tlsKeyPath, tlsPSKPath, tlsClientPath, tlsMembersPath, tlsRealityPath, tlsRegistryPath, tlsConfigDir} {
 		_ = os.Remove(p)
 	}
 	_ = removeTLSNetworkTuning()
@@ -769,12 +798,34 @@ func installTLS(opts tlsInstallOpts) (err error) {
 	}
 	defer clear(gen.KeyPEM)
 	defer clear(gen.ClientJSON)
+	clientJSON := gen.ClientJSON
+	var realityGen tdtls.GenRealityConfigResult
+	if opts.Reality {
+		realityGen, err = tdtls.GenerateRealityConfig(tdtls.GenRealityConfigParams{
+			SNI:            opts.SNI,
+			Dest:           net.JoinHostPort(opts.SNI, "443"),
+			Server:         opts.Host.String(),
+			Port:           int(opts.Port),
+			NodeID:         opts.NodeID,
+			Label:          opts.Label,
+			ExistingPSKHex: gen.PSKHex,
+		})
+		if err != nil {
+			return err
+		}
+		defer clear(realityGen.RealityJSON)
+		defer clear(realityGen.ClientJSON)
+		clientJSON = realityGen.ClientJSON
+	}
 	info, self, err := installerImage()
 	if err != nil {
 		return err
 	}
 	defer self.Close()
 	unitBody := renderTLSUnit(opts.Port, wanDev)
+	if opts.Reality {
+		unitBody = renderTLSUnitV3(opts.Port, wanDev)
+	}
 	pskBody := []byte(gen.PSKHex + "\n")
 	defer clear(pskBody)
 	membersBody, err := encodeEmptyMembersFile()
@@ -793,8 +844,13 @@ func installTLS(opts tlsInstallOpts) (err error) {
 		KeyHash:     digest(gen.KeyPEM),
 		PSKHash:     digest(pskBody),
 		UnitHash:    digest([]byte(unitBody)),
-		ClientHash:  digest(gen.ClientJSON),
+		ClientHash:  digest(clientJSON),
 		MembersHash: digest(membersBody),
+	}
+	if opts.Reality {
+		m.RealityHash = digest(realityGen.RealityJSON)
+		m.RealityPublicKey = realityGen.PublicKeyB64
+		m.RealityShortID = realityGen.ShortID
 	}
 	regBytes, err := encode(m)
 	if err != nil {
@@ -822,7 +878,7 @@ func installTLS(opts tlsInstallOpts) (err error) {
 	if err = makeFolder(tlsImagesDir, 0755, tx); err != nil {
 		return err
 	}
-	for _, v := range []struct {
+	files := []struct {
 		dst  string
 		r    io.Reader
 		mode os.FileMode
@@ -830,12 +886,20 @@ func installTLS(opts tlsInstallOpts) (err error) {
 		{tlsCertPath, bytes.NewReader(gen.CertPEM), 0644},
 		{tlsKeyPath, bytes.NewReader(gen.KeyPEM), 0600},
 		{tlsPSKPath, bytes.NewReader(pskBody), 0600},
-		{tlsClientPath, bytes.NewReader(gen.ClientJSON), 0600},
+		{tlsClientPath, bytes.NewReader(clientJSON), 0600},
 		{tlsMembersPath, bytes.NewReader(membersBody), 0600},
 		{tlsRegistryPath, bytes.NewReader(regBytes), 0600},
 		{tlsImagePath(info), self, 0755},
 		{tlsUnitPath, strings.NewReader(unitBody), 0644},
-	} {
+	}
+	if opts.Reality {
+		files = append(files, struct {
+			dst  string
+			r    io.Reader
+			mode os.FileMode
+		}{tlsRealityPath, bytes.NewReader(realityGen.RealityJSON), 0600})
+	}
+	for _, v := range files {
 		if err = tx.put(v.dst, v.r, v.mode); err != nil {
 			return errors.New("STAGING: could not write managed AnyTLS files")
 		}
@@ -881,6 +945,7 @@ func manageTLS(args []string) error {
 		opts      tlsInstallOpts
 		expect    string
 		receipt   string
+		realSNI   string
 		memberCmd tlsMemberCmd
 		err       error
 	)
@@ -891,6 +956,10 @@ func manageTLS(args []string) error {
 		}
 	case "plan-tls", "install-tls":
 		if opts, err = parseTLSInstall(args[1:]); err != nil {
+			return err
+		}
+	case "enable-reality-tls":
+		if expect, realSNI, err = parseEnableReality(args); err != nil {
 			return err
 		}
 	case "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls":
@@ -949,6 +1018,7 @@ func manageTLS(args []string) error {
 			SupportsMembers:       true,
 			SupportsSubscriptions: true,
 			MaxMembers:            tlsMaxMembers,
+			SupportsReality:       true,
 		})
 
 	case "install-tls":
@@ -1023,6 +1093,12 @@ func manageTLS(args []string) error {
 			return unsafeState
 		}
 		if err = restartTLSAndCheck(m.Current, m.Port); err != nil {
+			return err
+		}
+		return showTLSReport()
+
+	case "enable-reality-tls":
+		if err = enableRealityTLS(m, realSNI); err != nil {
 			return err
 		}
 		return showTLSReport()

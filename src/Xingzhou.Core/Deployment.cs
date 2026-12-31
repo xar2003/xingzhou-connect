@@ -28,8 +28,12 @@ public sealed record ServerState
     public int ActiveMembers { get; init; }
     public int MaxMembers { get; init; }
     public bool SupportsSubscriptions { get; init; }
+    public string RealityPublicKey { get; init; } = "";
+    public string RealityShortID { get; init; } = "";
+    public bool SupportsReality { get; init; }
     public override string ToString() => State;
     [JsonIgnore] public bool Running => State == "ready" && Active && Enabled && PID > 1;
+    [JsonIgnore] public bool IsReality => !string.IsNullOrWhiteSpace(RealityPublicKey);
     public void Validate(DeployTarget target, string source)
     {
         static bool HexLower(string? s, int n) => s != null && s.Length == n && s.All(ch => char.IsAsciiHexDigitLower(ch));
@@ -59,15 +63,26 @@ public sealed record ServerState
                         State = "planned", Mode = "tls", Host = Host, Port = Port,
                         SNI = SNI, WanDev = WanDev, Version = Version, BbrEnabled = BbrEnabled,
                         SupportsMembers = SupportsMembers, MaxMembers = MaxMembers,
-                        SupportsSubscriptions = SupportsSubscriptions
+                        SupportsSubscriptions = SupportsSubscriptions,
+                        SupportsReality = SupportsReality
                     })
                     return;
                 throw new InputError("服务器记录不完整，未继续操作。");
             }
+            bool credValid = IsReality
+                ? (RealityPublicKey == RealityPublicKey.Trim() &&
+                   Validation.IsRealityPublicKey(RealityPublicKey) &&
+                   RealityShortID == RealityShortID.Trim() &&
+                   Validation.IsRealityShortId(RealityShortID) &&
+                   Validation.IsPublicRealitySni(SNI) &&
+                   (CertSHA256 == "" || HexUpper(CertSHA256, 64)))
+                : (RealityPublicKey == "" &&
+                   RealityShortID == "" &&
+                   HexUpper(CertSHA256, 64));
             if (State is not ("ready" or "stopped" or "recovery") ||
                (State == "ready") != (Active && Enabled && !Recoverable) || (Active ? PID <= 1 : PID != 0) ||
                !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
-               !HexUpper(CertSHA256, 64) ||
+               !credValid ||
                ActiveMembers < 0 || MaxMembers is not (0 or Deployment.MaxTlsMembers) ||
                (SupportsMembers ? (MaxMembers != Deployment.MaxTlsMembers || ActiveMembers > MaxMembers) : (ActiveMembers != 0 || MaxMembers != 0)) ||
                (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
@@ -89,6 +104,7 @@ public sealed record ServerState
            !HexLower(ID, 32) || !HexLower(Stamp, 32) || !HexLower(SHA256, 64) || !Release(Version) || Recoverable != (State == "recovery") ||
            SNI != "" || CertSHA256 != "" || WanDev != "" || BbrEnabled ||
            SupportsMembers || ActiveMembers != 0 || MaxMembers != 0 || SupportsSubscriptions ||
+           RealityPublicKey != "" || RealityShortID != "" || SupportsReality ||
            (Previous != "" || PreviousHash != "") && (!Release(Previous) || !HexLower(PreviousHash, 64) || PreviousHash == SHA256))
             throw new InputError("服务器记录不完整，未继续操作。");
     }
@@ -151,6 +167,7 @@ public sealed record DeploymentPlan(DeployTarget Target, string Name, string Arc
     public bool CanInstall => Remote.State == "planned";
     public bool CanUpgrade => Remote.Running && !Remote.CanClaim && Remote.SHA256 != ImageHash && Remote.PreviousHash != ImageHash;
     public bool CanRollback => Remote.Recoverable || Remote.PreviousHash != "";
+    public bool CanEnableReality => Target.Mode == "tls" && Remote.Running && !Remote.CanClaim && !Remote.IsReality;
     public override string ToString() => Name + " · " + Architecture + " · " + Remote.State;
 }
 
@@ -301,13 +318,37 @@ public sealed class Deployment
     {
         if (a.Mode != b.Mode) return false;
         if (a.Mode == "tls")
-            return a.Host == b.Host && a.Port == b.Port && a.TlsSni == b.TlsSni &&
-                   a.TlsCertSha256 == b.TlsCertSha256 && a.TlsPskHex == b.TlsPskHex;
+            return a.Host == b.Host && a.Port == b.Port &&
+                   string.Equals(a.TlsSni, b.TlsSni, StringComparison.OrdinalIgnoreCase) &&
+                   a.TlsCertSha256 == b.TlsCertSha256 &&
+                   a.TlsRealityPublicKey == b.TlsRealityPublicKey &&
+                   string.Equals(a.TlsRealityShortId, b.TlsRealityShortId, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(a.TlsPskHex, b.TlsPskHex, StringComparison.OrdinalIgnoreCase);
         return a.Host == b.Host && a.Port == b.Port && a.Address == b.Address &&
                a.PublicKey == b.PublicKey && a.PrivateKey == b.PrivateKey && a.PresharedKey == b.PresharedKey &&
                a.Parameters.Count == b.Parameters.Count && a.Parameters.All(kv => b.Parameters.TryGetValue(kv.Key, out var val) && val == kv.Value);
     }
-    async Task<ServerState> Receive(IRemoteServerLink link, byte[] image, ServerState s, Node? policyDonor, CancellationToken ct)
+
+    static bool MatchesServerTlsIdentity(Node node, ServerState remote)
+    {
+        if (node.Protocol != Protocol.AnyTls ||
+            node.Host != remote.Host ||
+            node.Port != remote.Port ||
+            !string.Equals(node.TlsSni, remote.SNI, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (remote.IsReality)
+        {
+            return node.IsReality &&
+                   node.TlsRealityPublicKey == remote.RealityPublicKey &&
+                   string.Equals(node.TlsRealityShortId, remote.RealityShortID, StringComparison.OrdinalIgnoreCase) &&
+                   (string.IsNullOrEmpty(remote.CertSHA256)
+                       ? string.IsNullOrEmpty(node.TlsCertSha256)
+                       : node.TlsCertSha256 == remote.CertSHA256);
+        }
+        return !node.IsReality && node.TlsCertSha256 == remote.CertSHA256;
+    }
+
+    async Task<ServerState> Receive(IRemoteServerLink link, byte[] image, ServerState s, Node? policyDonor, bool allowInPlaceUpdate, CancellationToken ct)
     {
         if (!s.Running || !s.CanClaim) throw new InputError("服务端没有待取配置，无法重新生成原私钥。");
         var data = await link.Invoke(image, ClaimArgs(link.Target, s.Stamp), ct);
@@ -317,7 +358,10 @@ public sealed class Deployment
             try { text = new UTF8Encoding(false, true).GetString(data); }
             catch (DecoderFallbackException) { throw new InputError("远端返回的配置编码无效，已保留服务器导出。"); }
 
+            var id = Guid.ParseExact(s.ID, "N");
+            Node? existingLocal = storage.TryLoad(id);
             bool hasDonorRules = policyDonor != null && (policyDonor.Apps.Length > 0 || policyDonor.Sites.Length > 0);
+            bool shouldUpdateInPlace = false;
             Node node;
             if (s.Mode == "tls")
             {
@@ -325,18 +369,50 @@ public sealed class Deployment
                 if (imported.Nodes.Length != 1)
                     throw new InputError("AnyTLS 节点凭据与部署计划不一致，已保留服务器导出。");
                 var rawNode = imported.ActiveNode;
-                if (rawNode.Protocol != Protocol.AnyTls || rawNode.Host != s.Host || rawNode.Port != s.Port ||
-                    rawNode.TlsSni != s.SNI || rawNode.TlsCertSha256 != s.CertSHA256)
+                if (!MatchesServerTlsIdentity(rawNode, s))
                     throw new InputError("AnyTLS 节点凭据与部署计划不一致，已保留服务器导出。");
-                var namedNode = rawNode with { Name = $"{s.Host} · AnyTLS" };
-                if (hasDonorRules)
+
+                bool canUpgradeExistingToReality =
+                    existingLocal != null &&
+                    existingLocal.Protocol == Protocol.AnyTls &&
+                    existingLocal.Host == s.Host &&
+                    existingLocal.Port == s.Port &&
+                    (allowInPlaceUpdate || (s.IsReality && !existingLocal.IsReality));
+
+                if (canUpgradeExistingToReality)
                 {
-                    node = namedNode.WithPolicyFrom(policyDonor!);
-                    Validation.Rules(node);
+                    shouldUpdateInPlace = true;
+                    node = existingLocal! with
+                    {
+                        Protocol = Protocol.AnyTls,
+                        Host = rawNode.Host,
+                        Port = rawNode.Port,
+                        TlsSni = rawNode.TlsSni,
+                        TlsCertSha256 = rawNode.IsReality ? "" : rawNode.TlsCertSha256,
+                        TlsRealityPublicKey = rawNode.TlsRealityPublicKey,
+                        TlsRealityShortId = rawNode.TlsRealityShortId,
+                        TlsPskHex = rawNode.TlsPskHex,
+                        TlsMinIdle = rawNode.TlsMinIdle,
+                        TlsMaxIdle = rawNode.TlsMaxIdle,
+                        TlsIdleTimeoutSec = rawNode.TlsIdleTimeoutSec,
+                        TlsPaddingMin = rawNode.TlsPaddingMin,
+                        TlsPaddingMax = rawNode.TlsPaddingMax,
+                        TlsMinServerRev = rawNode.TlsMinServerRev
+                    };
+                    Validation.Check(node);
                 }
                 else
                 {
-                    (node, _, _) = RulePresets.ApplyStarter(namedNode);
+                    var namedNode = rawNode with { Name = $"{s.Host} · AnyTLS" };
+                    if (hasDonorRules)
+                    {
+                        node = namedNode.WithPolicyFrom(policyDonor!);
+                        Validation.Rules(node);
+                    }
+                    else
+                    {
+                        (node, _, _) = RulePresets.ApplyStarter(namedNode);
+                    }
                 }
             }
             else
@@ -354,8 +430,8 @@ public sealed class Deployment
             if (nodeChecker != null) await nodeChecker(node, ct);
             else await new Engine(parts).Check(node, false, ct);
 
-            var id = Guid.ParseExact(s.ID, "N");
-            if (!File.Exists(storage.FileOf(id))) storage.Save(id, node);
+            if (shouldUpdateInPlace || !File.Exists(storage.FileOf(id)))
+                storage.Save(id, node);
             if (!SameIdentity(storage.Load(id), node)) throw new InputError("本机同名标识的节点身份不同，未覆盖。");
             var after = await Execute(link, image, AckArgs(link.Target, s.Stamp, Convert.ToHexStringLower(SHA256.HashData(data))), ct);
             if (after.ID != s.ID || after.CanClaim || !after.Running || after.SHA256 != s.SHA256) throw new InputError("配置已保存在本机，服务器交付确认待复核。");
@@ -395,6 +471,7 @@ public sealed class Deployment
             "collect" => s.Running && s.CanClaim,
             "upgrade" => plan.CanUpgrade,
             "rollback" => plan.CanRollback,
+            "enable-reality" => plan.CanEnableReality,
             "restart" or "uninstall" => s.State is "ready" or "stopped",
             _ => false
         };
@@ -404,10 +481,39 @@ public sealed class Deployment
         if (host != plan.Name || arch != plan.Architecture) throw new InputError("主机身份或架构发生变化，未执行。");
         var image = ReadImage(imageSource(arch), arch);
         if (Convert.ToHexStringLower(SHA256.HashData(image)) != plan.ImageHash) throw new InputError("安装镜像已改变，未执行。");
-        if (operation is "install" or "collect")
+        if (operation is "install" or "collect" or "enable-reality")
         {
             if (nodeChecker == null) parts.Prepare(t.Mode);
             _ = storage.Folder("profiles");
+        }
+        if (operation == "enable-reality")
+        {
+            if (!s.SupportsReality && s.SHA256 != plan.ImageHash)
+            {
+                progress?.Report("正在先升级服务端至 0.9.7（支持 REALITY）…");
+                string prepOp = s.PreviousHash == plan.ImageHash ? "rollback" : "upgrade";
+                var upgraded = await Execute(link, image, OpArgs(t, prepOp, s.Stamp), ct);
+                if (!upgraded.Running || upgraded.SHA256 != plan.ImageHash || upgraded.ID != s.ID ||
+                    upgraded.CanClaim || upgraded.PreviousHash != s.SHA256)
+                    throw new InputError("服务端前置升级状态与预期不符，请重新检查。");
+                s = upgraded;
+            }
+            string effectiveSni = Validation.IsPublicRealitySni(t.EffectiveSni)
+                ? t.EffectiveSni
+                : DeployTarget.DefaultTlsSni;
+            progress?.Report("正在切换服务端为 REALITY 伪装模式并复核 systemd 状态…");
+            var afterReality = await Execute(link, image, ["enable-reality-tls", "--expect", s.Stamp, "--sni", effectiveSni], ct);
+            if (!afterReality.Running || afterReality.ID != s.ID || !afterReality.CanClaim || !afterReality.IsReality ||
+                !string.Equals(afterReality.SNI, effectiveSni, StringComparison.OrdinalIgnoreCase))
+                throw new InputError("REALITY 切换状态与预期不符，请重新检查。");
+            s = afterReality;
+            progress?.Report("正在加密更新本机节点（保留全部分流规则）并回读核对…");
+            try { s = await Receive(link, image, s, policyDonor, allowInPlaceUpdate: true, ct); }
+            catch (Exception ex) when (ex is InputError or IOException or CryptographicException or JsonException or UnauthorizedAccessException)
+            {
+                throw new InputError("服务端已启用 REALITY。本机节点交付待确认，请重新检查并取回节点，勿重装。" + (ex is InputError ? ex.Message : ""));
+            }
+            return s;
         }
         progress?.Report("正在执行并复核 systemd 状态…");
         if (operation != "collect")
@@ -434,7 +540,7 @@ public sealed class Deployment
         if (operation is "install" or "collect")
         {
             progress?.Report("正在加密保存节点并回读核对…");
-            try { s = await Receive(link, image, s, policyDonor, ct); }
+            try { s = await Receive(link, image, s, policyDonor, allowInPlaceUpdate: false, ct); }
             catch (Exception ex) when (ex is InputError or IOException or CryptographicException or JsonException or UnauthorizedAccessException)
             {
                 throw new InputError("服务已安装。节点交付待确认，请重新检查并取回节点，勿重装。" + (ex is InputError ? ex.Message : ""));
@@ -685,11 +791,7 @@ public sealed class Deployment
             if (imported.Nodes.Length != 1)
                 throw new InputError("签发的成员凭据格式无效，已中止回传。");
             var node = imported.ActiveNode;
-            if (node.Protocol != Protocol.AnyTls ||
-                node.Host != plan.Remote.Host ||
-                node.Port != plan.Remote.Port ||
-                node.TlsSni != plan.Remote.SNI ||
-                node.TlsCertSha256 != plan.Remote.CertSHA256 ||
+            if (!MatchesServerTlsIdentity(node, plan.Remote) ||
                 node.TlsPskHex.Length != 64 ||
                 !node.TlsPskHex.All(char.IsAsciiHexDigit) ||
                 !node.TlsPskHex.Any(static c => c != '0'))
@@ -703,11 +805,8 @@ public sealed class Deployment
             else
             {
                 var parsedShare = Subscription.ParseShareUri(shareUri);
-                if (parsedShare.Host != plan.Remote.Host ||
-                    parsedShare.Port != plan.Remote.Port ||
-                    !string.Equals(parsedShare.TlsSni, plan.Remote.SNI, StringComparison.OrdinalIgnoreCase) ||
-                    parsedShare.TlsCertSha256 != plan.Remote.CertSHA256 ||
-                    parsedShare.TlsPskHex != node.TlsPskHex)
+                if (!MatchesServerTlsIdentity(parsedShare, plan.Remote) ||
+                    !string.Equals(parsedShare.TlsPskHex, node.TlsPskHex, StringComparison.OrdinalIgnoreCase))
                     throw new InputError("签发的分享链接与当前服务器身份不一致，已中止回传。");
             }
 
@@ -726,10 +825,15 @@ public sealed class Deployment
     static string ValidateServerSubUri(string subUri, ServerState remote)
     {
         var parsedSub = Subscription.ParseSubUri(subUri);
+        bool authMatch = remote.IsReality
+            ? (parsedSub.IsReality &&
+               parsedSub.RealityPublicKey == remote.RealityPublicKey &&
+               string.Equals(parsedSub.RealityShortId, remote.RealityShortID, StringComparison.OrdinalIgnoreCase))
+            : (!parsedSub.IsReality && parsedSub.CertSha256 == remote.CertSHA256);
         if (parsedSub.Host != remote.Host ||
             parsedSub.Port != remote.Port ||
             !string.Equals(parsedSub.Sni, remote.SNI, StringComparison.OrdinalIgnoreCase) ||
-            parsedSub.CertSha256 != remote.CertSHA256)
+            !authMatch)
             throw new InputError("签发的订阅链接与当前服务器身份不一致，已中止回传。");
         return parsedSub.CanonicalUri;
     }

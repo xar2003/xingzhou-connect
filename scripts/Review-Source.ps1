@@ -27,9 +27,9 @@ try{
     foreach($required in @('engine/go.mod','engine/go.sum','engine/cmd/xz-server/main.go','engine/cmd/xz-server/install_linux.go',
         'engine/cmd/xz-server/service.go','engine/cmd/xz-server/managed.go','engine/cmd/xz-server/managed_test.go',
         'engine/cmd/xz-server/files_linux.go','engine/cmd/xz-server/lifecycle_linux.go','engine/cmd/xz-server/install_other.go','engine/cmd/xz-server/main_test.go',
-        'engine/cmd/xz-server/tls_linux.go','engine/cmd/xz-server/tls_other.go','engine/cmd/xz-server/tls_service.go',
+        'engine/cmd/xz-server/tls_linux.go','engine/cmd/xz-server/tls_reality_linux.go','engine/cmd/xz-server/tls_other.go','engine/cmd/xz-server/tls_service.go',
         'engine/cmd/xz-server/tls_members.go','engine/cmd/xz-server/tls_members_linux.go','engine/cmd/xz-server/tls_members_other.go','engine/cmd/xz-server/tls_members_test.go',
-        'engine/internal/tdtls/protocol.go','engine/internal/tdtls/client.go','engine/internal/tdtls/server.go','engine/internal/tdtls/genconfig.go','engine/internal/tdtls/telem.go',
+        'engine/internal/tdtls/protocol.go','engine/internal/tdtls/reality.go','engine/internal/tdtls/reality_test.go','engine/internal/tdtls/padding.go','engine/internal/tdtls/client.go','engine/internal/tdtls/server.go','engine/internal/tdtls/genconfig.go','engine/internal/tdtls/telem.go',
         'engine/internal/tdtls/members.go','engine/internal/tdtls/members_test.go','engine/internal/tdtls/subscription.go','engine/internal/tdtls/subscription_test.go',
         'engine/main.go','engine/entry.go','engine/tls.go','engine/tracker.go','engine/telemetry_ipc.go','engine/geosite_cn.go','engine/data/geosite-cn.srs','third_party/geosite-cn-LICENSE.txt',
         'engine/internal/gateway/gateway.go','engine/internal/udpbind/bind.go','src/Xingzhou.Desktop/App.xaml',
@@ -37,7 +37,7 @@ try{
         'validation/Windows/Xingzhou.Lab.csproj','validation/Core/Xingzhou.LabCore.csproj','validation/Core/LabGuard.cs',
         'src/Xingzhou.Core/Deployment.cs','src/Xingzhou.Core/ServerLink.cs','src/Xingzhou.Core/Subscription.cs','src/Xingzhou.Core/StorageCleaner.cs','src/Xingzhou.Desktop/ServerPage.cs','src/Xingzhou.Desktop/AppCatalog.cs',
         'src/Xingzhou.Core/FailoverSupervisor.cs','src/Xingzhou.Core/HealthJournal.cs','src/Xingzhou.Core/TelemetryClient.cs','src/Xingzhou.Core/DiagnosticReport.cs',
-        'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Core/NodeSwitchPolicy.cs','src/Xingzhou.Desktop/UpdateDialog.cs','src/Xingzhou.Desktop/MemberDialogs.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs','tests/CoreV070Tests.cs','tests/CoreV071Tests.cs','tests/CoreV072Tests.cs','tests/CoreV080Tests.cs','tests/CoreV096Tests.cs',
+        'src/Xingzhou.Core/RulePresets.cs','src/Xingzhou.Core/Updater.cs','src/Xingzhou.Core/NodeSwitchPolicy.cs','src/Xingzhou.Desktop/UpdateDialog.cs','src/Xingzhou.Desktop/MemberDialogs.cs','scripts/Sign-Release.ps1','validation/ServiceUi/ServiceUi.csproj','validation/ServiceUi/ServiceUi.cs','tests/ServiceLab.cs','tests/CoreV030Tests.cs','tests/CoreV040Tests.cs','tests/CoreV041Tests.cs','tests/CoreV050Tests.cs','tests/CoreV060Tests.cs','tests/CoreV070Tests.cs','tests/CoreV071Tests.cs','tests/CoreV072Tests.cs','tests/CoreV080Tests.cs','tests/CoreV096Tests.cs','tests/CoreV097Tests.cs',
         'src/Xingzhou.Core/Engine.cs','assets/sail.ico','browser/manifest.json','scripts/Build.ps1','tests/Program.cs','LICENSE','README.md','README_EN.md','START.md','docs/PRIVACY.md','.github/workflows/build.yml')){
         if($files -cnotcontains $required){throw "Incomplete source tree. Missing $required"}
     }

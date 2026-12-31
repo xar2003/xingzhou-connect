@@ -50,6 +50,11 @@ public partial class Shell
             }
             items.Add(Gap(5));
             items.Add(MiniBadge(ShortProtoTag(n.Protocol), Muted, "#EDF2F4"));
+            if (n.IsReality)
+            {
+                items.Add(Gap(4));
+                items.Add(MiniBadge("REALITY", "#0E6F5E", "#E2F4EE"));
+            }
             if (!isLiveSecondary && n.Protocol == Protocol.AnyTls && n.SecondaryNodeId is Guid sid && sid != id &&
                 nodes.TryGetValue(sid, out var sec) && sec.Protocol == Protocol.AnyTls)
             {
@@ -164,9 +169,19 @@ public partial class Shell
         }
         dns.TextChanged += (_, _) => RefreshPrivateDnsWarning();
 
-        // AnyTLS (TD-TLS-1 · BBR) controls — PSK uses PasswordBox and is never logged.
-        var tlsSni = Input(template.TlsSni, 253);
+        // AnyTLS (TD-TLS-1 · REALITY / Pin-TLS · BBR) controls — PSK uses PasswordBox and is never logged.
+        bool tlsUseReality = template.IsReality || (adding && string.IsNullOrWhiteSpace(template.TlsCertSha256));
+        string initialEditorTlsSni = !string.IsNullOrWhiteSpace(template.TlsSni)
+            ? template.TlsSni
+            : (tlsUseReality ? DeployTarget.DefaultTlsSni : "");
+        var tlsSni = Input(initialEditorTlsSni, 253);
+        AutomationProperties.SetName(tlsSni, "SNI 域名");
         var tlsCertSha256 = Input(template.TlsCertSha256, 64);
+        AutomationProperties.SetName(tlsCertSha256, "证书 SHA-256 钉扎（64 位大写十六进制）");
+        var tlsRealityPub = Input(template.TlsRealityPublicKey, 43);
+        AutomationProperties.SetName(tlsRealityPub, "REALITY 公钥");
+        var tlsRealitySid = Input(template.TlsRealityShortId, 16);
+        AutomationProperties.SetName(tlsRealitySid, "REALITY ShortID");
         var tlsPsk = new PasswordBox { Password = template.TlsPskHex, MaxLength = 64 };
         var tlsMinIdle = Input(template.TlsMinIdle.ToString(CultureInfo.InvariantCulture), 2);
         var tlsMaxIdle = Input(template.TlsMaxIdle.ToString(CultureInfo.InvariantCulture), 2);
@@ -368,7 +383,7 @@ public partial class Shell
             bool tls = mode == Protocol.AnyTls;
             info.Text = mode switch
             {
-                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · BBR 会话池)：支持 TCP + UDP 转发、双出口协同分流与隧道 TLS 853 DNS，可导入 1.8.0 / 0.9.6 服务端 tls-nodes.json、专属订阅或一行分享码。",
+                Protocol.AnyTls => "AnyTLS (TD-TLS-1 · REALITY 防阻断伪装 + 首包分片填充 + BBR 会话池)：支持 TCP + UDP 转发、双出口协同分流与隧道 TLS 853 DNS，主动探测透明回落真实公网大站，亦兼容传统证书钉扎节点。",
                 Protocol.WireGuard => "适合日常连接。需要 WireGuard 对端，隧道内走 TCP 53 解析。",
                 Protocol.AmneziaWG => "使用服务器提供的 AmneziaWG 混淆参数，支持 i1–i5 CPS 参数。",
                 _ => "仅在 UDP 不可用时使用，游戏、通话等 UDP 流量将被阻断。"
@@ -376,6 +391,76 @@ public partial class Shell
             info.Foreground = BrushOf(tcp ? Warning : Muted);
             if (tls)
             {
+                var tlsModeBtnReality = new Button
+                {
+                    Content = "REALITY 防阻断伪装（推荐 · 免证书）",
+                    MinHeight = 31,
+                    Padding = new Thickness(12, 3, 12, 3),
+                    FontSize = 12.6,
+                    HorizontalContentAlignment = HorizontalAlignment.Center
+                };
+                AutomationProperties.SetName(tlsModeBtnReality, "REALITY 防阻断伪装（推荐）");
+
+                var tlsModeBtnLegacy = new Button
+                {
+                    Content = "传统证书钉扎（兼容旧版）",
+                    MinHeight = 31,
+                    Padding = new Thickness(12, 3, 12, 3),
+                    FontSize = 12.6,
+                    HorizontalContentAlignment = HorizontalAlignment.Center
+                };
+                AutomationProperties.SetName(tlsModeBtnLegacy, "传统证书钉扎（兼容旧版）");
+
+                var tlsModeGrid = new Grid();
+                tlsModeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
+                tlsModeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+                tlsModeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(tlsModeBtnReality, 0);
+                Grid.SetColumn(tlsModeBtnLegacy, 2);
+                tlsModeGrid.Children.Add(tlsModeBtnReality);
+                tlsModeGrid.Children.Add(tlsModeBtnLegacy);
+
+                var tlsModeBar = new Border
+                {
+                    Background = BrushOf("#EFF5F6"),
+                    BorderBrush = BrushOf("#DCE6E8"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(3),
+                    Margin = new Thickness(0, 0, 0, 10),
+                    Child = tlsModeGrid
+                };
+
+                Button SniPresetChip(string domain)
+                {
+                    var chip = SmallBtn(domain, () =>
+                    {
+                        tlsSni.Text = domain;
+                        tlsSni.CaretIndex = tlsSni.Text.Length;
+                        tlsSni.Focus();
+                    });
+                    chip.MinHeight = 25;
+                    chip.Padding = new Thickness(9, 1, 9, 1);
+                    chip.FontSize = 11.6;
+                    AutomationProperties.SetName(chip, "SNI 快捷填入 " + domain);
+                    return chip;
+                }
+                var sniChipsRow = Row(
+                    Label("常用伪装大站：", 11.8, Muted),
+                    Gap(4),
+                    SniPresetChip("www.apple.com"),
+                    Gap(6),
+                    SniPresetChip("learn.microsoft.com"),
+                    Gap(6),
+                    SniPresetChip("www.icloud.com"));
+                sniChipsRow.Margin = new Thickness(0, 6, 0, 0);
+
+                var realityFieldsRow = Pair(
+                    Field("REALITY 公钥（43 位 Base64Url）", tlsRealityPub),
+                    Field("ShortID（1–16 位十六进制）", tlsRealitySid),
+                    1.65);
+                var legacyCertField = Field("证书 SHA-256 钉扎（64 位大写十六进制）", tlsCertSha256);
+
                 var shareHost = new StackPanel();
                 void RenderShareAndSubStrip()
                 {
@@ -391,7 +476,9 @@ public partial class Shell
                             Port = Validation.Number(port.Text.Trim(), 1, 65535, "端口"),
                             DNS = "1.1.1.1",
                             TlsSni = tlsSni.Text.Trim().ToLowerInvariant(),
-                            TlsCertSha256 = tlsCertSha256.Text.Trim().ToUpperInvariant(),
+                            TlsCertSha256 = tlsUseReality ? "" : tlsCertSha256.Text.Trim().ToUpperInvariant(),
+                            TlsRealityPublicKey = tlsUseReality ? tlsRealityPub.Text.Trim() : "",
+                            TlsRealityShortId = tlsUseReality ? tlsRealitySid.Text.Trim().ToLowerInvariant() : "",
                             TlsPskHex = tlsPsk.Password.Trim(),
                             TlsMinIdle = Validation.Number(tlsMinIdle.Text.Trim(), 0, 16, "最小空闲会话"),
                             TlsMaxIdle = Validation.Number(tlsMaxIdle.Text.Trim(), 1, 32, "最大空闲会话"),
@@ -402,11 +489,14 @@ public partial class Shell
                         };
                         Validation.Check(candidate);
                         string share = Subscription.BuildShareUri(candidate);
+                        string compatTip = candidate.IsReality
+                            ? "已复制 REALITY 离线一行分享码（兼容 0.9.7+ 客户端）。60 秒后仅在剪贴板未被覆盖时自动清空。"
+                            : "已复制离线一行分享码（兼容 0.7.0+ 客户端）。60 秒后仅在剪贴板未被覆盖时自动清空。";
                         editorClipboard.Copy(
                             share,
                             copyShareBtn,
                             "复制一行分享码",
-                            "已复制离线一行分享码（兼容 0.7.0+ 客户端）。60 秒后仅在剪贴板未被覆盖时自动清空。",
+                            compatTip,
                             () => !windowClosed && page == 1,
                             (msg, err) => Say(msg, err),
                             countdownPrefix: "已复制");
@@ -460,6 +550,9 @@ public partial class Shell
                     }
                     else
                     {
+                        string shareNote = tlsUseReality
+                            ? "可复制 REALITY 离线一行分享码（兼容 0.9.7+ 客户端；含连接凭据，请仅发给信任设备）。"
+                            : "可复制离线一行分享码（兼容 0.7.0+ 客户端；含连接凭据，请仅发给信任设备）。";
                         var strip = new Border
                         {
                             Background = BrushOf("#F7FAFB"),
@@ -469,17 +562,52 @@ public partial class Shell
                             Padding = new Thickness(12, 8, 12, 8),
                             Margin = new Thickness(0, 12, 0, 0),
                             Child = Apart(
-                                Label("可复制离线一行分享码（兼容 0.7.0+ 客户端；含连接凭据，请仅发给信任设备）。", 12, Muted),
+                                Label(shareNote, 12, Muted),
                                 copyShareBtn)
                         };
                         shareHost.Children.Add(strip);
                     }
                 }
-                RenderShareAndSubStrip();
 
-                section.Children.Add(Pair(Field("SNI 域名", tlsSni), Field("预共享密钥（64 位十六进制）", tlsPsk)));
-                section.Children.Add(Gap(0, 14));
-                section.Children.Add(Field("证书 SHA-256 钉扎（64 位大写十六进制）", tlsCertSha256));
+                void RefreshTlsSecurityMode()
+                {
+                    tlsModeBtnReality.Background = BrushOf(tlsUseReality ? "#FFFFFF" : "#EFF5F6");
+                    tlsModeBtnReality.BorderBrush = BrushOf(tlsUseReality ? "#BFDCD3" : "#EFF5F6");
+                    tlsModeBtnReality.Foreground = BrushOf(tlsUseReality ? Green : Muted);
+                    tlsModeBtnReality.FontWeight = tlsUseReality ? FontWeights.SemiBold : FontWeights.Normal;
+
+                    tlsModeBtnLegacy.Background = BrushOf(!tlsUseReality ? "#FFFFFF" : "#EFF5F6");
+                    tlsModeBtnLegacy.BorderBrush = BrushOf(!tlsUseReality ? "#BFDCD3" : "#EFF5F6");
+                    tlsModeBtnLegacy.Foreground = BrushOf(!tlsUseReality ? Green : Muted);
+                    tlsModeBtnLegacy.FontWeight = !tlsUseReality ? FontWeights.SemiBold : FontWeights.Normal;
+
+                    sniChipsRow.Visibility = tlsUseReality ? Visibility.Visible : Visibility.Collapsed;
+                    realityFieldsRow.Visibility = tlsUseReality ? Visibility.Visible : Visibility.Collapsed;
+                    legacyCertField.Visibility = tlsUseReality ? Visibility.Collapsed : Visibility.Visible;
+                    RenderShareAndSubStrip();
+                }
+
+                tlsModeBtnReality.Click += (_, _) =>
+                {
+                    if (tlsUseReality) return;
+                    tlsUseReality = true;
+                    if (string.IsNullOrWhiteSpace(tlsSni.Text) || !Validation.IsPublicRealitySni(tlsSni.Text))
+                        tlsSni.Text = DeployTarget.DefaultTlsSni;
+                    RefreshTlsSecurityMode();
+                };
+                tlsModeBtnLegacy.Click += (_, _) =>
+                {
+                    if (!tlsUseReality) return;
+                    tlsUseReality = false;
+                    RefreshTlsSecurityMode();
+                };
+
+                section.Children.Add(tlsModeBar);
+                section.Children.Add(Pair(Field("SNI 域名（伪装目标）", tlsSni), Field("预共享密钥（64 位十六进制）", tlsPsk)));
+                section.Children.Add(sniChipsRow);
+                section.Children.Add(Gap(0, 12));
+                section.Children.Add(realityFieldsRow);
+                section.Children.Add(legacyCertField);
                 section.Children.Add(shareHost);
                 section.Children.Add(Gap(0, 12));
                 var tlsOpt = Stack(
@@ -489,9 +617,10 @@ public partial class Shell
                     Gap(0, 12),
                     Pair(Field("最小填充字节 (0–1024)", tlsPadMin), Field("最大填充字节 (0–1024)", tlsPadMax)),
                     Gap(0, 8),
-                    Label("AnyTLS 自动使用隧道内加密 TLS 853 DNS，支持 TCP 与 UDP 转发，密钥仅经 Windows DPAPI 加密保存且绝不写入日志。", 12, Muted));
+                    Label("AnyTLS 自动启用首 8 包内层握手随机分片与合并填充（消除 TLS-in-TLS 长度特征），使用隧道内 TLS 853 DNS，密钥仅经 Windows DPAPI 加密保存且绝不写入日志。", 12, Muted));
                 tlsOpt.Margin = new Thickness(0, 12, 0, 0);
                 section.Children.Add(new Expander { Header = "会话池与填充参数（默认推荐值）", Content = tlsOpt, IsExpanded = false });
+                RefreshTlsSecurityMode();
             }
             else if (tcp)
             {
@@ -548,7 +677,7 @@ public partial class Shell
             var chosen = type;
             var badge = chosen switch
             {
-                Protocol.AnyTls => Badge("BBR 会话池"),
+                Protocol.AnyTls => Badge("REALITY · BBR"),
                 Protocol.WireGuard => Badge("推荐"),
                 Protocol.AmneziaWG => Badge("UDP", Muted, "#F1F5F7"),
                 _ => Badge("不推荐", Warning, "#FFF2DA")
@@ -737,7 +866,9 @@ public partial class Shell
                 SSHKey = tcp ? ssh : "",
                 TcpConfirmed = tcp && allow.IsChecked == true,
                 TlsSni = tls ? tlsSni.Text.Trim().ToLowerInvariant() : "",
-                TlsCertSha256 = tls ? tlsCertSha256.Text.Trim().ToUpperInvariant() : "",
+                TlsCertSha256 = tls && !tlsUseReality ? tlsCertSha256.Text.Trim().ToUpperInvariant() : "",
+                TlsRealityPublicKey = tls && tlsUseReality ? tlsRealityPub.Text.Trim() : "",
+                TlsRealityShortId = tls && tlsUseReality ? tlsRealitySid.Text.Trim().ToLowerInvariant() : "",
                 TlsPskHex = tls ? tlsPsk.Password.Trim() : "",
                 TlsMinIdle = tls ? Validation.Number(tlsMinIdle.Text.Trim(), 0, 16, "最小空闲会话") : 3,
                 TlsMaxIdle = tls ? Validation.Number(tlsMaxIdle.Text.Trim(), 1, 32, "最大空闲会话") : 8,

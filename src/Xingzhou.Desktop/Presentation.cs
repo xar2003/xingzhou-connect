@@ -41,6 +41,11 @@ public partial class Shell
             Address = "10.99.0.2",
             DNS = "1.1.1.1"
         };
+        const string previewRealityPubA = "mW8rK4xQ2pL9vN7tF3cH6jD1sG5yB0zA8eU4iO2wR6k";
+        const string previewRealitySidA = "a1b2c3d4e5f60718";
+        const string previewRealityPubB = "qP5nM2vX9cL4kR7wT1yH8jF3dS6gB0zA5eU9iO3wK2m";
+        const string previewRealitySidB = "9f8e7d6c5b4a3210";
+
         Guid secondaryId = Guid.NewGuid();
         nodes[secondaryId] = new Node
         {
@@ -49,8 +54,9 @@ public partial class Shell
             ExitRoleLabel = "高速常规",
             Host = "198.51.100.88",
             Port = 443,
-            TlsSni = "jp-fast.example.org",
-            TlsCertSha256 = new string('B', 64),
+            TlsSni = "learn.microsoft.com",
+            TlsRealityPublicKey = previewRealityPubB,
+            TlsRealityShortId = previewRealitySidB,
             TlsPskHex = new string('c', 64),
             TlsMinIdle = 3,
             TlsMaxIdle = 8,
@@ -66,8 +72,9 @@ public partial class Shell
             Protocol = Protocol.AnyTls,
             Host = "192.0.2.45",
             Port = 443,
-            TlsSni = "edge.example.org",
-            TlsCertSha256 = new string('A', 64),
+            TlsSni = DeployTarget.DefaultTlsSni,
+            TlsRealityPublicKey = previewRealityPubA,
+            TlsRealityShortId = previewRealitySidA,
             TlsPskHex = new string('b', 64),
             TlsMinIdle = 3,
             TlsMaxIdle = 8,
@@ -75,9 +82,9 @@ public partial class Shell
             TlsPaddingMin = 16,
             TlsPaddingMax = 256,
             TlsMinServerRev = "1.8.0-M1",
-            SubscriptionUri = Subscription.BuildSubUri("192.0.2.45", 443, "edge.example.org", new string('A', 64), string.Concat(Enumerable.Repeat("d4e5", 16)), "示例节点 · AnyTLS"),
+            SubscriptionUri = Subscription.BuildRealitySubUri("192.0.2.45", 443, DeployTarget.DefaultTlsSni, previewRealityPubA, previewRealitySidA, string.Concat(Enumerable.Repeat("d4e5", 16)), "示例节点 · AnyTLS"),
             SubscriptionMemberId = "m_7a9c4e1b203f",
-            SubscriptionSyncedUtc = "2026-12-30T04:15:00Z",
+            SubscriptionSyncedUtc = "2026-12-31T01:15:00Z",
             BackupNodeId = backupId,
             AutoFailover = true,
             Apps =
@@ -99,22 +106,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.9.7",
-            PublishedUtc: "2026-12-30T11:00:00Z",
-            AssetName: "Xingzhou-Connect-0.9.7.zip",
-            AssetSize: 55_120_640,
+            Version: "0.9.8",
+            PublishedUtc: "2026-12-31T02:00:00Z",
+            AssetName: "Xingzhou-Connect-0.9.8.zip",
+            AssetSize: 55_320_640,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
             MinClientVersion: "0.9.0",
             Notes:
             [
-                "优化双出口协同分流下主/副 AnyTLS 会话池 10 秒自愈复位体验",
-                "支持首页与节点设置热选主/副出口并自动平滑重连，连接中不断连部署第二台服务器",
-                "修复托盘恢复窗口时的偶发 DPI 缩放抖动"
+                "默认启用 XTLS REALITY 防阻断伪装（免域名免证书，主动探测透明回落真实公网大站）",
+                "新增 AnyTLS 首 8 包内层握手随机分片与合并填充，消除 TLS-in-TLS 长度指纹",
+                "物理网卡直连复核精确识别「端口疑似阻断 (PORT_BLOCKED)」，支持旧服务端一键原地升级 REALITY"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.9.6",
+            CurrentVersion: "0.9.7",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -225,8 +232,9 @@ public partial class Shell
             SecondaryNodeId = secondaryId,
             Host = "192.0.2.45",
             Port = 443,
-            TlsSni = "us-res.example.org",
-            TlsCertSha256 = new string('A', 64),
+            TlsSni = DeployTarget.DefaultTlsSni,
+            TlsRealityPublicKey = previewRealityPubA,
+            TlsRealityShortId = previewRealitySidA,
             TlsPskHex = new string('b', 64),
             TlsMinIdle = 3,
             TlsMaxIdle = 8,
@@ -371,13 +379,17 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.9.6",
+            Version = "0.9.7",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
             SNI = DeployTarget.DefaultTlsSni,
             WanDev = "enp1s0",
-            BbrEnabled = true
+            BbrEnabled = true,
+            SupportsMembers = true,
+            MaxMembers = Deployment.MaxTlsMembers,
+            SupportsSubscriptions = true,
+            SupportsReality = true
         };
         previewDeployment = new DeploymentPlan(tlsTarget, "example-gateway", "arm64", new string('a', 64), tlsPlanned);
         previewBootstrapResult = new SshBootstrapResult(
@@ -410,11 +422,14 @@ public partial class Shell
             Active = true,
             Enabled = true,
             SHA256 = new string('a', 64),
-            CertSHA256 = new string('C', 64),
-            Previous = "0.9.0",
+            CertSHA256 = "",
+            RealityPublicKey = previewRealityPubA,
+            RealityShortID = previewRealitySidA,
+            Previous = "0.9.6",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
             SupportsSubscriptions = true,
+            SupportsReality = true,
             ActiveMembers = 2,
             MaxMembers = Deployment.MaxTlsMembers
         };
@@ -428,8 +443,8 @@ public partial class Shell
             UsedPhysicalUplink: true,
             ServerCertPrefix: new string('C', 16),
             CertMatched: true,
-            Summary: "国内直连 TLS 畅通，证书指纹完全匹配（TCP 24 ms · TLS 51 ms）",
-            Detail: "经物理网卡直连完成 TLS 握手，证书指纹完全一致。");
+            Summary: "国内直连 REALITY 伪装验证通过（真实公网 CA 证书 · TCP 24 ms · TLS 51 ms）",
+            Detail: "经物理网卡直连完成 TLS 1.3 握手，回落证书通过公网 CA 与伪装域名校验。");
         previewMemberList = new TlsMemberListResult(
             Stamp: new string('d', 32),
             MaxMembers: Deployment.MaxTlsMembers,
@@ -498,7 +513,8 @@ public partial class Shell
             "    \"server\": \"192.0.2.45\",\n" +
             "    \"port\": 443,\n" +
             "    \"sni\": \"" + DeployTarget.DefaultTlsSni + "\",\n" +
-            "    \"cert_sha256\": \"" + new string('C', 64) + "\",\n" +
+            "    \"reality_public_key\": \"" + previewRealityPubA + "\",\n" +
+            "    \"reality_short_id\": \"" + previewRealitySidA + "\",\n" +
             "    \"psk_hex\": \"" + string.Concat(Enumerable.Repeat("a1b2", 16)) + "\"\n" +
             "  }]\n" +
             "}";
@@ -510,7 +526,7 @@ public partial class Shell
                 Label: "同学-笔记本",
                 Status: "active",
                 IsOwner: false,
-                CreatedUtc: "2026-12-27T03:05:12Z",
+                CreatedUtc: "2026-12-31T01:05:12Z",
                 RevokedUtc: "",
                 ActiveSessions: 0,
                 LastSeenUtc: "",
@@ -525,10 +541,11 @@ public partial class Shell
                 Port = 443,
                 DNS = "1.1.1.1",
                 TlsSni = DeployTarget.DefaultTlsSni,
-                TlsCertSha256 = new string('C', 64),
+                TlsRealityPublicKey = previewRealityPubA,
+                TlsRealityShortId = previewRealitySidA,
                 TlsPskHex = string.Concat(Enumerable.Repeat("a1b2", 16))
             }),
-            SubUri: Subscription.BuildSubUri("192.0.2.45", 443, DeployTarget.DefaultTlsSni, new string('C', 64), string.Concat(Enumerable.Repeat("d4e5", 16)), "同学-笔记本"));
+            SubUri: Subscription.BuildRealitySubUri("192.0.2.45", 443, DeployTarget.DefaultTlsSni, previewRealityPubA, previewRealitySidA, string.Concat(Enumerable.Repeat("d4e5", 16)), "同学-笔记本"));
         TitleBlock.Text = "一次性交付凭据";
         Tools.Children.Clear();
         Buttons.Children.Clear();
@@ -556,7 +573,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.9.6", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.9.7", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with

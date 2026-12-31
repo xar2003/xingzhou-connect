@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/xar2003/xingzhou-connect/engine/internal/tdtls"
 )
 
 const (
@@ -31,7 +33,11 @@ const (
 	tlsPSKPath      = tlsConfigDir + "/psk.hex"
 	tlsClientPath   = tlsConfigDir + "/tls-nodes.json"
 	tlsMembersPath  = tlsConfigDir + "/members.json"
+	tlsRealityPath  = tlsConfigDir + "/reality.json"
 	tlsCtrlSockPath = "/run/" + tlsTitle + "/ctrl.sock"
+	// DefaultRealitySNI is a real public TLS 1.3 + HTTP/2 site used as the
+	// REALITY camouflage target when no valid public SNI is supplied.
+	DefaultRealitySNI = "www.apple.com"
 )
 
 var (
@@ -43,12 +49,64 @@ var (
 )
 
 type tlsInstallOpts struct {
-	Host   netip.Addr
-	Port   uint16
-	SNI    string
-	WanDev string
-	NodeID string
-	Label  string
+	Host    netip.Addr
+	Port    uint16
+	SNI     string
+	WanDev  string
+	NodeID  string
+	Label   string
+	Reality bool
+}
+
+// fakeRealitySNI reports whether host is a private/non-public name that must
+// never be used as a REALITY camouflage target.
+func fakeRealitySNI(host string) bool {
+	lower := strings.ToLower(strings.TrimSpace(host))
+	if lower == "" || !tlsHostRE.MatchString(lower) {
+		return true
+	}
+	for _, suffix := range []string{".internal", ".local", ".localhost", ".lan", ".home.arpa", ".invalid", ".test", ".example"} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// realitySNIOrDefault returns host when it is a public hostname, otherwise the
+// default REALITY camouflage target.
+func realitySNIOrDefault(host string) string {
+	if fakeRealitySNI(host) {
+		return DefaultRealitySNI
+	}
+	return strings.ToLower(strings.TrimSpace(host))
+}
+
+// versionAtLeast compares dotted numeric release prefixes (e.g. 0.9.7).
+func versionAtLeast(v, min string) bool {
+	parse := func(s string) [3]int {
+		var out [3]int
+		parts := strings.SplitN(s, ".", 4)
+		for i := 0; i < 3 && i < len(parts); i++ {
+			digits := parts[i]
+			for j := 0; j < len(digits); j++ {
+				if digits[j] < '0' || digits[j] > '9' {
+					digits = digits[:j]
+					break
+				}
+			}
+			n, _ := strconv.Atoi(digits)
+			out[i] = n
+		}
+		return out
+	}
+	a, b := parse(v), parse(min)
+	for i := 0; i < 3; i++ {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return true
 }
 
 func validTLSHost(ip netip.Addr) bool {
@@ -68,12 +126,13 @@ func parseTLSInstall(args []string) (tlsInstallOpts, error) {
 	fs.SetOutput(io.Discard)
 	hostStr := fs.String("host", "", "server IPv4")
 	portVal := fs.Int("port", 443, "TCP listen port (cannot be 22)")
-	sni := fs.String("sni", "node-01.xingzhou.internal", "TLS SNI hostname")
+	sni := fs.String("sni", DefaultRealitySNI, "TLS SNI hostname (REALITY camouflage target)")
 	wanDev := fs.String("wan-dev", "auto", "WAN device for fq telemetry (auto or interface name)")
 	nodeID := fs.String("node-id", "node-01", "node id")
 	label := fs.String("label", "Xingzhou Node 01 (TD-TLS-1)", "node display label")
+	reality := fs.Bool("reality", true, "deploy XTLS REALITY camouflage (default) instead of legacy pinned self-signed TLS")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return o, errors.New("usage: xz-server plan-tls|install-tls --host IPv4 [--port 443 --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL]")
+		return o, errors.New("usage: xz-server plan-tls|install-tls --host IPv4 [--port 443 --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL --reality=true|false]")
 	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(*hostStr))
 	if err != nil || !validTLSHost(ip) {
@@ -100,11 +159,37 @@ func parseTLSInstall(args []string) (tlsInstallOpts, error) {
 	}
 	o.Host = ip
 	o.Port = uint16(*portVal)
+	o.Reality = *reality
+	if o.Reality {
+		cleanSNI = realitySNIOrDefault(cleanSNI)
+	}
 	o.SNI = cleanSNI
 	o.WanDev = cleanDev
 	o.NodeID = cleanID
 	o.Label = cleanLabel
 	return o, nil
+}
+
+// parseEnableReality parses `enable-reality-tls --expect STAMP [--sni HOST]`.
+func parseEnableReality(a []string) (string, string, error) {
+	if len(a) != 3 && len(a) != 5 {
+		return "", "", usage
+	}
+	if a[0] != "enable-reality-tls" || a[1] != "--expect" || !hexID.MatchString(a[2]) {
+		return "", "", usage
+	}
+	sni := DefaultRealitySNI
+	if len(a) == 5 {
+		if a[3] != "--sni" {
+			return "", "", usage
+		}
+		clean := strings.ToLower(strings.TrimSpace(a[4]))
+		if len(clean) > 253 || fakeRealitySNI(clean) {
+			return "", "", errors.New("INVALID_REALITY_SNI: use a real public TLS 1.3 hostname such as www.apple.com")
+		}
+		sni = clean
+	}
+	return a[2], sni, nil
 }
 
 func parseTLSChange(a []string) (string, string, error) {
@@ -235,6 +320,13 @@ WantedBy=multi-user.target
 `, tlsCertPath, tlsKeyPath, tlsPSKPath, tlsMembersPath, tlsServiceBin, port, wanDev, tlsCtrlSockPath, caps, caps)
 }
 
+// renderTLSUnitV3 (0.9.7) adds the REALITY credential to the hardened v2 unit.
+func renderTLSUnitV3(port uint16, wanDev string) string {
+	v2 := renderTLSUnit(port, wanDev)
+	anchor := "LoadCredential=members.json:" + tlsMembersPath + "\n"
+	return strings.Replace(v2, anchor, anchor+"LoadCredential=reality.json:"+tlsRealityPath+"\n", 1)
+}
+
 // Verify live process privilege restrictions for xingzhou-tls.service.
 // Privileged ports (< 1024) allow CAP_NET_BIND_SERVICE (bit 10) and nothing else;
 // unprivileged ports (>= 1024) require strictly zero effective capabilities.
@@ -323,7 +415,12 @@ type tlsRegistry struct {
 	MembersHash       string `json:",omitempty"`
 	PreviousUnitHash  string `json:",omitempty"`
 	PendingUnitHash   string `json:",omitempty"`
+	RealityHash       string `json:",omitempty"`
+	RealityPublicKey  string `json:",omitempty"`
+	RealityShortID    string `json:",omitempty"`
 }
+
+func (m tlsRegistry) isReality() bool { return m.RealityHash != "" }
 
 func (m tlsRegistry) stamp() string {
 	raw, _ := json.Marshal(m)
@@ -331,10 +428,19 @@ func (m tlsRegistry) stamp() string {
 }
 
 func (m tlsRegistry) expectedUnitHash() string {
+	if m.isReality() {
+		return digest([]byte(renderTLSUnitV3(m.Port, m.WanDev)))
+	}
 	return digest([]byte(renderTLSUnit(m.Port, m.WanDev)))
 }
 
 func (m tlsRegistry) unitBodyForHash(hash string) (string, bool) {
+	if m.isReality() {
+		v3 := renderTLSUnitV3(m.Port, m.WanDev)
+		if digest([]byte(v3)) == hash {
+			return v3, true
+		}
+	}
 	v2 := renderTLSUnit(m.Port, m.WanDev)
 	if digest([]byte(v2)) == hash {
 		return v2, true
@@ -352,6 +458,15 @@ func (m tlsRegistry) isV1UnitHash(hash string) bool {
 
 func (m tlsRegistry) isV2UnitHash(hash string) bool {
 	return hash == digest([]byte(renderTLSUnit(m.Port, m.WanDev)))
+}
+
+func (m tlsRegistry) isV3UnitHash(hash string) bool {
+	return hash == digest([]byte(renderTLSUnitV3(m.Port, m.WanDev)))
+}
+
+// supportsMembersUnit reports whether hash is a unit (v2 or v3) that loads members.json.
+func (m tlsRegistry) supportsMembersUnit(hash string) bool {
+	return m.isV2UnitHash(hash) || (m.isReality() && m.isV3UnitHash(hash))
 }
 
 func (m tlsRegistry) isKnownUnitHash(hash string) bool {
@@ -394,6 +509,20 @@ func parseTLSRegistry(data []byte) (tlsRegistry, error) {
 		!hexHash.MatchString(m.CertHash) || !hexHash.MatchString(m.KeyHash) || !hexHash.MatchString(m.PSKHash) ||
 		(m.ClientHash != "" && !hexHash.MatchString(m.ClientHash)) ||
 		(m.MembersHash != "" && !hexHash.MatchString(m.MembersHash)) {
+		return tlsRegistry{}, unsafeState
+	}
+	if m.RealityHash != "" {
+		if !hexHash.MatchString(m.RealityHash) || len(m.RealityPublicKey) != 43 ||
+			len(m.RealityShortID) < 1 || len(m.RealityShortID) > 16 || fakeRealitySNI(m.SNI) || m.MembersHash == "" {
+			return tlsRegistry{}, unsafeState
+		}
+		if _, err := tdtls.ParseRealityKey(m.RealityPublicKey); err != nil {
+			return tlsRegistry{}, unsafeState
+		}
+		if _, err := tdtls.ParseRealityShortID(m.RealityShortID); err != nil {
+			return tlsRegistry{}, unsafeState
+		}
+	} else if m.RealityPublicKey != "" || m.RealityShortID != "" {
 		return tlsRegistry{}, unsafeState
 	}
 	ip, err := netip.ParseAddr(m.Host)
@@ -517,6 +646,9 @@ type tlsReport struct {
 	SupportsSubscriptions bool   `json:",omitempty"`
 	ActiveMembers         int    `json:",omitempty"`
 	MaxMembers            int    `json:",omitempty"`
+	RealityPublicKey      string `json:",omitempty"`
+	RealityShortID        string `json:",omitempty"`
+	SupportsReality       bool   `json:",omitempty"`
 }
 
 func printTLSReport(r tlsReport) error { return json.NewEncoder(os.Stdout).Encode(r) }

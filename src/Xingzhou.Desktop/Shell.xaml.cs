@@ -758,7 +758,7 @@ public partial class Shell : Window
         }
         if (Subscription.IsSubUri(uri))
         {
-            Say("正在通过 443 专属订阅同步节点配置（校验钉扎证书指纹）…");
+            Say("正在通过 443 专属订阅同步节点配置（校验 REALITY 公钥 / 证书指纹）…");
             var synced = await Task.Run(() => Subscription.FetchAsync(parts, uri));
             var existingMatch = nodes.FirstOrDefault(kv =>
                 kv.Value.Protocol == Protocol.AnyTls &&
@@ -845,7 +845,7 @@ public partial class Shell : Window
             refreshBtn.IsEnabled = false;
             refreshBtn.Content = "同步中…";
         }
-        Say("正在从 443 专属订阅同步最新配置（校验钉扎证书指纹）…");
+        Say("正在从 443 专属订阅同步最新配置（校验 REALITY 公钥 / 证书指纹）…");
         try
         {
             var synced = await Task.Run(() => Subscription.FetchAsync(parts, existing.SubscriptionUri));
@@ -946,7 +946,9 @@ public partial class Shell : Window
         string protoDesc = node == null
             ? "导入 tls-nodes.json、.conf，或为自己的服务器创建节点。"
             : node.Protocol == Protocol.AnyTls
-                ? $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                ? (node.IsReality
+                    ? $"{TitleOf(node.Protocol)}  ·  REALITY  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                    : $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}")
                 : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
         homeDetailText = Label(protoDesc, 14, Muted);
         var heading = Stack(pills, Gap(0, 8), headline, Gap(0, 2), homeDetailText);
@@ -984,9 +986,9 @@ public partial class Shell : Window
                 rows.Children.Add(Apart(Row(icon, Gap(12), Stack(Label(title, 13.8, Ink, true), Label(subtitle, 12.2, Muted))), SmallBtn(action, select)));
             }
             Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 8, 0, 8) };
-            Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ 复用 :443 专属订阅（xingzhou://sub）与 0.7.0+ 一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
+            Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ / 0.9.7+ 复用 :443 专属订阅（xingzhou://sub）与一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
             rows.Children.Add(SlimDivider());
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.6 服务端导出的 AnyTLS (TD-TLS-1 · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
+            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.7 服务端导出的 AnyTLS (REALITY · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
             rows.Children.Add(SlimDivider());
             Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
             rows.Children.Add(SlimDivider());
@@ -1292,7 +1294,10 @@ public partial class Shell : Window
             if (node.Protocol == Protocol.AnyTls)
             {
                 summary.Children.Add(Gap(0, 8));
-                summary.Children.Add(Label($"AnyTLS · TD-TLS-1：支持 TCP + UDP 转发与隧道 TLS 853 DNS  ·  空闲会话池 {node.TlsMinIdle}–{node.TlsMaxIdle}（超时 {node.TlsIdleTimeoutSec}s）", 13, Muted));
+                string tlsSecurityTag = node.IsReality
+                    ? $"AnyTLS · REALITY 防阻断伪装（SNI {node.TlsSni} · 首包分片填充）"
+                    : "AnyTLS · TD-TLS-1（证书钉扎 · 首包分片填充）";
+                summary.Children.Add(Label($"{tlsSecurityTag}：支持 TCP + UDP 转发与隧道 TLS 853 DNS  ·  空闲会话池 {node.TlsMinIdle}–{node.TlsMaxIdle}（超时 {node.TlsIdleTimeoutSec}s）", 13, Muted));
             }
             if (Validation.PrivateDnsGatewayWarning(node) is { } dnsHint)
             {
@@ -1471,7 +1476,9 @@ public partial class Shell : Window
         if (homeDetailText != null && Selected is { } node)
         {
             string baseLine = node.Protocol == Protocol.AnyTls
-                ? $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                ? (node.IsReality
+                    ? $"{TitleOf(node.Protocol)}  ·  REALITY  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
+                    : $"{TitleOf(node.Protocol)}  ·  BBR 会话池    {node.Host}  ·  {node.Port}")
                 : $"{TitleOf(node.Protocol)}    {node.Host}  ·  {node.Port}";
             homeDetailText.Text = active && snap != null && !string.IsNullOrWhiteSpace(snap.Detail)
                 ? $"{baseLine}    ·    {snap.Detail}"
@@ -1722,8 +1729,11 @@ public partial class Shell : Window
                 Label("主出口连续探活异常", 16.5, "#AA3B2C", true),
                 Badge("绝不自动切换出口 IP", "#8F5700", "#FFF4DE"));
 
+            string priFaultText = primaryState == "PORT_BLOCKED"
+                ? $"端口疑似阻断（PORT_BLOCKED，物理直连 {priNode.Host}:{priNode.Port} 超时）"
+                : primaryState;
             var priText = Label(
-                $"主出口「{priNode.Name}（{priNode.PrimaryExitLabel}）」连续探活异常（{primaryState}），内核已尝试自动清池自愈但仍未恢复。",
+                $"主出口「{priNode.Name}（{priNode.PrimaryExitLabel}）」连续探活异常（{priFaultText}），内核已尝试自动清池自愈但仍未恢复。",
                 13.2, Ink);
             priText.Margin = new Thickness(0, 8, 0, 0);
 
@@ -1998,7 +2008,9 @@ public partial class Shell : Window
         });
         static string Brief(ProbeResult r) => r.Verified
             ? (r.LatencyMs >= 0 ? $"通过 ({r.LatencyMs} ms)" : "通过")
-            : r.State;
+            : r.State == "PORT_BLOCKED"
+                ? "端口疑似阻断 (PORT_BLOCKED)"
+                : r.State;
         Say($"主出口「{n.PrimaryExitLabel}」：{Brief(priProbe)}    ·    副出口「{Node.SecondaryExitLabelOf(secondary)}」：{Brief(secProbe)}",
             !priProbe.Verified || !secProbe.Verified);
     });

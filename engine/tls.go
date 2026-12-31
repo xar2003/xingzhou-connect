@@ -45,6 +45,8 @@ func runFetchSub(r io.Reader, w io.Writer) error {
 		Port:       params.Port,
 		SNI:        params.SNI,
 		CertSHA256: params.CertSHA256,
+		RealityPublicKey: params.RealityPublicKey,
+		RealityShortID:   params.RealityShortID,
 		SubToken:   params.SubToken,
 		DialTCP:    subDialTCP,
 	})
@@ -84,6 +86,8 @@ type xzTLSOptions struct {
 	ServerPort      uint16 `json:"server_port"`
 	SNI             string `json:"sni"`
 	CertSHA256      string `json:"cert_sha256"`
+	RealityPublicKey string `json:"reality_public_key,omitempty"`
+	RealityShortID   string `json:"reality_short_id,omitempty"`
 	PSKHex          string `json:"psk_hex"`
 	MinIdleSessions int    `json:"min_idle_sessions"`
 	MaxIdleSessions int    `json:"max_idle_sessions"`
@@ -111,6 +115,8 @@ func (p profile) outlet(c obj) {
 		"server_port":             p.Port,
 		"sni":                     p.TlsSni,
 		"cert_sha256":             p.TlsCertSha256,
+		"reality_public_key":      p.TlsRealityPublicKey,
+		"reality_short_id":        p.TlsRealityShortId,
 		"psk_hex":                 p.TlsPskHex,
 		"min_idle_sessions":       p.TlsMinIdle,
 		"max_idle_sessions":       p.TlsMaxIdle,
@@ -131,6 +137,8 @@ func (p profile) outlet(c obj) {
 			"server_port":             s.Port,
 			"sni":                     s.TlsSni,
 			"cert_sha256":             s.TlsCertSha256,
+			"reality_public_key":      s.TlsRealityPublicKey,
+			"reality_short_id":        s.TlsRealityShortId,
 			"psk_hex":                 s.TlsPskHex,
 			"min_idle_sessions":       s.TlsMinIdle,
 			"max_idle_sessions":       s.TlsMaxIdle,
@@ -157,6 +165,8 @@ func newTLSOutbound(ctx context.Context, tag string, opt xzTLSOptions) (*tlsOutb
 		ServerPort:      opt.ServerPort,
 		SNI:             opt.SNI,
 		CertSHA256:      opt.CertSHA256,
+		RealityPublicKey: opt.RealityPublicKey,
+		RealityShortID:   opt.RealityShortID,
 		PSKHex:          opt.PSKHex,
 		MinIdleSessions: opt.MinIdleSessions,
 		MaxIdleSessions: opt.MaxIdleSessions,

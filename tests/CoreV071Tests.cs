@@ -32,8 +32,8 @@ static class CoreV071Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.6", "v071 XingzhouContract.ClientVersion == 0.9.6");
-        check(DiagnosticReport.ClientVersion == "0.9.6", "v071 DiagnosticReport.ClientVersion == 0.9.6");
+        check(XingzhouContract.ClientVersion == "0.9.7", "v071 XingzhouContract.ClientVersion == 0.9.7");
+        check(DiagnosticReport.ClientVersion == "0.9.7", "v071 DiagnosticReport.ClientVersion == 0.9.7");
     }
 
     static void VerifyDirectDnsDiscoveryAndRequest(Action<bool, string> check)

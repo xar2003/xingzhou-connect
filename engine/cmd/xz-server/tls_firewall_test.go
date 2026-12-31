@@ -485,7 +485,7 @@ func TestPlannedTLSReportJSONWireCompat090(t *testing.T) {
 			t.Fatalf("unexpected planned tlsReport field %q (breaks ServerState equality)", k)
 		}
 	}
-	if obj["Version"] != "0.9.0" {
-		t.Fatalf("planned Version = %v, want 0.9.0", obj["Version"])
+	if obj["Version"] != "0.9.7" {
+		t.Fatalf("planned Version = %v, want 0.9.7", obj["Version"])
 	}
 }

@@ -34,8 +34,8 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-const release = "0.9.0"
-var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|rotate-tls-member-sub|prune-tls-member --expect STAMP | version")
+const release = "0.9.7"
+var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|rotate-tls-member-sub|prune-tls-member --expect STAMP | enable-reality-tls --expect STAMP [--sni HOST] | version")
 
 func parse(args []string) (gateway.Options, error) {
 	var o gateway.Options
@@ -81,7 +81,7 @@ func command(args []string) error {
 		return runGenTLSConfig(args[1:])
 	case "serve-tls":
 		return runServeTLS(args[1:])
-	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls",
+	case "status-tls", "plan-tls", "install-tls", "claim-tls", "ack-tls", "restart-tls", "upgrade-tls", "rollback-tls", "uninstall-tls", "verify-tls", "enable-reality-tls",
 		"list-tls-members", "issue-tls-member", "revoke-tls-member", "rotate-tls-member-sub", "prune-tls-member":
 		return manageTLS(args)
 	}
@@ -215,6 +215,7 @@ func runServeTLS(args []string) error {
 		idleSec      int
 		wanDev       string
 		ctrlSock     string
+		realityPath  string
 		allowPrivate bool
 	)
 	fs.StringVar(&listenAddr, "listen", ":443", "TCP listen address")
@@ -225,6 +226,7 @@ func runServeTLS(args []string) error {
 	fs.IntVar(&idleSec, "idle-timeout-sec", 180, "session idle timeout in seconds")
 	fs.StringVar(&wanDev, "wan-dev", "enp1s0", "WAN interface name for fq telemetry")
 	fs.StringVar(&ctrlSock, "ctrl-sock", "", "optional root-only Unix control socket path for live member reload and stats")
+	fs.StringVar(&realityPath, "reality-config", "", "optional REALITY reality.json path (defaults to $CREDENTIALS_DIRECTORY/reality.json when present)")
 	fs.BoolVar(&allowPrivate, "allow-private", false, "allow private/loopback targets (for local loopback tests only)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -239,14 +241,39 @@ func runServeTLS(args []string) error {
 		if pskFile == "" {
 			pskFile = filepath.Join(dir, "psk.hex")
 		}
+		if realityPath == "" {
+			if candidate := filepath.Join(dir, "reality.json"); fileExists(candidate) {
+				realityPath = candidate
+			}
+		}
 	}
-	if certPath == "" || keyPath == "" || pskFile == "" {
+	var (
+		realityCfg  tdtls.RealityConfigFile
+		realityPriv []byte
+	)
+	if realityPath != "" {
+		raw, err := os.ReadFile(realityPath)
+		if err != nil {
+			return fmt.Errorf("read reality config: %w", err)
+		}
+		realityCfg, realityPriv, err = tdtls.ParseRealityConfigFile(raw)
+		clear(raw)
+		if err != nil {
+			return err
+		}
+		defer clear(realityPriv)
+	}
+	if pskFile == "" || (realityPath == "" && (certPath == "" || keyPath == "")) {
 		return errors.New("--cert, --key, and --psk-file (or systemd CREDENTIALS_DIRECTORY) are required")
 	}
 
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		return fmt.Errorf("load cert/key: %w", err)
+	var cert tls.Certificate
+	if realityPath == "" {
+		loaded, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return fmt.Errorf("load cert/key: %w", err)
+		}
+		cert = loaded
 	}
 	rawPSK, err := os.ReadFile(pskFile)
 	if err != nil {
@@ -284,6 +311,11 @@ func runServeTLS(args []string) error {
 		AllowPrivate:  allowPrivate,
 		ServerPort:    listenPort,
 		ServerVersion: release,
+		RealityPrivateKey:  realityPriv,
+		RealityPublicKey:   realityCfg.PublicKey,
+		RealityShortID:     realityCfg.ShortID,
+		RealityDest:        realityCfg.Dest,
+		RealityServerNames: realityCfg.ServerNames,
 	})
 	clearKeyEntries(members)
 	if err != nil {
@@ -319,6 +351,11 @@ func runServeTLS(args []string) error {
 		tdtls.ProtocolVersion, tdtls.ServerRev, ln.Addr().String(), runtime.GOMAXPROCS(0), maxSessions)
 	return srv.Serve(ctx, ln)
 }
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
 func main() {
 	debug.SetTraceback("none")
 	if e := command(os.Args[1:]); e != nil {

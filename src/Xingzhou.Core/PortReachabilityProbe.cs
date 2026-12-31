@@ -605,4 +605,249 @@ public static class PortReachabilityProbe
             sock?.Dispose();
         }
     }
+
+    public static Task<PortProbeResult> ProbeRealityDecoyAsync(
+        string host,
+        int port,
+        string sni,
+        int timeoutMs = 5000,
+        bool preferPhysicalUplink = true,
+        bool allowLoopback = false,
+        CancellationToken ct = default) =>
+        ProbeRealityDecoyCoreAsync(host, port, sni, timeoutMs, preferPhysicalUplink, allowLoopback, certValidatorOverride: null, ct);
+
+    internal static async Task<PortProbeResult> ProbeRealityDecoyCoreAsync(
+        string host,
+        int port,
+        string sni,
+        int timeoutMs,
+        bool preferPhysicalUplink,
+        bool allowLoopback,
+        Func<X509Certificate?, X509Chain?, SslPolicyErrors, bool>? certValidatorOverride,
+        CancellationToken ct = default)
+    {
+        if (!TryParseTargetV4(host, allowLoopback: allowLoopback, out var targetIp, out string normalizedHost))
+        {
+            return new PortProbeResult(
+                PortProbeStatus.Error,
+                (host ?? "").Trim(),
+                port,
+                -1,
+                -1,
+                false,
+                "",
+                false,
+                "服务器 IPv4 地址无效",
+                "请填写有效的 IPv4 地址后再执行 REALITY 伪装实测。");
+        }
+        if (port is < 1 or > 65535)
+        {
+            return new PortProbeResult(
+                PortProbeStatus.Error,
+                normalizedHost,
+                port,
+                -1,
+                -1,
+                false,
+                "",
+                false,
+                "端口号无效（须在 1–65535 之间）",
+                $"探测端口 {port} 超出有效范围。");
+        }
+
+        string normalizedSni = (sni ?? "").Trim().ToLowerInvariant();
+        if (!Validation.IsPublicRealitySni(normalizedSni))
+        {
+            return new PortProbeResult(
+                PortProbeStatus.Error,
+                normalizedHost,
+                port,
+                -1,
+                -1,
+                false,
+                "",
+                false,
+                "REALITY 伪装域名无效（必须为可公开访问的真实域名，如 www.apple.com）",
+                "REALITY 伪装模式不支持 .internal/.local/.localhost 等内网域名或 IPv4，请使用公开的真实 TLS 1.3 站点域名。");
+        }
+
+        int effectiveTimeout = Math.Clamp(timeoutMs, 200, 30_000);
+        var physicalFlag = new PhysicalUplinkFlag();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(effectiveTimeout);
+        var sw = Stopwatch.StartNew();
+
+        Socket? sock = null;
+        int tcpMs = -1;
+        try
+        {
+            sock = await ConnectTcpAsync(targetIp, port, preferPhysicalUplink, physicalFlag, limit.Token).ConfigureAwait(false);
+            tcpMs = Math.Max(0, (int)sw.ElapsedMilliseconds);
+
+            var tlsSw = Stopwatch.StartNew();
+            byte[]? leafCertRaw = null;
+            SslPolicyErrors observedErrors = SslPolicyErrors.RemoteCertificateNotAvailable;
+            bool policyPassed = false;
+
+            using var netStream = new NetworkStream(sock, ownsSocket: false);
+            using var ssl = new SslStream(netStream, leaveInnerStreamOpen: false);
+
+            var authOptions = new SslClientAuthenticationOptions
+            {
+                TargetHost = normalizedSni,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                RemoteCertificateValidationCallback = (_, cert, chain, sslErrors) =>
+                {
+                    if (cert != null)
+                        leafCertRaw = cert.GetRawCertData();
+                    observedErrors = sslErrors;
+                    policyPassed = certValidatorOverride != null
+                        ? certValidatorOverride(cert, chain, sslErrors)
+                        : (cert != null && sslErrors == SslPolicyErrors.None);
+                    return true;
+                }
+            };
+
+            await ssl.AuthenticateAsClientAsync(authOptions, limit.Token).ConfigureAwait(false);
+            int tlsMs = Math.Max(0, (int)tlsSw.ElapsedMilliseconds);
+
+            if (leafCertRaw == null && ssl.RemoteCertificate != null)
+                leafCertRaw = ssl.RemoteCertificate.GetRawCertData();
+
+            if (leafCertRaw == null || leafCertRaw.Length == 0)
+            {
+                return new PortProbeResult(
+                    PortProbeStatus.Error,
+                    normalizedHost,
+                    port,
+                    tcpMs,
+                    tlsMs,
+                    physicalFlag.Used,
+                    "",
+                    false,
+                    "TLS 1.3 握手完成但未收到服务端证书",
+                    $"远端 {normalizedHost}:{port} 未返回可供校验的 X.509 叶子证书。");
+            }
+
+            string actualHex = Convert.ToHexString(SHA256.HashData(leafCertRaw));
+            string certPrefix = actualHex[..16];
+            string routeLabel = physicalFlag.Used ? "物理网卡直连" : "默认路由";
+
+            if (policyPassed)
+            {
+                return new PortProbeResult(
+                    PortProbeStatus.TlsMatched,
+                    normalizedHost,
+                    port,
+                    tcpMs,
+                    tlsMs,
+                    physicalFlag.Used,
+                    certPrefix,
+                    true,
+                    $"国内物理直连畅通 · REALITY 伪装验证通过（真实 CA 证书匹配 {normalizedSni}，TCP {tcpMs}ms · TLS {tlsMs}ms）",
+                    $"经{routeLabel}对 {normalizedHost}:{port}（SNI: {normalizedSni}）发起标准 TLS 1.3 握手，服务端回落并返回受信任的真实站点 CA 证书（前缀 {certPrefix}），伪装生效。");
+            }
+
+            return new PortProbeResult(
+                PortProbeStatus.TlsFingerprintMismatch,
+                normalizedHost,
+                port,
+                tcpMs,
+                tlsMs,
+                physicalFlag.Used,
+                certPrefix,
+                false,
+                $"端口可连通但 REALITY 伪装证书校验未通过（未匹配真实站点 {normalizedSni}）",
+                $"经{routeLabel}完成了 {normalizedHost}:{port} 的 TLS 1.3 握手（TCP {tcpMs}ms · TLS {tlsMs}ms），但回落目标返回的证书（前缀 {certPrefix}）未通过 {normalizedSni} 的受信任公共 CA 链校验（{observedErrors}）。请确认服务端已启用 REALITY 且能正常连接 {normalizedSni}:443。");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            int elapsed = Math.Max(0, (int)sw.ElapsedMilliseconds);
+            string routeLabel = physicalFlag.Used ? "物理网卡直连" : "默认路由";
+            string stage = tcpMs >= 0
+                ? $"TCP 已连通（{tcpMs} ms），但 TLS 1.3 握手在 {effectiveTimeout} ms 内超时"
+                : $"TCP 建连在 {effectiveTimeout} ms 内超时";
+            return new PortProbeResult(
+                PortProbeStatus.TimeoutBlocked,
+                normalizedHost,
+                port,
+                tcpMs >= 0 ? tcpMs : elapsed,
+                -1,
+                physicalFlag.Used,
+                "",
+                false,
+                "服务端已运行，但本机直连超时（请检查安全组或排查国内 443 阻断）",
+                $"经{routeLabel}实测 {normalizedHost}:{port}（REALITY 伪装 {normalizedSni}）：{stage}。请确认云厂商安全组/防火墙已放行 TCP {port}；若已放行仍超时，可能存在国内单端口阻断，建议改用 8443 端口或在 24 小时内更换公网 IP。");
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
+        {
+            int elapsed = Math.Max(0, (int)sw.ElapsedMilliseconds);
+            return new PortProbeResult(
+                PortProbeStatus.PortClosedRefused,
+                normalizedHost,
+                port,
+                elapsed,
+                -1,
+                physicalFlag.Used,
+                "",
+                false,
+                "服务器端口未监听（连接被拒绝）",
+                $"连接 {normalizedHost}:{port} 收到明确 RST 拒绝（耗时 {elapsed} ms），请确认 AnyTLS REALITY 服务已运行且监听端口一致。");
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
+        {
+            int elapsed = Math.Max(0, (int)sw.ElapsedMilliseconds);
+            string routeLabel = physicalFlag.Used ? "物理网卡直连" : "默认路由";
+            return new PortProbeResult(
+                PortProbeStatus.TimeoutBlocked,
+                normalizedHost,
+                port,
+                elapsed,
+                -1,
+                physicalFlag.Used,
+                "",
+                false,
+                "服务端已运行，但本机直连超时（请检查安全组或排查国内 443 阻断）",
+                $"经{routeLabel}实测 {normalizedHost}:{port} 超时（耗时 {elapsed} ms）。请确认云厂商安全组/防火墙已放行 TCP {port}；若已放行仍超时，建议改用 8443 端口或在 24 小时内更换公网 IP。");
+        }
+        catch (Exception ex) when (ex is IOException or AuthenticationException or SocketException)
+        {
+            int elapsed = Math.Max(0, (int)sw.ElapsedMilliseconds);
+            if (ex is IOException ioEx && ioEx.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut })
+            {
+                string routeLabel = physicalFlag.Used ? "物理网卡直连" : "默认路由";
+                return new PortProbeResult(
+                    PortProbeStatus.TimeoutBlocked,
+                    normalizedHost,
+                    port,
+                    tcpMs >= 0 ? tcpMs : elapsed,
+                    -1,
+                    physicalFlag.Used,
+                    "",
+                    false,
+                    "服务端已运行，但本机直连超时（请检查安全组或排查国内 443 阻断）",
+                    $"经{routeLabel}实测 {normalizedHost}:{port} REALITY TLS 1.3 阶段超时。请检查云厂商安全组/防火墙放行状态，或改用 8443 端口 / 24 小时内更换公网 IP。");
+            }
+            return new PortProbeResult(
+                PortProbeStatus.Error,
+                normalizedHost,
+                port,
+                tcpMs >= 0 ? tcpMs : elapsed,
+                -1,
+                physicalFlag.Used,
+                "",
+                false,
+                "REALITY TLS 1.3 握手失败（远端中断或不支持 TLS 1.3）",
+                ex.Message);
+        }
+        finally
+        {
+            sock?.Dispose();
+        }
+    }
 }

@@ -268,6 +268,7 @@ public static class Import
     static readonly HashSet<string> AllowedTlsNodeKeys = new(StringComparer.Ordinal)
     {
         "id", "label", "server", "port", "sni", "cert_sha256", "psk_hex",
+        "reality_public_key", "reality_short_id",
         "min_idle", "max_idle", "idle_timeout_sec", "padding_min", "padding_max", "min_server_rev"
     };
 
@@ -432,7 +433,11 @@ public static class Import
         string server = ReadRequiredString("server", "服务器地址");
         int port = ReadRequiredInt("port", "端口");
         string sni = ReadRequiredString("sni", "SNI 域名");
-        string certSha256 = ReadRequiredString("cert_sha256", "证书 SHA-256 指纹");
+        string realityPublicKey = ReadOptionalString("reality_public_key", "").Trim();
+        string realityShortId = ReadOptionalString("reality_short_id", "").Trim().ToLowerInvariant();
+        string certSha256 = string.IsNullOrEmpty(realityPublicKey)
+            ? ReadRequiredString("cert_sha256", "证书 SHA-256 指纹")
+            : ReadOptionalString("cert_sha256", "").Trim();
         string pskHex = ReadRequiredString("psk_hex", "预共享密钥");
 
         int minIdle = ReadOptionalInt("min_idle", 3, "min_idle");
@@ -454,6 +459,8 @@ public static class Import
             TlsSni = sni,
             TlsCertSha256 = certSha256,
             TlsPskHex = pskHex,
+            TlsRealityPublicKey = realityPublicKey,
+            TlsRealityShortId = realityShortId,
             TlsMinIdle = minIdle,
             TlsMaxIdle = maxIdle,
             TlsIdleTimeoutSec = idleTimeoutSec,

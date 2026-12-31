@@ -48,17 +48,19 @@ func (t Target) UDPAddr() *net.UDPAddr {
 }
 
 type ClientConfig struct {
-	Server          string
-	ServerPort      uint16
-	SNI             string
-	CertSHA256      string
-	PSKHex          string
-	MinIdleSessions int
-	MaxIdleSessions int
-	IdleTimeoutSec  int
-	PaddingMin      int
-	PaddingMax      int
-	DialTCP         func(ctx context.Context, addr string) (net.Conn, error)
+	Server           string
+	ServerPort       uint16
+	SNI              string
+	CertSHA256       string
+	RealityPublicKey string
+	RealityShortID   string
+	PSKHex           string
+	MinIdleSessions  int
+	MaxIdleSessions  int
+	IdleTimeoutSec   int
+	PaddingMin       int
+	PaddingMax       int
+	DialTCP          func(ctx context.Context, addr string) (net.Conn, error)
 }
 
 type ClientStats struct {
@@ -102,11 +104,14 @@ type Client struct {
 	mu     sync.Mutex
 	closed bool
 
-	server      string
-	serverPort  uint16
-	sni         string
-	certPin     [32]byte
-	psk         []byte
+	server         string
+	serverPort     uint16
+	sni            string
+	certPin        [32]byte
+	realityMode    bool
+	realityPub     []byte
+	realityShortID [8]byte
+	psk            []byte
 	minIdle     int
 	maxIdle     int
 	idleTimeout time.Duration
@@ -141,9 +146,28 @@ func NewClient(opts ClientConfig) (*Client, error) {
 	if server == "" || opts.ServerPort == 0 {
 		return nil, ErrProtocol
 	}
-	pinBytes, err := hex.DecodeString(strings.TrimSpace(opts.CertSHA256))
-	if err != nil || len(pinBytes) != 32 {
-		return nil, ErrProtocol
+	var (
+		pinBytes       []byte
+		realityMode    bool
+		realityPub     []byte
+		realityShortID [8]byte
+		err            error
+	)
+	if strings.TrimSpace(opts.RealityPublicKey) != "" {
+		realityPub, err = ParseRealityKey(opts.RealityPublicKey)
+		if err != nil {
+			return nil, ErrProtocol
+		}
+		realityShortID, err = ParseRealityShortID(opts.RealityShortID)
+		if err != nil {
+			return nil, ErrProtocol
+		}
+		realityMode = true
+	} else {
+		pinBytes, err = hex.DecodeString(strings.TrimSpace(opts.CertSHA256))
+		if err != nil || len(pinBytes) != 32 {
+			return nil, ErrProtocol
+		}
 	}
 	pskBytes, err := hex.DecodeString(strings.TrimSpace(opts.PSKHex))
 	if err != nil || len(pskBytes) != 32 || bytes.Equal(pskBytes, make([]byte, 32)) {
@@ -198,21 +222,26 @@ func NewClient(opts ClientConfig) (*Client, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		server:      server,
-		serverPort:  opts.ServerPort,
-		sni:         sni,
-		psk:         pskBytes,
-		minIdle:     minIdle,
-		maxIdle:     maxIdle,
-		idleTimeout: time.Duration(idleSec) * time.Second,
-		padMin:      padMin,
-		padMax:      padMax,
-		dialTCP:     opts.DialTCP,
-		ctx:         ctx,
-		cancel:      cancel,
-		warmWake:    make(chan struct{}, 1),
+		server:         server,
+		serverPort:     opts.ServerPort,
+		sni:            sni,
+		realityMode:    realityMode,
+		realityPub:     realityPub,
+		realityShortID: realityShortID,
+		psk:            pskBytes,
+		minIdle:        minIdle,
+		maxIdle:        maxIdle,
+		idleTimeout:    time.Duration(idleSec) * time.Second,
+		padMin:         padMin,
+		padMax:         padMax,
+		dialTCP:        opts.DialTCP,
+		ctx:            ctx,
+		cancel:         cancel,
+		warmWake:       make(chan struct{}, 1),
 	}
-	copy(c.certPin[:], pinBytes)
+	if !realityMode {
+		copy(c.certPin[:], pinBytes)
+	}
 	return c, nil
 }
 
@@ -314,38 +343,46 @@ func (c *Client) openSession(ctx context.Context) (*session, error) {
 		return nil, err
 	}
 
-	expectedPin := c.certPin
-	ucfg := &utls.Config{
-		ServerName:         c.sni,
-		InsecureSkipVerify: true,
-		MinVersion:         utls.VersionTLS13,
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return errors.New("missing peer certificate")
-			}
-			got := sha256.Sum256(rawCerts[0])
-			if subtle.ConstantTimeCompare(got[:], expectedPin[:]) != 1 {
-				return errors.New("pinned cert_sha256 mismatch")
-			}
-			return nil
-		},
-	}
+	var uc *utls.UConn
+	if c.realityMode {
+		uc, err = dialReality(dialCtx, raw, c.sni, c.realityPub, c.realityShortID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		expectedPin := c.certPin
+		ucfg := &utls.Config{
+			ServerName:         c.sni,
+			InsecureSkipVerify: true,
+			MinVersion:         utls.VersionTLS13,
+			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				if len(rawCerts) == 0 {
+					return errors.New("missing peer certificate")
+				}
+				got := sha256.Sum256(rawCerts[0])
+				if subtle.ConstantTimeCompare(got[:], expectedPin[:]) != 1 {
+					return errors.New("pinned cert_sha256 mismatch")
+				}
+				return nil
+			},
+		}
 
-	uc := utls.UClient(raw, ucfg, utls.HelloChrome_Auto)
-	if err := uc.HandshakeContext(dialCtx); err != nil {
-		_ = raw.Close()
-		return nil, err
+		uc = utls.UClient(raw, ucfg, utls.HelloChrome_Auto)
+		if err := uc.HandshakeContext(dialCtx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		cs := uc.ConnectionState()
+		if cs.Version != utls.VersionTLS13 {
+			_ = uc.Close()
+			return nil, errors.New("tls 1.3 required")
+		}
+		// HelloChrome_Auto sets RenegotiateOnceAsClient to emit Chrome's wire
+		// renegotiation_info extension; TLS 1.3 forbids renegotiation, so clear it
+		// post-handshake to unlock RFC 5705/8446 ExportKeyingMaterial.
+		ucfg.Renegotiation = utls.RenegotiateNever
 	}
 	cs := uc.ConnectionState()
-	if cs.Version != utls.VersionTLS13 {
-		_ = uc.Close()
-		return nil, errors.New("tls 1.3 required")
-	}
-	// HelloChrome_Auto sets RenegotiateOnceAsClient to emit Chrome's wire
-	// renegotiation_info extension; TLS 1.3 forbids renegotiation, so clear it
-	// post-handshake to unlock RFC 5705/8446 ExportKeyingMaterial.
-	ucfg.Renegotiation = utls.RenegotiateNever
-	cs = uc.ConnectionState()
 	ekm, err := cs.ExportKeyingMaterial(EKMLabel, nil, 32)
 	if err != nil {
 		_ = uc.Close()
@@ -907,38 +944,16 @@ func (s *tcpStream) Write(b []byte) (int, error) {
 	if s.sentFin || s.closed {
 		return 0, net.ErrClosed
 	}
-	// Inject small random FRAME_PAD frames on the first 3 writes to break
-	// packet-length fingerprinting without inflating bulk downloads.
-	if s.writeCount < 3 && s.owner.padMax > 0 {
-		lo := min(s.owner.padMin, 128)
-		hi := min(s.owner.padMax, 128)
-		if hi < lo {
-			hi = lo
-		}
-		if padLen := randomPadLen(lo, hi); padLen > 0 {
-			pad := make([]byte, padLen)
-			_, _ = rand.Read(pad)
-			if err := writeFrame(s.sess.conn, FramePad, pad); err != nil {
-				s.dirty.Store(true)
-				return 0, err
-			}
-		}
+	if len(b) == 0 {
+		return 0, nil
 	}
+	pktIdx := s.writeCount
 	s.writeCount++
-
-	written := 0
-	for written < len(b) {
-		end := written + MaxFramePayload
-		if end > len(b) {
-			end = len(b)
-		}
-		if err := writeFrame(s.sess.conn, FrameData, b[written:end]); err != nil {
-			s.dirty.Store(true)
-			return written, err
-		}
-		written = end
+	if err := writeObfuscatedData(s.sess.conn, pktIdx, b, s.owner.padMin, s.owner.padMax); err != nil {
+		s.dirty.Store(true)
+		return 0, err
 	}
-	return written, nil
+	return len(b), nil
 }
 
 func (s *tcpStream) CloseWrite() error {

@@ -72,6 +72,8 @@ public static class NodeSwitchPolicy
             !string.Equals(a.TlsSni, b.TlsSni, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(a.TlsCertSha256, b.TlsCertSha256, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(a.TlsPskHex, b.TlsPskHex, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(a.TlsRealityPublicKey, b.TlsRealityPublicKey, StringComparison.Ordinal) ||
+            !string.Equals(a.TlsRealityShortId, b.TlsRealityShortId, StringComparison.OrdinalIgnoreCase) ||
             a.TlsMinIdle != b.TlsMinIdle ||
             a.TlsMaxIdle != b.TlsMaxIdle ||
             a.TlsIdleTimeoutSec != b.TlsIdleTimeoutSec ||

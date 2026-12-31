@@ -162,6 +162,9 @@ public sealed record Node
     public string TlsSni { get; init; } = "";
     public string TlsCertSha256 { get; init; } = "";
     public string TlsPskHex { get; init; } = "";
+    public string TlsRealityPublicKey { get; init; } = "";
+    public string TlsRealityShortId { get; init; } = "";
+    [JsonIgnore] public bool IsReality => Protocol == Protocol.AnyTls && !string.IsNullOrWhiteSpace(TlsRealityPublicKey);
     public int TlsMinIdle { get; init; } = 3;
     public int TlsMaxIdle { get; init; } = 8;
     public int TlsIdleTimeoutSec { get; init; } = 90;
@@ -250,6 +253,8 @@ public sealed record Node
             TlsSni,
             TlsCertSha256,
             TlsPskHex,
+            TlsRealityPublicKey,
+            TlsRealityShortId,
             TlsMinIdle,
             TlsMaxIdle,
             TlsIdleTimeoutSec,
@@ -262,6 +267,8 @@ public sealed record Node
                 secondary.TlsSni,
                 secondary.TlsCertSha256,
                 secondary.TlsPskHex,
+                secondary.TlsRealityPublicKey,
+                secondary.TlsRealityShortId,
                 secondary.TlsMinIdle,
                 secondary.TlsMaxIdle,
                 secondary.TlsIdleTimeoutSec,
@@ -311,6 +318,64 @@ public static class Validation
         value is { Length: 64 } &&
         value.All(char.IsAsciiHexDigit) &&
         value.Any(static c => c != '0');
+
+    static readonly Regex RealityPubKeyRx = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.Compiled);
+    static readonly Regex RealityShortIdRx = new(@"\A[0-9a-fA-F]{1,16}\z", RegexOptions.Compiled);
+    static readonly string[] PrivateSniSuffixes = [".internal", ".local", ".localhost", ".lan", ".home.arpa"];
+
+    public static bool IsRealityPublicKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string trimmed = value.Trim();
+        if (trimmed.Length != 43 || !RealityPubKeyRx.IsMatch(trimmed)) return false;
+        string padded = trimmed.Replace('-', '+').Replace('_', '/') + "=";
+        byte[] data;
+        try { data = Convert.FromBase64String(padded); }
+        catch (FormatException) { return false; }
+        try
+        {
+            if (data.Length != 32 || !data.Any(static b => b != 0)) return false;
+            string canonical = Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            return string.Equals(canonical, trimmed, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(data);
+        }
+    }
+
+    public static bool IsRealityShortId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string trimmed = value.Trim();
+        return trimmed.Length is >= 1 and <= 16 && RealityShortIdRx.IsMatch(trimmed);
+    }
+
+    public static bool IsPublicRealitySni(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host) ||
+            host.Any(char.IsControl) ||
+            host.Contains("://", StringComparison.Ordinal))
+            return false;
+        string trimmed = host.Trim();
+        if (trimmed.EndsWith('.')) return false;
+        string lower = trimmed.ToLowerInvariant();
+        if (IPAddress.TryParse(lower, out _)) return false;
+        try
+        {
+            if (Domain(lower) != lower) return false;
+        }
+        catch (InputError)
+        {
+            return false;
+        }
+        foreach (string suffix in PrivateSniSuffixes)
+        {
+            if (lower.EndsWith(suffix, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
     public static string Domain(string raw)
     {
         var h = raw.Trim().TrimEnd('.');
@@ -390,7 +455,9 @@ public static class Validation
             primary.Port == secondary.Port &&
             primary.TlsSni.Equals(secondary.TlsSni, StringComparison.OrdinalIgnoreCase) &&
             primary.TlsCertSha256 == secondary.TlsCertSha256 &&
-            primary.TlsPskHex == secondary.TlsPskHex)
+            primary.TlsRealityPublicKey == secondary.TlsRealityPublicKey &&
+            primary.TlsRealityShortId.Equals(secondary.TlsRealityShortId, StringComparison.OrdinalIgnoreCase) &&
+            primary.TlsPskHex.Equals(secondary.TlsPskHex, StringComparison.OrdinalIgnoreCase))
             throw new InputError("副出口节点不能与主出口使用完全相同的服务端地址与身份。");
     }
 
@@ -422,10 +489,30 @@ public static class Validation
             if (n.Address != "" || n.PrivateKey != "" || n.PublicKey != "" || n.PresharedKey != "" || n.Parameters.Count != 0 ||
                 n.User != "" || n.HostKey != "" || n.SSHKey != "")
                 throw new InputError("AnyTLS 配置不应包含 WireGuard、AmneziaWG 或 SSH 身份字段。");
-            if (string.IsNullOrWhiteSpace(n.TlsSni) || Domain(n.TlsSni) != n.TlsSni.ToLowerInvariant())
-                throw new InputError("AnyTLS SNI 域名格式无效。");
-            if (!IsHex64Upper(n.TlsCertSha256))
-                throw new InputError("AnyTLS 证书 SHA-256 指纹必须为 64 位大写十六进制。");
+            if (!string.IsNullOrEmpty(n.TlsRealityPublicKey))
+            {
+                if (n.TlsRealityPublicKey != n.TlsRealityPublicKey.Trim() || !IsRealityPublicKey(n.TlsRealityPublicKey))
+                    throw new InputError("REALITY 公钥格式无效，应为 32 字节无填充 Base64URL（43 位字符）。");
+                if (string.IsNullOrEmpty(n.TlsRealityShortId) ||
+                    n.TlsRealityShortId != n.TlsRealityShortId.Trim() ||
+                    !IsRealityShortId(n.TlsRealityShortId))
+                    throw new InputError("REALITY ShortID 格式无效，应为 1–16 位十六进制字符。");
+                if (string.IsNullOrWhiteSpace(n.TlsSni) ||
+                    n.TlsSni.Contains("://", StringComparison.Ordinal) ||
+                    !IsPublicRealitySni(n.TlsSni))
+                    throw new InputError("REALITY 模式必须填写可公开访问的真实 TLS 1.3 伪装域名（如 www.apple.com），不能使用 .internal 假域名。");
+                if (!string.IsNullOrEmpty(n.TlsCertSha256) && !IsHex64Upper(n.TlsCertSha256))
+                    throw new InputError("AnyTLS 证书 SHA-256 指纹必须为 64 位大写十六进制。");
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(n.TlsRealityShortId))
+                    throw new InputError("填写 ShortID 时需要同时提供 REALITY 公钥。");
+                if (string.IsNullOrWhiteSpace(n.TlsSni) || Domain(n.TlsSni) != n.TlsSni.ToLowerInvariant())
+                    throw new InputError("AnyTLS SNI 域名格式无效。");
+                if (!IsHex64Upper(n.TlsCertSha256))
+                    throw new InputError("AnyTLS 证书 SHA-256 指纹必须为 64 位大写十六进制。");
+            }
             if (!IsHex64NonZero(n.TlsPskHex))
                 throw new InputError("AnyTLS 预共享密钥必须为非全零的 64 位十六进制。");
             if (n.TlsMinIdle is < 0 or > 16 || n.TlsMaxIdle is < 1 or > 32 || n.TlsMinIdle > n.TlsMaxIdle)
@@ -442,7 +529,8 @@ public static class Validation
                 throw new InputError("请检查备用 DNS IPv4 地址。");
             return;
         }
-        if (n.TlsSni != "" || n.TlsCertSha256 != "" || n.TlsPskHex != "")
+        if (n.TlsSni != "" || n.TlsCertSha256 != "" || n.TlsPskHex != "" ||
+            n.TlsRealityPublicKey != "" || n.TlsRealityShortId != "")
             throw new InputError("非 AnyTLS 协议不应包含 TLS 身份参数。");
         if (n.Protocol == Protocol.Tcp)
         {

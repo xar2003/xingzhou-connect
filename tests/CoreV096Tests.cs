@@ -4,8 +4,8 @@ static class CoreV096Tests
 {
     public static Task Verify(Action<bool, string> check, Action<Action, string> refuse)
     {
-        check(XingzhouContract.ClientVersion == "0.9.6", "v096 XingzhouContract.ClientVersion == 0.9.6");
-        check(DiagnosticReport.ClientVersion == "0.9.6", "v096 DiagnosticReport.ClientVersion == 0.9.6");
+        check(XingzhouContract.ClientVersion == "0.9.7", "v096 XingzhouContract.ClientVersion == 0.9.7");
+        check(DiagnosticReport.ClientVersion == "0.9.7", "v096 DiagnosticReport.ClientVersion == 0.9.7");
 
         var primaryId = Guid.NewGuid();
         var secondaryId = Guid.NewGuid();

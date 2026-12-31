@@ -8,7 +8,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Linux%20amd64%2Farm64-1F2937.svg)](#从源码构建)
 
 **面向重度 AI 开发者、工程师与自托管用户的开源 Windows 智能分流客户端与 Linux 网关。**
-内置 **AnyTLS (`TD-TLS-1 · BBR` 会话池)**、**WireGuard**、**AmneziaWG** 与可选 **SSH 纯 TCP** 四套独立协议内核；让你 1 分钟把自己的干净 Linux 服务器变成独享、可控、不误伤本地局域网与调试网口的高速加密出口。
+内置 **AnyTLS (`TD-TLS-1 · REALITY · BBR` 会话池)**、**WireGuard**、**AmneziaWG** 与可选 **SSH 纯 TCP** 四套独立协议内核；让你 1 分钟把自己的干净 Linux 服务器变成独享、可控、不误伤本地局域网与调试网口的高速加密出口。
 
 ![行舟 Connect 首页](docs/images/home.png)
 
@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | **出口纯净度与主机兼容** | 多人混用出口，IP 不可控 | **100% 独享可控**：内置静态二进制 `xz-server`（`amd64` / `arm64`），兼容常规干净 Linux VPS、静态住宅 ISP 主机、以及家庭/海外 ARM64 树莓派与 Linux 盒子 |
 | **实际使用成本** | 单人按月持续付费，出口依然共享 | 1 台普通纯净 Linux 主机（约 ￥30–￥40/月）即可跑出数百 Mbps 级吞吐；**2–4 位亲友或同事自建合用，人均成本反而低于常见共享订阅**，且出口完全独立干净 |
-| **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | **新手 4 步零门槛向导**：填 IP、端口与一次性初始密码，经 Windows **一次性命名管道在内存转专属 Ed25519 密钥**、防锁死关闭 SSH 密码登录、自动放行防火墙与开启 BBR/4MiB、物理直连校验 443 并直入 **Windows DPAPI**，全程零明文落盘 |
+| **部署与密钥安全** | 手敲 Linux 命令、明文配置满天飞 | **新手 4 步零门槛向导 + REALITY 防阻断**：默认伪装真实公网大站（免购域名免证书，主动探测透明回落真实 CA 大站），经 Windows **一次性命名管道在内存转专属 Ed25519 密钥**、防锁死关闭 SSH 密码登录、自动放行防火墙与开启 BBR/4MiB、物理直连校验 443 并直入 **Windows DPAPI**，全程零明文落盘 |
 | **多设备与熟人合租** | 全员共用一把钥匙，泄露只能全员重配 | **独立 32B PSK 成员签发、`:443` 托管专属订阅与零中断一键吊销**：最多支持 16 个活跃副机/亲友独立凭据，复用 `:443` 端口零新端口零域名分发，吊销同时切断隧道与订阅，仅统计连接数与总流量，**零域名/IP 隐私日志** |
 | **Windows 分流体验** | 全局一刀切，或手写复杂 YAML 规则 | **无需写 YAML · 双出口协同**：住宅 IP + 常规高速双 AnyTLS 隧道并行、四色直点出口胶囊、黄金预设、浏览器三向弹窗选出口 + 连接中**零 UAC 规则热重载** |
 | **多网卡与调试口保护** | 接管后常致本地调试口/mDNS 异常 | 首页直观展示主上网口与次级/调试网卡**原生直通**状态，私有网段自动直通，长时运行零句柄泄漏 |
@@ -40,9 +40,14 @@
 
 ---
 
-## 核心特性（当前版本 `0.9.6`）
+## 核心特性（当前版本 `0.9.7`）
 
-- **连接中热选主/副出口自动平滑重连 & 不断连部署第二台服务器（`0.9.6` 体验升级）**：
+- **XTLS REALITY 防阻断伪装、首包分片合并填充、`PORT_BLOCKED` 诚实诊断与旧服务端一键原地升级（`0.9.7` 核心升级）**：
+  - **默认 XTLS REALITY 防阻断传输伪装（免域名 · 免自签证书）**：新建与新部署 AnyTLS 节点默认采用 **XTLS REALITY**（默认伪装目标 `www.apple.com`，支持一键切换 `learn.microsoft.com` / `www.icloud.com` 等真实 TLS 1.3 + H2 公网大站），彻底消除 `.internal` 伪域名与自签证书特征。未持有合法 ShortID / X25519 派生凭据的主动探测将被服务端限速透明转发至真实目标大站并返回真实公网 CA 证书；同时 **100% 向下兼容**既有传统证书钉扎节点。
+  - **AnyTLS 首 8 包内层握手随机分片与合并填充（消除 TLS-in-TLS 指纹）**：端云双向对每条新流的前 8 个数据包自动将内层 TLS ClientHello / ServerHello 按随机比例切分，并与随机长度 `FramePad` 合并至单条外层 TLS 1.3 记录写出，打散固定握手包长特征；第 8 包后零额外开销满速传输。
+  - **物理网卡直连复核与 `PORT_BLOCKED`（「端口疑似阻断」）精准诊断**：当隧道探活出现 `DNS_FAILED` 时，内核自动经物理主网卡对服务器外层 `IP:Port` 执行 2.5 秒直连 TCP 复核——若外层端口被动态阻断黑洞，直接如实报告 **`PORT_BLOCKED`（端口疑似阻断）**，告别误导性的「DNS 待核实」；双出口模式下依然严格遵守防风控红线（仅弹窗提示确认，绝不静默自动切 IP）。
+  - **旧服务端一键原地升级 REALITY（`enable-reality-tls`）**：「服务器部署」页检测到运行中的传统自签证书 AnyTLS 服务端时，直接提供 **「一键升级 REALITY 防阻断」** ——自动完成 `0.9.7` 二进制升级（如需）、生成 X25519 REALITY 密钥对与 ShortID、原地更新本机 DPAPI 加密节点并物理直连实测真实公网 CA 回落证书，**完整保留主密钥、已签发合租成员与全部分流规则**。
+- **连接中热选主/副出口自动平滑重连 & 不断连部署第二台服务器（`0.9.6+`）**：
   - **首页与节点设置全功能热选择**：已连接状态下无需手动断开再重连，首页「当前节点」卡片直接开放**主出口节点**与**副出口（第二台服务器）**防滚轮误触下拉热选，选定即自动完成平滑断开并重连；尚无第二台 AnyTLS 节点时一键点 **「＋ 部署第二台」** 直达向导。
   - **节点设置页告别连接中只读锁定**：连接期间随时点击顶部「全部节点（点击直切）」查看、编辑或新建/导入节点；编辑待命节点或仅改当前节点名称/角色标签**零断连热生效**；改动主/副出口连接参数或绑定关系点击「保存并应用」自动平滑重连，也支持一键 **「设为当前副出口并重连」** / **「切换为主节点并重连」**。
   - **连接中直接部署与管理第二台服务器**：「服务器部署」页智能识别目标主机是否正承载当前连接——部署或管理**另一台服务器**全程无需断开第一台主连接（端口探测仍经物理网卡 `IP_UNICAST_IF` 实测国内直连），部署校验通过后直接提供 **「设为当前副出口并重连」** 与 **「切换为主节点并重连」**；维护当前正连接的同一台服务器时，检查/校验/成员管理不断连，升级/重启/卸载确认后自动先安全断开再执行。
@@ -114,12 +119,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.6.zip`（附 `.sha256` 与 `SHA256SUMS`）。
+离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.7.zip`（附 `.sha256` 与 `SHA256SUMS`）。
 
 维护者离线签发更新清单（首次通过 `-GenerateKey` 在 `%LOCALAPPDATA%\XingzhouReleaseKeys\` 生成 Windows DPAPI 密封私钥，绝不落盘明文、绝不进仓库）：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.6.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.7.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
 ```
 
 ---
@@ -131,10 +136,10 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | `src/Xingzhou.Desktop/` | WPF 桌面端、纯新手 4 步部署向导与 443 物理直连校验页（`ServerPage.cs`）、一次性命名管道 `SSH_ASKPASS` 入口（`App.xaml.cs`）、多成员独立凭据与订阅/分享码交付导入弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）、三标签热更新规则页、原生应用图标与已安装应用扫描、旧版缓存清理卡片、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
 | `src/Xingzhou.Core/` | 双出口并行模型与防风控异常门控（`PrimaryExitAlertGate`）、多服务器坐标加密存储（`ServerTargetStore`）、零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
 | `engine/` | 四协议 Go 内核（`wg` / `awg` / `tcp` / `tls`）、精确上/下行流量计数、五态探活与 `XINGZHOU_TELEM_PIPE` 只读遥测 IPC |
-| `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、uTLS 预热会话池、服务端中继、ECDSA 凭据生成与零子进程 BBR/fq 遥测 |
+| `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、XTLS REALITY 防阻断握手与公网回落、首 8 包随机分片合并填充、uTLS 预热会话池、服务端中继与零子进程 BBR/fq 遥测 |
 | `engine/cmd/xz-server/` | Linux 双架构（`amd64`/`arm64`）单程序托管服务端，覆盖 AnyTLS 与 WG/AWG 全生命周期 |
 | `browser/` | Chromium Manifest V3 浏览器扩展源码（仅传递当前标签域名与关联 ID，绝不扫描浏览历史） |
-| `tests/` | 1,100+ 项 .NET 核心/多成员管理/更新器/容灾/句柄回归测试、Go 四引擎与服务端测试、Node 浏览器测试与 UI 自动化烟雾测试 |
+| `tests/` | 1,560+ 项 .NET 核心/REALITY/多成员管理/更新器/容灾/句柄回归测试、Go 四引擎与服务端测试、Node 浏览器测试与 UI 自动化烟雾测试 |
 | `scripts/` | 离线构建、确定性打包、DPAPI 离线 ECDSA P-256 签名（`Sign-Release.ps1`）、源码安全审查与第三方声明生成 |
 | `.github/workflows/` | GitHub Actions 自动化审计、测试与可复现构建工作流 |
 

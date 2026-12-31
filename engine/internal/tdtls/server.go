@@ -2,10 +2,12 @@ package tdtls
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	utls "github.com/metacubex/utls"
 )
 
 const (
@@ -29,24 +33,33 @@ const (
 )
 
 type ServerConfig struct {
-	Cert             tls.Certificate
-	PSK              []byte
-	Members          []KeyEntry
-	MaxSessions      int
-	IdleTimeout      time.Duration
-	WanDev           string
-	AllowPrivate     bool
-	ServerPort       uint16
-	ServerSNI        string
-	ServerCertSHA256 string
-	ServerVersion    string
-	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
-	ListenPacket     func(ctx context.Context, network, addr string) (net.PacketConn, error)
+	Cert               tls.Certificate
+	PSK                []byte
+	Members            []KeyEntry
+	MaxSessions        int
+	IdleTimeout        time.Duration
+	WanDev             string
+	AllowPrivate       bool
+	ServerPort         uint16
+	ServerSNI          string
+	ServerCertSHA256   string
+	ServerVersion      string
+	RealityPrivateKey  []byte
+	RealityPublicKey   string
+	RealityShortID     string
+	RealityDest        string
+	RealityServerNames []string
+	RealityDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	DialContext        func(ctx context.Context, network, addr string) (net.Conn, error)
+	ListenPacket       func(ctx context.Context, network, addr string) (net.PacketConn, error)
 }
 
 type Server struct {
 	cfg              ServerConfig
 	tlsCfg           *tls.Config
+	realityCfg       *utls.RealityConfig
+	realityPubKey    string
+	realityShortID   string
 	ownerPSK         [32]byte
 	keyRing          atomic.Pointer[KeyRing]
 	subKeyRing       atomic.Pointer[SubKeyRing]
@@ -76,21 +89,6 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = DefaultIdleTimeout
 	}
-	serverCertSHA256 := strings.ToUpper(strings.TrimSpace(cfg.ServerCertSHA256))
-	if serverCertSHA256 == "" && len(cfg.Cert.Certificate) > 0 {
-		sum := sha256.Sum256(cfg.Cert.Certificate[0])
-		serverCertSHA256 = strings.ToUpper(hex.EncodeToString(sum[:]))
-	}
-	serverSNI := strings.ToLower(strings.TrimSpace(cfg.ServerSNI))
-	if serverSNI == "" {
-		if cfg.Cert.Leaf != nil && len(cfg.Cert.Leaf.DNSNames) > 0 {
-			serverSNI = strings.ToLower(strings.TrimSpace(cfg.Cert.Leaf.DNSNames[0]))
-		} else if len(cfg.Cert.Certificate) > 0 {
-			if leaf, err := x509.ParseCertificate(cfg.Cert.Certificate[0]); err == nil && len(leaf.DNSNames) > 0 {
-				serverSNI = strings.ToLower(strings.TrimSpace(leaf.DNSNames[0]))
-			}
-		}
-	}
 	serverVersion := strings.TrimSpace(cfg.ServerVersion)
 	if serverVersion == "" {
 		serverVersion = "0.8.0"
@@ -103,14 +101,121 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	for i := range ring.entries {
 		stats[ring.entries[i].MemberID] = &memberCounter{}
 	}
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
-		Certificates: []tls.Certificate{cfg.Cert},
+
+	var (
+		tlsCfg           *tls.Config
+		realityCfg       *utls.RealityConfig
+		realityPubKey    string
+		realityShortID   string
+		serverCertSHA256 string
+		serverSNI        = strings.ToLower(strings.TrimSpace(cfg.ServerSNI))
+	)
+
+	if len(cfg.RealityPrivateKey) > 0 {
+		if len(cfg.RealityPrivateKey) != 32 || isAllZeroBytes(cfg.RealityPrivateKey) {
+			return nil, errors.New("reality private key must be 32 non-zero bytes")
+		}
+		privECDH, err := ecdh.X25519().NewPrivateKey(cfg.RealityPrivateKey)
+		if err != nil {
+			return nil, errors.New("invalid reality x25519 private key")
+		}
+		derivedPub := base64.RawURLEncoding.EncodeToString(privECDH.PublicKey().Bytes())
+		if pub := strings.TrimSpace(cfg.RealityPublicKey); pub != "" {
+			if _, err := ParseRealityKey(pub); err != nil || pub != derivedPub {
+				return nil, errors.New("reality public key mismatch")
+			}
+		}
+		realityPubKey = derivedPub
+
+		sidBytes, err := ParseRealityShortID(cfg.RealityShortID)
+		if err != nil {
+			return nil, errors.New("invalid reality short_id")
+		}
+		realityShortID = strings.ToLower(strings.TrimSpace(cfg.RealityShortID))
+
+		dest := strings.TrimSpace(cfg.RealityDest)
+		if dest == "" {
+			return nil, errors.New("reality dest is required")
+		}
+		if _, _, err := net.SplitHostPort(dest); err != nil {
+			return nil, errors.New("reality dest must be host:port")
+		}
+
+		serverNames := make(map[string]bool)
+		for _, sn := range cfg.RealityServerNames {
+			clean := strings.ToLower(strings.TrimSpace(sn))
+			if clean != "" {
+				serverNames[clean] = true
+				if serverSNI == "" {
+					serverSNI = clean
+				}
+			}
+		}
+		if serverSNI != "" {
+			serverNames[serverSNI] = true
+		}
+		if len(serverNames) == 0 {
+			return nil, errors.New("reality server_names is required")
+		}
+
+		dialFn := cfg.RealityDialContext
+		if dialFn == nil {
+			dialFn = (&net.Dialer{Timeout: 8 * time.Second}).DialContext
+		}
+		privCopy := make([]byte, 32)
+		copy(privCopy, cfg.RealityPrivateKey)
+
+		realityCfg = &utls.RealityConfig{
+			DialContext: dialFn,
+			Type:        "tcp",
+			Dest:        dest,
+			ServerNames: serverNames,
+			PrivateKey:  privCopy,
+			ShortIds:    map[[8]byte]bool{sidBytes: true},
+			MaxTimeDiff: 120 * time.Second,
+			LimitFallbackUpload: utls.RealityLimitFallback{
+				AfterBytes:       65536,
+				BytesPerSec:      131072,
+				BurstBytesPerSec: 262144,
+			},
+			LimitFallbackDownload: utls.RealityLimitFallback{
+				AfterBytes:       65536,
+				BytesPerSec:      131072,
+				BurstBytesPerSec: 262144,
+			},
+			Config: utls.Config{
+				SessionTicketsDisabled: true,
+				MinVersion:             utls.VersionTLS13,
+			},
+		}
+	} else {
+		serverCertSHA256 = strings.ToUpper(strings.TrimSpace(cfg.ServerCertSHA256))
+		if serverCertSHA256 == "" && len(cfg.Cert.Certificate) > 0 {
+			sum := sha256.Sum256(cfg.Cert.Certificate[0])
+			serverCertSHA256 = strings.ToUpper(hex.EncodeToString(sum[:]))
+		}
+		if serverSNI == "" {
+			if cfg.Cert.Leaf != nil && len(cfg.Cert.Leaf.DNSNames) > 0 {
+				serverSNI = strings.ToLower(strings.TrimSpace(cfg.Cert.Leaf.DNSNames[0]))
+			} else if len(cfg.Cert.Certificate) > 0 {
+				if leaf, err := x509.ParseCertificate(cfg.Cert.Certificate[0]); err == nil && len(leaf.DNSNames) > 0 {
+					serverSNI = strings.ToLower(strings.TrimSpace(leaf.DNSNames[0]))
+				}
+			}
+		}
+		tlsCfg = &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			NextProtos:   []string{"h2", "http/1.1"},
+			Certificates: []tls.Certificate{cfg.Cert},
+		}
 	}
+
 	srv := &Server{
 		cfg:              cfg,
 		tlsCfg:           tlsCfg,
+		realityCfg:       realityCfg,
+		realityPubKey:    realityPubKey,
+		realityShortID:   realityShortID,
 		ownerPSK:         ownerPSK,
 		serverPort:       cfg.ServerPort,
 		serverSNI:        serverSNI,
@@ -175,59 +280,86 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 		_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
 	}
 
-	tlsConn := tls.Server(rawConn, s.tlsCfg)
-	defer tlsConn.Close()
+	isReality := s.realityCfg != nil
+	var sessConn tlsSessionConn
+	if isReality {
+		stopClose := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+		_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+		hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
+		rConn, err := utls.RealityServer(hsCtx, rawConn, s.realityCfg)
+		hsCancel()
+		stopClose()
+		if err != nil {
+			// Unauthenticated probers were already transparently relayed to
+			// RealityDest and closed by utls.RealityServer.
+			return
+		}
+		_ = rConn.SetDeadline(time.Time{})
+		sessConn = utlsSessionConn{Conn: rConn}
+		defer rConn.Close()
+	} else {
+		tlsConn := tls.Server(rawConn, s.tlsCfg)
+		defer tlsConn.Close()
 
-	hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
-	err := tlsConn.HandshakeContext(hsCtx)
-	hsCancel()
+		hsCtx, hsCancel := context.WithTimeout(ctx, handshakeTimeout)
+		err := tlsConn.HandshakeContext(hsCtx)
+		hsCancel()
+		if err != nil {
+			return
+		}
+		if tlsConn.ConnectionState().Version != tls.VersionTLS13 {
+			serveDecoyHTTPS(tlsConn)
+			return
+		}
+		sessConn = stdTLSConn{Conn: tlsConn}
+	}
+
+	ekm, err := sessConn.ExportKeyingMaterial(EKMLabel, nil, 32)
 	if err != nil {
 		return
 	}
-	cs := tlsConn.ConnectionState()
-	if cs.Version != tls.VersionTLS13 {
-		serveDecoyHTTPS(tlsConn)
-		return
-	}
-	ekm, err := cs.ExportKeyingMaterial(EKMLabel, nil, 32)
-	if err != nil {
-		return
+
+	rejectAuth := func() {
+		if !isReality {
+			serveDecoyHTTPS(sessConn)
+		}
 	}
 
-	// Read and verify TD-TLS-1 auth header; any mismatch or active probe gets a
-	// realistic nginx HTTP/1.1 200 OK decoy page and clean close.
-	_ = tlsConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	// Read and verify TD-TLS-1 auth header; legacy mode serves an nginx decoy on
+	// mismatch while REALITY mode closes cleanly (unauthenticated probers were
+	// already forwarded to the real target website before reaching this point).
+	_ = sessConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	var magic [4]byte
-	if _, err := io.ReadFull(tlsConn, magic[:]); err != nil {
+	if _, err := io.ReadFull(sessConn, magic[:]); err != nil {
 		return
 	}
 	if magic == AuthSubMagic {
-		s.handleSubAuth(tlsConn, ekm)
+		s.handleSubAuth(sessConn, ekm, isReality)
 		return
 	}
 	if magic != AuthMagic {
-		serveDecoyHTTPS(tlsConn)
+		rejectAuth()
 		return
 	}
 	var authMeta [34]byte
-	if _, err := io.ReadFull(tlsConn, authMeta[:]); err != nil {
-		serveDecoyHTTPS(tlsConn)
+	if _, err := io.ReadFull(sessConn, authMeta[:]); err != nil {
+		rejectAuth()
 		return
 	}
 	gotMAC := authMeta[:32]
 	padLen := int(binary.BigEndian.Uint16(authMeta[32:34]))
 	if padLen < AuthPadMin || padLen > AuthPadMax {
-		serveDecoyHTTPS(tlsConn)
+		rejectAuth()
 		return
 	}
 	var padBuf [AuthPadMax]byte
-	if _, err := io.ReadFull(tlsConn, padBuf[:padLen]); err != nil {
-		serveDecoyHTTPS(tlsConn)
+	if _, err := io.ReadFull(sessConn, padBuf[:padLen]); err != nil {
+		rejectAuth()
 		return
 	}
 	memberID, ok := s.keyRing.Load().Verify(ekm, gotMAC)
 	if !ok {
-		serveDecoyHTTPS(tlsConn)
+		rejectAuth()
 		return
 	}
 
@@ -245,47 +377,74 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	copy(resp[0:4], AuthOKMagic[:])
 	binary.BigEndian.PutUint16(resp[4:6], uint16(respPad))
 	_, _ = rand.Read(resp[6:])
-	_ = tlsConn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	if _, err := tlsConn.Write(resp); err != nil {
+	_ = sessConn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	if _, err := sessConn.Write(resp); err != nil {
 		return
 	}
-	_ = tlsConn.SetDeadline(time.Time{})
+	_ = sessConn.SetDeadline(time.Time{})
 
 	s.activeSessions.Add(1)
 	s.totalSessions.Add(1)
 	defer s.activeSessions.Add(-1)
 
-	s.sessionLoop(sessCtx, tlsConn, tcpConn, counter)
+	s.sessionLoop(sessCtx, sessConn, tcpConn, counter)
 }
 
 // handleSubAuth serves the authenticated TD-TLS-1 subscription payload and
 // closes the connection immediately. It never enters sessionLoop or allows any
 // TCP/UDP relay.
-func (s *Server) handleSubAuth(tlsConn *tls.Conn, ekm []byte) {
+func (s *Server) handleSubAuth(tlsConn tlsSessionConn, ekm []byte, isReality bool) {
+	rejectSub := func() {
+		if !isReality {
+			serveDecoyHTTPS(tlsConn)
+		}
+	}
 	var authMeta [34]byte
 	if _, err := io.ReadFull(tlsConn, authMeta[:]); err != nil {
-		serveDecoyHTTPS(tlsConn)
+		rejectSub()
 		return
 	}
 	gotMAC := authMeta[:32]
 	padLen := int(binary.BigEndian.Uint16(authMeta[32:34]))
 	if padLen < AuthPadMin || padLen > AuthPadMax {
-		serveDecoyHTTPS(tlsConn)
+		rejectSub()
 		return
 	}
 	var padBuf [AuthPadMax]byte
 	if _, err := io.ReadFull(tlsConn, padBuf[:padLen]); err != nil {
-		serveDecoyHTTPS(tlsConn)
+		rejectSub()
 		return
 	}
 	entry, ok := s.subKeyRing.Load().VerifySub(ekm, gotMAC)
 	if !ok {
-		serveDecoyHTTPS(tlsConn)
+		rejectSub()
 		return
 	}
 	pskHex := hex.EncodeToString(entry.PSK[:])
 	clear(entry.PSK[:])
 	clear(entry.SubToken[:])
+
+	node := SubscriptionNode{
+		ID:             "node-" + entry.MemberID,
+		Name:           entry.Label,
+		Protocol:       "tls",
+		Host:           "",
+		Port:           int(s.serverPort),
+		SNI:            s.serverSNI,
+		PSKHex:         pskHex,
+		MinIdle:        3,
+		MaxIdle:        8,
+		IdleTimeoutSec: 90,
+		PaddingMin:     16,
+		PaddingMax:     256,
+		MinServerRev:   "1.8.0-M1",
+	}
+	if isReality {
+		node.RealityPublicKey = s.realityPubKey
+		node.RealityShortID = s.realityShortID
+	} else {
+		node.CertSHA256 = s.serverCertSHA256
+	}
 
 	payload := SubscriptionPayload{
 		Schema:        SubSchema,
@@ -293,31 +452,14 @@ func (s *Server) handleSubAuth(tlsConn *tls.Conn, ekm []byte) {
 		MemberID:      entry.MemberID,
 		MemberLabel:   entry.Label,
 		UpdatedUTC:    time.Now().UTC().Format(time.RFC3339),
-		Nodes: []SubscriptionNode{
-			{
-				ID:             "node-" + entry.MemberID,
-				Name:           entry.Label,
-				Protocol:       "tls",
-				Host:           "",
-				Port:           int(s.serverPort),
-				SNI:            s.serverSNI,
-				CertSHA256:     s.serverCertSHA256,
-				PSKHex:         pskHex,
-				MinIdle:        3,
-				MaxIdle:        8,
-				IdleTimeoutSec: 90,
-				PaddingMin:     16,
-				PaddingMax:     256,
-				MinServerRev:   "1.8.0-M1",
-			},
-		},
+		Nodes:         []SubscriptionNode{node},
 	}
 	jsonBytes, err := json.Marshal(payload)
 	payload.Nodes[0].PSKHex = ""
 	pskHex = ""
 	if err != nil || len(jsonBytes) == 0 || len(jsonBytes) > MaxSubPayloadBytes {
 		clear(jsonBytes)
-		serveDecoyHTTPS(tlsConn)
+		rejectSub()
 		return
 	}
 	defer clear(jsonBytes)
@@ -335,7 +477,7 @@ func (s *Server) handleSubAuth(tlsConn *tls.Conn, ekm []byte) {
 	_, _ = tlsConn.Write(resp)
 }
 
-func (s *Server) sessionLoop(ctx context.Context, tlsConn *tls.Conn, tcpConn *net.TCPConn, counter *memberCounter) {
+func (s *Server) sessionLoop(ctx context.Context, tlsConn tlsSessionConn, tcpConn *net.TCPConn, counter *memberCounter) {
 	var cmdHdr [3]byte
 	var padDiscard [CmdPadMax]byte
 
@@ -462,7 +604,7 @@ func closeWriteConn(c net.Conn) {
 	_ = c.Close()
 }
 
-func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn, counter *memberCounter) bool {
+func (s *Server) handleTCP(ctx context.Context, tlsConn tlsSessionConn, counter *memberCounter) bool {
 	_ = tlsConn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 	host, port, ip, err := readTargetAddr(tlsConn)
 	_ = tlsConn.SetReadDeadline(time.Time{})
@@ -494,16 +636,18 @@ func (s *Server) handleTCP(ctx context.Context, tlsConn *tls.Conn, counter *memb
 	var t2cClean atomic.Bool
 	t2cDone := make(chan struct{})
 
-	// Target -> Client frame writer.
+	// Target -> Client frame writer with symmetric AnyTLS coalesced padding/fragmenting.
 	go func() {
 		defer close(t2cDone)
 		buf := make([]byte, MaxFramePayload)
+		srvWriteCount := 0
 		for {
 			n, rerr := target.Read(buf)
 			if n > 0 {
 				writeMu.Lock()
-				werr := writeFrame(tlsConn, FrameData, buf[:n])
+				werr := writeObfuscatedData(tlsConn, srvWriteCount, buf[:n], 32, 360)
 				writeMu.Unlock()
+				srvWriteCount++
 				if werr != nil {
 					_ = target.Close()
 					return
@@ -613,7 +757,7 @@ func (s *Server) resolveUDPTarget(ctx context.Context, host string, port uint16,
 	return nil, errors.New("disallowed resolved target")
 }
 
-func (s *Server) handleUDP(ctx context.Context, tlsConn *tls.Conn, counter *memberCounter) bool {
+func (s *Server) handleUDP(ctx context.Context, tlsConn tlsSessionConn, counter *memberCounter) bool {
 	pc, err := s.openUDPSocket(ctx)
 	if err != nil {
 		_ = writeFrame(tlsConn, FrameRst, nil)

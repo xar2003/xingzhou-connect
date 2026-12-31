@@ -205,7 +205,7 @@ func TestLegacyUnitUpgradeRollbackReupgradeAndTamperRejection(t *testing.T) {
 func TestTLSServiceValidationAndUnitRendering(t *testing.T) {
 	// Default flags: --wan-dev defaults to "auto", --port defaults to 443.
 	defOpts, err := parseTLSInstall([]string{"--host", "198.51.100.15"})
-	if err != nil || defOpts.Port != 443 || defOpts.SNI != "node-01.xingzhou.internal" || defOpts.WanDev != "auto" || defOpts.NodeID != "node-01" {
+	if err != nil || defOpts.Port != 443 || defOpts.SNI != "www.apple.com" || !defOpts.Reality || defOpts.WanDev != "auto" || defOpts.NodeID != "node-01" {
 		t.Fatalf("parseTLSInstall defaults failed: %+v err=%v", defOpts, err)
 	}
 	// Public and RFC 1918 IPv4 hosts, custom SNI (lowercased), port 443 and 8443, explicit/auto wan-dev.

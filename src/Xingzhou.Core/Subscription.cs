@@ -7,8 +7,12 @@ public sealed record ParsedSubUri(
     string CertSha256,
     string SubTokenHex,
     string Name,
-    string CanonicalUri)
+    string CanonicalUri,
+    string RealityPublicKey = "",
+    string RealityShortId = "")
 {
+    [JsonIgnore] public bool IsReality => !string.IsNullOrWhiteSpace(RealityPublicKey);
+
     public override string ToString() =>
         $"ParsedSubUri({Host}:{Port}, Sni={Sni}, Uri={Subscription.MaskUri(CanonicalUri)})";
 }
@@ -45,12 +49,12 @@ public static class Subscription
 
     static readonly HashSet<string> AllowedShareKeys = new(StringComparer.Ordinal)
     {
-        "v", "h", "p", "sni", "fp", "k", "n", "mi", "ma", "it", "pn", "px"
+        "v", "h", "p", "sni", "fp", "pbk", "sid", "k", "n", "mi", "ma", "it", "pn", "px"
     };
 
     static readonly HashSet<string> AllowedSubKeys = new(StringComparer.Ordinal)
     {
-        "v", "h", "p", "sni", "fp", "tok", "n"
+        "v", "h", "p", "sni", "fp", "pbk", "sid", "tok", "n"
     };
 
     static readonly JsonDocumentOptions StrictSubJsonOptions = new()
@@ -234,16 +238,23 @@ public static class Subscription
 
         string keyB64 = Hex32ToBase64UrlNoPad(node.TlsPskHex, "预共享密钥");
         string sni = node.TlsSni.ToLowerInvariant();
-        string fp = node.TlsCertSha256.ToUpperInvariant();
         string encodedName = Uri.EscapeDataString(node.Name);
 
         var sb = new StringBuilder(256);
         sb.Append(SharePrefix)
           .Append("v=1&h=").Append(node.Host)
           .Append("&p=").Append(node.Port.ToString(CultureInfo.InvariantCulture))
-          .Append("&sni=").Append(sni)
-          .Append("&fp=").Append(fp)
-          .Append("&k=").Append(keyB64)
+          .Append("&sni=").Append(sni);
+        if (node.IsReality)
+        {
+            sb.Append("&pbk=").Append(node.TlsRealityPublicKey.Trim())
+              .Append("&sid=").Append(node.TlsRealityShortId.Trim().ToLowerInvariant());
+        }
+        else
+        {
+            sb.Append("&fp=").Append(node.TlsCertSha256.ToUpperInvariant());
+        }
+        sb.Append("&k=").Append(keyB64)
           .Append("&n=").Append(encodedName);
 
         bool nonDefaultPool = node.TlsMinIdle != DefaultMinIdle ||
@@ -279,10 +290,37 @@ public static class Subscription
         int port = Validation.Number(RequireParam(q, "p", "p"), 1, 65535, "端口");
         string sni = NormalizeSni(RequireParam(q, "sni", "sni"), "SNI ");
 
-        string fpRaw = RequireParam(q, "fp", "fp");
-        if (!IsHex64(fpRaw))
-            throw new InputError("分享链接证书 SHA-256 指纹必须为 64 位十六进制。");
-        string fpUpper = fpRaw.ToUpperInvariant();
+        bool hasFp = q.TryGetValue("fp", out string? fpRaw) && fpRaw.Length > 0;
+        bool hasPbk = q.TryGetValue("pbk", out string? pbkRaw) && pbkRaw.Length > 0;
+        bool hasSid = q.TryGetValue("sid", out string? sidRaw) && sidRaw.Length > 0;
+
+        if (hasFp && (hasPbk || hasSid))
+            throw new InputError("分享链接不能同时包含证书指纹（fp）与 REALITY 参数（pbk/sid）。");
+        if (!hasFp && !hasPbk)
+            throw new InputError("分享链接缺少证书指纹（fp）或 REALITY 公钥（pbk）。");
+
+        string fpUpper = "";
+        string realityPubKey = "";
+        string realityShortId = "";
+        if (hasPbk)
+        {
+            if (!hasSid)
+                throw new InputError("REALITY 分享链接缺少 ShortID（sid）。");
+            if (pbkRaw != pbkRaw!.Trim() || !Validation.IsRealityPublicKey(pbkRaw))
+                throw new InputError("分享链接 REALITY 公钥（pbk）格式无效。");
+            if (sidRaw != sidRaw!.Trim() || !Validation.IsRealityShortId(sidRaw))
+                throw new InputError("分享链接 REALITY ShortID（sid）格式无效。");
+            if (!Validation.IsPublicRealitySni(sni))
+                throw new InputError("REALITY 模式必须填写可公开访问的真实 TLS 1.3 伪装域名（如 www.apple.com），不能使用 .internal 假域名。");
+            realityPubKey = pbkRaw;
+            realityShortId = sidRaw.ToLowerInvariant();
+        }
+        else
+        {
+            if (!IsHex64(fpRaw))
+                throw new InputError("分享链接证书 SHA-256 指纹必须为 64 位十六进制。");
+            fpUpper = fpRaw!.ToUpperInvariant();
+        }
 
         string pskHex = Base64UrlNoPadToHex64Lower(RequireParam(q, "k", "k"), "预共享密钥");
         string name = q.TryGetValue("n", out string? rawName) ? ClampName(rawName, "AnyTLS 分享节点") : "AnyTLS 分享节点";
@@ -303,6 +341,8 @@ public static class Subscription
             TlsSni = sni,
             TlsCertSha256 = fpUpper,
             TlsPskHex = pskHex,
+            TlsRealityPublicKey = realityPubKey,
+            TlsRealityShortId = realityShortId,
             TlsMinIdle = minIdle,
             TlsMaxIdle = maxIdle,
             TlsIdleTimeoutSec = idleTimeout,
@@ -331,6 +371,35 @@ public static class Subscription
         return uri;
     }
 
+    static string FormatRealitySubUri(string host, int port, string sni, string pbk, string sidLower, string tokenB64, string name)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append(SubPrefix)
+          .Append("v=1&h=").Append(host)
+          .Append("&p=").Append(port.ToString(CultureInfo.InvariantCulture))
+          .Append("&sni=").Append(sni)
+          .Append("&pbk=").Append(pbk)
+          .Append("&sid=").Append(sidLower)
+          .Append("&tok=").Append(tokenB64);
+        if (name.Length > 0)
+            sb.Append("&n=").Append(Uri.EscapeDataString(name));
+        string uri = sb.ToString();
+        if (uri.Length > MaxUriLength)
+            throw new InputError("订阅链接超过长度上限。");
+        return uri;
+    }
+
+    static string ValidateSubName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        if (name.Any(char.IsControl))
+            throw new InputError("订阅名称包含无效控制字符。");
+        string cleanName = name.Trim();
+        if (cleanName.Length > 40)
+            throw new InputError("订阅名称不能超过 40 个字符。");
+        return cleanName;
+    }
+
     public static string BuildSubUri(string host, int port, string sni, string certSha256, string subTokenHex, string name)
     {
         if (!IsGlobalV4(host))
@@ -342,18 +411,35 @@ public static class Subscription
             throw new InputError("订阅证书 SHA-256 指纹必须为 64 位十六进制。");
         string fpUpper = certSha256.ToUpperInvariant();
         string tokB64 = Hex32ToBase64UrlNoPad(subTokenHex, "订阅令牌");
-
-        string cleanName = "";
-        if (!string.IsNullOrEmpty(name))
-        {
-            if (name.Any(char.IsControl))
-                throw new InputError("订阅名称包含无效控制字符。");
-            cleanName = name.Trim();
-            if (cleanName.Length > 40)
-                throw new InputError("订阅名称不能超过 40 个字符。");
-        }
-
+        string cleanName = ValidateSubName(name);
         return FormatSubUri(host, port, normalizedSni, fpUpper, tokB64, cleanName);
+    }
+
+    public static string BuildRealitySubUri(
+        string host,
+        int port,
+        string sni,
+        string realityPublicKey,
+        string realityShortId,
+        string subTokenHex,
+        string name)
+    {
+        if (!IsGlobalV4(host))
+            throw new InputError("订阅服务器地址必须为有效的公网 IPv4 地址。");
+        if (port is < 1 or > 65535)
+            throw new InputError("订阅端口应在 1 到 65535 之间。");
+        string normalizedSni = NormalizeSni(sni, "SNI ");
+        if (!Validation.IsPublicRealitySni(normalizedSni))
+            throw new InputError("REALITY 模式必须填写可公开访问的真实 TLS 1.3 伪装域名（如 www.apple.com），不能使用 .internal 假域名。");
+        string pbk = (realityPublicKey ?? "").Trim();
+        if (!Validation.IsRealityPublicKey(pbk))
+            throw new InputError("订阅 REALITY 公钥（pbk）格式无效。");
+        string sid = (realityShortId ?? "").Trim().ToLowerInvariant();
+        if (!Validation.IsRealityShortId(sid))
+            throw new InputError("订阅 REALITY ShortID（sid）格式无效。");
+        string tokB64 = Hex32ToBase64UrlNoPad(subTokenHex, "订阅令牌");
+        string cleanName = ValidateSubName(name);
+        return FormatRealitySubUri(host, port, normalizedSni, pbk, sid, tokB64, cleanName);
     }
 
     public static ParsedSubUri ParseSubUri(string raw)
@@ -369,10 +455,14 @@ public static class Subscription
         int port = Validation.Number(RequireParam(q, "p", "p"), 1, 65535, "端口");
         string sni = NormalizeSni(RequireParam(q, "sni", "sni"), "SNI ");
 
-        string fpRaw = RequireParam(q, "fp", "fp");
-        if (!IsHex64(fpRaw))
-            throw new InputError("订阅链接证书 SHA-256 指纹必须为 64 位十六进制。");
-        string fpUpper = fpRaw.ToUpperInvariant();
+        bool hasFp = q.TryGetValue("fp", out string? fpRaw) && fpRaw.Length > 0;
+        bool hasPbk = q.TryGetValue("pbk", out string? pbkRaw) && pbkRaw.Length > 0;
+        bool hasSid = q.TryGetValue("sid", out string? sidRaw) && sidRaw.Length > 0;
+
+        if (hasFp && (hasPbk || hasSid))
+            throw new InputError("订阅链接不能同时包含证书指纹（fp）与 REALITY 参数（pbk/sid）。");
+        if (!hasFp && !hasPbk)
+            throw new InputError("订阅链接缺少证书指纹（fp）或 REALITY 公钥（pbk）。");
 
         string tokRaw = RequireParam(q, "tok", "tok");
         string tokenHex = Base64UrlNoPadToHex64Lower(tokRaw, "订阅令牌");
@@ -385,6 +475,24 @@ public static class Subscription
                 throw new InputError("订阅链接名称不能超过 40 个字符。");
         }
 
+        if (hasPbk)
+        {
+            if (!hasSid)
+                throw new InputError("REALITY 订阅链接缺少 ShortID（sid）。");
+            if (pbkRaw != pbkRaw!.Trim() || !Validation.IsRealityPublicKey(pbkRaw))
+                throw new InputError("订阅链接 REALITY 公钥（pbk）格式无效。");
+            if (sidRaw != sidRaw!.Trim() || !Validation.IsRealityShortId(sidRaw))
+                throw new InputError("订阅链接 REALITY ShortID（sid）格式无效。");
+            if (!Validation.IsPublicRealitySni(sni))
+                throw new InputError("REALITY 模式必须填写可公开访问的真实 TLS 1.3 伪装域名（如 www.apple.com），不能使用 .internal 假域名。");
+            string sidLower = sidRaw.ToLowerInvariant();
+            string canonicalReality = FormatRealitySubUri(host, port, sni, pbkRaw, sidLower, tokRaw, name);
+            return new ParsedSubUri(host, port, sni, "", tokenHex, name, canonicalReality, pbkRaw, sidLower);
+        }
+
+        if (!IsHex64(fpRaw))
+            throw new InputError("订阅链接证书 SHA-256 指纹必须为 64 位十六进制。");
+        string fpUpper = fpRaw!.ToUpperInvariant();
         string canonical = FormatSubUri(host, port, sni, fpUpper, tokRaw, name);
         return new ParsedSubUri(host, port, sni, fpUpper, tokenHex, name, canonical);
     }
@@ -538,10 +646,33 @@ public static class Subscription
 
                 string sni = NormalizeSni(ReadRequiredString(nodeEl, "sni"), "订阅节点 SNI ");
 
-                string certRaw = ReadRequiredString(nodeEl, "cert_sha256");
-                if (!IsHex64(certRaw))
-                    throw new InputError("订阅节点证书 SHA-256 指纹无效。");
-                string certUpper = certRaw.ToUpperInvariant();
+                string realityPubKey = ReadOptionalString(nodeEl, "reality_public_key").Trim();
+                string realityShortId = ReadOptionalString(nodeEl, "reality_short_id").Trim().ToLowerInvariant();
+                string certRaw = ReadOptionalString(nodeEl, "cert_sha256").Trim();
+                string certUpper = "";
+                if (realityPubKey.Length > 0)
+                {
+                    if (!Validation.IsRealityPublicKey(realityPubKey))
+                        throw new InputError("订阅节点 REALITY 公钥无效。");
+                    if (!Validation.IsRealityShortId(realityShortId))
+                        throw new InputError("订阅节点 REALITY ShortID 无效。");
+                    if (!Validation.IsPublicRealitySni(sni))
+                        throw new InputError("订阅节点 REALITY 伪装域名无效。");
+                    if (certRaw.Length > 0)
+                    {
+                        if (!IsHex64(certRaw))
+                            throw new InputError("订阅节点证书 SHA-256 指纹无效。");
+                        certUpper = certRaw.ToUpperInvariant();
+                    }
+                }
+                else
+                {
+                    if (realityShortId.Length > 0)
+                        throw new InputError("订阅节点缺少 REALITY 公钥。");
+                    if (!IsHex64(certRaw))
+                        throw new InputError("订阅节点证书 SHA-256 指纹无效。");
+                    certUpper = certRaw.ToUpperInvariant();
+                }
 
                 string pskRaw = ReadRequiredString(nodeEl, "psk_hex");
                 if (!IsHex64NonZero(pskRaw))
@@ -578,6 +709,8 @@ public static class Subscription
                     TlsSni = sni,
                     TlsCertSha256 = certUpper,
                     TlsPskHex = pskLower,
+                    TlsRealityPublicKey = realityPubKey,
+                    TlsRealityShortId = realityShortId,
                     TlsMinIdle = minIdle,
                     TlsMaxIdle = maxIdle,
                     TlsIdleTimeoutSec = idleTimeout,
@@ -622,6 +755,8 @@ public static class Subscription
             TlsSni = fetched.TlsSni,
             TlsCertSha256 = fetched.TlsCertSha256,
             TlsPskHex = fetched.TlsPskHex,
+            TlsRealityPublicKey = fetched.TlsRealityPublicKey,
+            TlsRealityShortId = fetched.TlsRealityShortId,
             TlsMinIdle = fetched.TlsMinIdle,
             TlsMaxIdle = fetched.TlsMaxIdle,
             TlsIdleTimeoutSec = fetched.TlsIdleTimeoutSec,
@@ -669,7 +804,7 @@ public static class Subscription
             return new InputError("服务器证书指纹与订阅链接不匹配，已拒绝同步（可能存在中间人或服务器已重装）。");
         if (stderr.Contains("SUB_CONNECT_FAILED", StringComparison.Ordinal))
             return new InputError("无法连接订阅服务器，请检查网络或确认服务器 0.8.0 服务正在运行。");
-        if (stderr.Contains("SUB_BAD_URI", StringComparison.Ordinal))
+        if (stderr.Contains("SUB_BAD_URI", StringComparison.Ordinal) || stderr.Contains("SUB_INVALID_URI", StringComparison.Ordinal))
             return new InputError("订阅链接格式无效，已拒绝同步。");
         if (stderr.Contains("SUB_BAD_RESPONSE", StringComparison.Ordinal))
             return new InputError("服务器返回的订阅内容格式无效，已拒绝同步。");

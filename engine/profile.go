@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.9.6"
+const version = "0.9.7"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")
@@ -35,7 +35,9 @@ type secondaryTLSProfile struct {
 	Port              int
 	TlsSni            string
 	TlsCertSha256     string
-	TlsPskHex         string
+	TlsPskHex           string
+	TlsRealityPublicKey string
+	TlsRealityShortId   string
 	TlsMinIdle        int
 	TlsMaxIdle        int
 	TlsIdleTimeoutSec int
@@ -51,6 +53,7 @@ type profile struct {
 	Parameters                                        map[string]string
 	User, HostKey, SSHKey                             string
 	TlsSni, TlsCertSha256, TlsPskHex                  string
+	TlsRealityPublicKey, TlsRealityShortId            string
 	TlsMinIdle, TlsMaxIdle, TlsIdleTimeoutSec         int
 	TlsPaddingMin, TlsPaddingMax                      int
 	Secondary                                         *secondaryTLSProfile
@@ -312,11 +315,40 @@ func (p profile) dnsRules(useDirectDNS bool) []obj {
 	return rules
 }
 
-func validateTLSParams(sni, certSha256, pskHex string, minIdle, maxIdle, idleTimeoutSec, padMin, padMax int) error {
+var realityKeyRE = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
+var realityShortIDRE = regexp.MustCompile("^[0-9a-fA-F]{1,16}$")
+
+// validRealityParams accepts a 43-char unpadded base64url X25519 public key and a
+// 1..16 hex REALITY short ID. A REALITY SNI must be a real public hostname.
+func validRealityParams(sni, pub, sid string) bool {
+	if !realityKeyRE.MatchString(pub) || !realityShortIDRE.MatchString(sid) {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(pub)
+	if err != nil || len(raw) != 32 || bytes.Equal(raw, make([]byte, 32)) {
+		return false
+	}
+	lower := strings.ToLower(sni)
+	for _, fake := range []string{".internal", ".local", ".localhost", ".lan", ".home.arpa"} {
+		if strings.HasSuffix(lower, fake) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateTLSParams(sni, certSha256, pskHex, realityPub, realitySID string, minIdle, maxIdle, idleTimeoutSec, padMin, padMax int) error {
 	if len(sni) == 0 || len(sni) > 253 || !domain.MatchString(strings.ToLower(sni)) {
 		return invalid
 	}
-	if !upperHex64.MatchString(certSha256) || !hex64.MatchString(pskHex) {
+	if realityPub != "" {
+		if !validRealityParams(sni, realityPub, realitySID) || (certSha256 != "" && !upperHex64.MatchString(certSha256)) {
+			return invalid
+		}
+	} else if realitySID != "" || !upperHex64.MatchString(certSha256) {
+		return invalid
+	}
+	if !hex64.MatchString(pskHex) {
 		return invalid
 	}
 	psk, e := hex.DecodeString(pskHex)
@@ -375,7 +407,7 @@ func (p profile) validate() error {
 			return invalid
 		}
 		if err := validateTLSParams(
-			p.TlsSni, p.TlsCertSha256, p.TlsPskHex,
+			p.TlsSni, p.TlsCertSha256, p.TlsPskHex, p.TlsRealityPublicKey, p.TlsRealityShortId,
 			p.TlsMinIdle, p.TlsMaxIdle, p.TlsIdleTimeoutSec,
 			p.TlsPaddingMin, p.TlsPaddingMax,
 		); err != nil {
@@ -387,7 +419,7 @@ func (p profile) validate() error {
 				return invalid
 			}
 			if err := validateTLSParams(
-				s.TlsSni, s.TlsCertSha256, s.TlsPskHex,
+				s.TlsSni, s.TlsCertSha256, s.TlsPskHex, s.TlsRealityPublicKey, s.TlsRealityShortId,
 				s.TlsMinIdle, s.TlsMaxIdle, s.TlsIdleTimeoutSec,
 				s.TlsPaddingMin, s.TlsPaddingMax,
 			); err != nil {
@@ -396,13 +428,14 @@ func (p profile) validate() error {
 			if s.Host == p.Host && s.Port == p.Port &&
 				strings.EqualFold(s.TlsSni, p.TlsSni) &&
 				s.TlsCertSha256 == p.TlsCertSha256 &&
+				s.TlsRealityPublicKey == p.TlsRealityPublicKey &&
 				strings.EqualFold(s.TlsPskHex, p.TlsPskHex) {
 				return invalid
 			}
 		}
 		return nil
 	}
-	if p.TlsSni != "" || p.TlsCertSha256 != "" || p.TlsPskHex != "" {
+	if p.TlsSni != "" || p.TlsCertSha256 != "" || p.TlsPskHex != "" || p.TlsRealityPublicKey != "" || p.TlsRealityShortId != "" {
 		return invalid
 	}
 	if p.Mode == "tcp" {

@@ -154,6 +154,13 @@ internal static class ServiceUi
                 await Press("AnyTLS · TD-TLS-1");
                 var secBox = Tree(panel).Single(e => AutomationProperties.GetName(e) == "副出口节点") as ComboBox;
                 Expect(secBox != null && secBox.Visibility == Visibility.Visible, "dual-exit secondary dropdown visible for AnyTLS");
+                var realityPubBox = Tree(panel).Single(e => AutomationProperties.GetName(e) == "REALITY 公钥（43 位 Base64Url）") as TextBox;
+                Expect(realityPubBox != null, "REALITY public key input wired for new AnyTLS node");
+                await Press("SNI 快捷填入 learn.microsoft.com");
+                var sniBox = Tree(panel).Single(e => AutomationProperties.GetName(e) == "SNI 域名（伪装目标）") as TextBox;
+                Expect(sniBox != null && sniBox.Text == "learn.microsoft.com", "REALITY SNI preset chip works");
+                await Press("传统证书钉扎（兼容旧版）");
+                await Press("REALITY 防阻断伪装（推荐）");
                 return;
             }
             await Press("检查服务器");

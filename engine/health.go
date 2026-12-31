@@ -240,9 +240,47 @@ func probeOutbound(
 // Query the configured tunnel DNS transport. Never fall back to the system
 // resolver and never contact local, special-use, server-reflected or metadata addresses.
 func probe(ctx context.Context, b *engineBox, report io.Writer) probeResult {
-	return probeOutbound(ctx, b, "proxy", b.privateDNS, b.serverHost, report)
+	res := probeOutbound(ctx, b, "proxy", b.privateDNS, b.serverHost, report)
+	if report == nil {
+		res = classifyOuterBlock(ctx, b, res, b.serverHost, b.serverPort)
+	}
+	return res
 }
 
 func probeSecondary(ctx context.Context, b *engineBox) probeResult {
-	return probeOutbound(ctx, b, "secondary", b.secondaryDNS, b.secondaryHost, nil)
+	res := probeOutbound(ctx, b, "secondary", b.secondaryDNS, b.secondaryHost, nil)
+	return classifyOuterBlock(ctx, b, res, b.secondaryHost, b.secondaryPort)
+}
+
+// outerPortCheck dials host:port directly over the physical uplink. Tests may
+// replace it; production uses the uplink-bound "direct" outbound.
+var outerPortCheck = func(ctx context.Context, b *engineBox, host netip.Addr, port uint16) bool {
+	if b == nil || b.Box == nil {
+		return true
+	}
+	out, ok := b.Outbound().Outbound("direct")
+	if !ok {
+		return true
+	}
+	conn, err := out.DialContext(ctx, "tcp", M.SocksaddrFromNetIP(netip.AddrPortFrom(host, port)))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// classifyOuterBlock turns a tunnel-side DNS_FAILED into PORT_BLOCKED when the
+// server's outer TCP port itself does not answer over the physical uplink, so
+// users see the real cause instead of a misleading DNS warning.
+func classifyOuterBlock(ctx context.Context, b *engineBox, res probeResult, host netip.Addr, port uint16) probeResult {
+	if res.state != "DNS_FAILED" || b == nil || (b.mode != "tls" && b.mode != "tcp") || !host.IsValid() || port == 0 {
+		return res
+	}
+	check, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	if !outerPortCheck(check, b, host, port) {
+		return probeResult{state: "PORT_BLOCKED", ms: res.ms}
+	}
+	return res
 }

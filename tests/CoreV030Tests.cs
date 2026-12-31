@@ -103,7 +103,8 @@ static class CoreV030Tests
             {
                 "Mode", "Host", "Port", "Address", "DNS", "DirectDNS", "PrivateKey", "PublicKey", "PresharedKey",
                 "MTU", "Keepalive", "Parameters", "User", "HostKey", "SSHKey",
-                "TlsSni", "TlsCertSha256", "TlsPskHex", "TlsMinIdle", "TlsMaxIdle",
+                "TlsSni", "TlsCertSha256", "TlsPskHex", "TlsRealityPublicKey", "TlsRealityShortId",
+                "TlsMinIdle", "TlsMaxIdle",
                 "TlsIdleTimeoutSec", "TlsPaddingMin", "TlsPaddingMax",
                 "Default", "Apps", "Sites", "Uplink", "Source", "Index"
             }.OrderBy(s => s, StringComparer.Ordinal).ToArray();

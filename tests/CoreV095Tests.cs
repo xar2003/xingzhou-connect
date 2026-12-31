@@ -92,8 +92,8 @@ static class CoreV095Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.6", "v095 XingzhouContract.ClientVersion == 0.9.6");
-        check(DiagnosticReport.ClientVersion == "0.9.6", "v095 DiagnosticReport.ClientVersion == 0.9.6");
+        check(XingzhouContract.ClientVersion == "0.9.7", "v095 XingzhouContract.ClientVersion == 0.9.7");
+        check(DiagnosticReport.ClientVersion == "0.9.7", "v095 DiagnosticReport.ClientVersion == 0.9.7");
     }
 
     static void VerifyDualExitModelAndValidation(string tempDir, Action<bool, string> check, Action<Action, string> refuse)
@@ -210,9 +210,10 @@ static class CoreV095Tests
             string[] expectedKeys =
             [
                 "Host", "Port", "TlsCertSha256", "TlsIdleTimeoutSec", "TlsMaxIdle",
-                "TlsMinIdle", "TlsPaddingMax", "TlsPaddingMin", "TlsPskHex", "TlsSni"
+                "TlsMinIdle", "TlsPaddingMax", "TlsPaddingMin", "TlsPskHex",
+                "TlsRealityPublicKey", "TlsRealityShortId", "TlsSni"
             ];
-            check(keys.SequenceEqual(expectedKeys), "v095 Secondary wire object has exact 10 Go profile.go keys");
+            check(keys.SequenceEqual(expectedKeys), "v095 Secondary wire object has exact 12 Go profile.go keys");
             check(secEl.GetProperty("Host").GetString() == secondary.Host &&
                   secEl.GetProperty("Port").GetInt32() == secondary.Port &&
                   secEl.GetProperty("TlsSni").GetString() == secondary.TlsSni &&
@@ -498,7 +499,7 @@ static class CoreV095Tests
         var snap = new SessionSnapshot("VERIFIED", "已连接", "primary", "tls", 28, true, false, false, null, roundTrippedView);
         string report = DiagnosticReport.BuildRedactedReport(primary, null, snap, roundTrippedView, journal, secondary);
 
-        check(report.Contains("0.9.6", StringComparison.Ordinal) &&
+        check(report.Contains("0.9.7", StringComparison.Ordinal) &&
               report.Contains("应用规则总数：6（proxy=1, secondary=2, direct=1, deny=1, web=1）", StringComparison.Ordinal) &&
               report.Contains("网站规则总数：5（proxy=1, secondary=2, direct=1, deny=1）", StringComparison.Ordinal),
               "v095 DiagnosticReport counts secondary apps and sites separately");

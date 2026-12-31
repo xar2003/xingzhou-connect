@@ -294,7 +294,7 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 		if err != nil {
 			return err
 		}
-		clientJSON, err := tdtls.BuildMemberClientJSON(m.Host, int(m.Port), m.SNI, certSHA256, rec.ID, rec.Label, rec.PSKHex)
+		clientJSON, err := tdtls.BuildMemberClientJSONEx(m.Host, int(m.Port), m.SNI, certSHA256, m.RealityPublicKey, m.RealityShortID, rec.ID, rec.Label, rec.PSKHex)
 		if err != nil {
 			rec.PSKHex = ""
 			rec.SubTokenHex = ""
@@ -302,13 +302,13 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 		}
 		defer clear(clientJSON)
 
-		shareURI, err := tdtls.BuildShareURI(m.Host, int(m.Port), m.SNI, certSHA256, rec.PSKHex, rec.Label)
+		shareURI, err := tdtls.BuildShareURIEx(m.Host, int(m.Port), m.SNI, certSHA256, m.RealityPublicKey, m.RealityShortID, rec.PSKHex, rec.Label)
 		if err != nil {
 			rec.PSKHex = ""
 			rec.SubTokenHex = ""
 			return err
 		}
-		subURI, err := tdtls.BuildSubURI(m.Host, int(m.Port), m.SNI, certSHA256, rec.SubTokenHex, rec.Label)
+		subURI, err := tdtls.BuildSubURIEx(m.Host, int(m.Port), m.SNI, certSHA256, m.RealityPublicKey, m.RealityShortID, rec.SubTokenHex, rec.Label)
 		if err != nil {
 			rec.PSKHex = ""
 			rec.SubTokenHex = ""
@@ -395,7 +395,7 @@ func handleTLSMemberAction(cmd tlsMemberCmd, m tlsRegistry, certSHA256 string) e
 		if err != nil {
 			return err
 		}
-		subURI, err := tdtls.BuildSubURI(m.Host, int(m.Port), m.SNI, certSHA256, newTok, store.Members[idx].Label)
+		subURI, err := tdtls.BuildSubURIEx(m.Host, int(m.Port), m.SNI, certSHA256, m.RealityPublicKey, m.RealityShortID, newTok, store.Members[idx].Label)
 		if err != nil {
 			newTok = ""
 			return err

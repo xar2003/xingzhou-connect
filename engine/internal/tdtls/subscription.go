@@ -53,39 +53,48 @@ type SubscriptionPayload struct {
 }
 
 type SubscriptionNode struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Protocol       string `json:"protocol"`
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	SNI            string `json:"sni"`
-	CertSHA256     string `json:"cert_sha256"`
-	PSKHex         string `json:"psk_hex"`
-	MinIdle        int    `json:"min_idle"`
-	MaxIdle        int    `json:"max_idle"`
-	IdleTimeoutSec int    `json:"idle_timeout_sec"`
-	PaddingMin     int    `json:"padding_min"`
-	PaddingMax     int    `json:"padding_max"`
-	MinServerRev   string `json:"min_server_rev"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Protocol         string `json:"protocol"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	SNI              string `json:"sni"`
+	CertSHA256       string `json:"cert_sha256,omitempty"`
+	RealityPublicKey string `json:"reality_public_key,omitempty"`
+	RealityShortID   string `json:"reality_short_id,omitempty"`
+	PSKHex           string `json:"psk_hex"`
+	MinIdle          int    `json:"min_idle"`
+	MaxIdle          int    `json:"max_idle"`
+	IdleTimeoutSec   int    `json:"idle_timeout_sec"`
+	PaddingMin       int    `json:"padding_min"`
+	PaddingMax       int    `json:"padding_max"`
+	MinServerRev     string `json:"min_server_rev"`
 }
 
 type SubURIParams struct {
-	Host       string
-	Port       uint16
-	SNI        string
-	CertSHA256 string
-	SubToken   [32]byte
-	Name       string
+	Host             string
+	Port             uint16
+	SNI              string
+	CertSHA256       string
+	RealityPublicKey string
+	RealityShortID   string
+	SubToken         [32]byte
+	Name             string
 }
 
 type SubFetchConfig struct {
-	Host       string
-	Port       uint16
-	SNI        string
-	CertSHA256 string
-	SubToken   [32]byte
-	DialTCP    func(ctx context.Context, addr string) (net.Conn, error)
+	Host             string
+	Port             uint16
+	SNI              string
+	CertSHA256       string
+	RealityPublicKey string
+	RealityShortID   string
+	SubToken         [32]byte
+	DialTCP          func(ctx context.Context, addr string) (net.Conn, error)
 }
+
+// FetchSubRequest is an alias for SubFetchConfig.
+type FetchSubRequest = SubFetchConfig
 
 func validSubHost(raw string) bool {
 	ip, err := netip.ParseAddr(raw)
@@ -140,7 +149,7 @@ func decodeNonZeroKeyHex(rawHex string) ([32]byte, error) {
 	return out, nil
 }
 
-func buildXingzhouURI(uriHost, keyParam, host string, port int, sni, certSHA256, keyHex, name string) (string, error) {
+func buildXingzhouURIEx(uriHost, keyParam, host string, port int, sni, certSHA256, realityPubKey, realityShortID, keyHex, name string) (string, error) {
 	cleanHost := strings.TrimSpace(host)
 	if !validSubHost(cleanHost) || port < 1 || port > 65535 {
 		return "", errors.New("invalid URI host or port")
@@ -149,9 +158,21 @@ func buildXingzhouURI(uriHost, keyParam, host string, port int, sni, certSHA256,
 	if !ok {
 		return "", errors.New("invalid URI SNI")
 	}
+	cleanPub := strings.TrimSpace(realityPubKey)
+	cleanSID := strings.ToLower(strings.TrimSpace(realityShortID))
 	cleanFP := strings.ToUpper(strings.TrimSpace(certSHA256))
-	if !subHex64RE.MatchString(cleanFP) {
-		return "", errors.New("invalid URI certificate fingerprint")
+	isReality := cleanPub != ""
+	if isReality {
+		if _, err := ParseRealityKey(cleanPub); err != nil {
+			return "", errors.New("invalid URI reality public key")
+		}
+		if _, err := ParseRealityShortID(cleanSID); err != nil {
+			return "", errors.New("invalid URI reality short_id")
+		}
+	} else {
+		if !subHex64RE.MatchString(cleanFP) {
+			return "", errors.New("invalid URI certificate fingerprint")
+		}
 	}
 	keyBytes, err := decodeNonZeroKeyHex(keyHex)
 	if err != nil {
@@ -165,8 +186,13 @@ func buildXingzhouURI(uriHost, keyParam, host string, port int, sni, certSHA256,
 		return "", errors.New("invalid URI display name")
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "xingzhou://%s?v=1&h=%s&p=%d&sni=%s&fp=%s&%s=%s",
-		uriHost, cleanHost, port, cleanSNI, cleanFP, keyParam, encodedKey)
+	if isReality {
+		fmt.Fprintf(&sb, "xingzhou://%s?v=1&h=%s&p=%d&sni=%s&pbk=%s&sid=%s&%s=%s",
+			uriHost, cleanHost, port, cleanSNI, cleanPub, cleanSID, keyParam, encodedKey)
+	} else {
+		fmt.Fprintf(&sb, "xingzhou://%s?v=1&h=%s&p=%d&sni=%s&fp=%s&%s=%s",
+			uriHost, cleanHost, port, cleanSNI, cleanFP, keyParam, encodedKey)
+	}
 	if cleanName != "" {
 		sb.WriteString("&n=")
 		sb.WriteString(url.QueryEscape(cleanName))
@@ -176,12 +202,22 @@ func buildXingzhouURI(uriHost, keyParam, host string, port int, sni, certSHA256,
 
 // BuildShareURI encodes a static TD-TLS-1 node share URI using base64url(32B PSK).
 func BuildShareURI(host string, port int, sni, certSHA256, pskHex, name string) (string, error) {
-	return buildXingzhouURI("tls", "k", host, port, sni, certSHA256, pskHex, name)
+	return buildXingzhouURIEx("tls", "k", host, port, sni, certSHA256, "", "", pskHex, name)
+}
+
+// BuildShareURIEx encodes a static TD-TLS-1 share URI supporting REALITY (pbk+sid) or legacy (fp).
+func BuildShareURIEx(host string, port int, sni, certSHA256, realityPubKey, realityShortID, pskHex, name string) (string, error) {
+	return buildXingzhouURIEx("tls", "k", host, port, sni, certSHA256, realityPubKey, realityShortID, pskHex, name)
 }
 
 // BuildSubURI encodes a hosted TD-TLS-1 subscription URI using base64url(32B SubToken).
 func BuildSubURI(host string, port int, sni, certSHA256, subTokenHex, name string) (string, error) {
-	return buildXingzhouURI("sub", "tok", host, port, sni, certSHA256, subTokenHex, name)
+	return buildXingzhouURIEx("sub", "tok", host, port, sni, certSHA256, "", "", subTokenHex, name)
+}
+
+// BuildSubURIEx encodes a hosted TD-TLS-1 subscription URI supporting REALITY (pbk+sid) or legacy (fp).
+func BuildSubURIEx(host string, port int, sni, certSHA256, realityPubKey, realityShortID, subTokenHex, name string) (string, error) {
+	return buildXingzhouURIEx("sub", "tok", host, port, sni, certSHA256, realityPubKey, realityShortID, subTokenHex, name)
 }
 
 // ParseSubURI strictly validates a xingzhou://sub?v=1... URI.
@@ -212,7 +248,7 @@ func ParseSubURI(raw string) (SubURIParams, error) {
 			return zero, errors.New("duplicate query parameter")
 		}
 		switch k {
-		case "v", "h", "p", "sni", "fp", "tok", "n":
+		case "v", "h", "p", "sni", "fp", "pbk", "sid", "tok", "n":
 		default:
 			return zero, errors.New("unknown query parameter")
 		}
@@ -236,11 +272,34 @@ func ParseSubURI(raw string) (SubURIParams, error) {
 	if !ok {
 		return zero, errors.New("invalid subscription SNI")
 	}
+
 	fpRaw := q.Get("fp")
-	if !subHex64RE.MatchString(fpRaw) {
-		return zero, errors.New("invalid subscription certificate fingerprint")
+	pbkRaw := q.Get("pbk")
+	sidRaw := q.Get("sid")
+	var (
+		fp         string
+		realityPub string
+		realitySID string
+	)
+	if pbkRaw != "" || sidRaw != "" {
+		if fpRaw != "" {
+			return zero, errors.New("subscription URI cannot mix fp and pbk/sid")
+		}
+		if _, err := ParseRealityKey(pbkRaw); err != nil {
+			return zero, errors.New("invalid subscription reality public key")
+		}
+		if _, err := ParseRealityShortID(sidRaw); err != nil {
+			return zero, errors.New("invalid subscription reality short_id")
+		}
+		realityPub = pbkRaw
+		realitySID = strings.ToLower(sidRaw)
+	} else {
+		if !subHex64RE.MatchString(fpRaw) {
+			return zero, errors.New("invalid subscription certificate fingerprint")
+		}
+		fp = strings.ToUpper(fpRaw)
 	}
-	fp := strings.ToUpper(fpRaw)
+
 	tokRaw := q.Get("tok")
 	if tokRaw == "" {
 		return zero, errors.New("missing subscription token")
@@ -265,33 +324,53 @@ func ParseSubURI(raw string) (SubURIParams, error) {
 		}
 	}
 	return SubURIParams{
-		Host:       host,
-		Port:       uint16(portNum),
-		SNI:        sni,
-		CertSHA256: fp,
-		SubToken:   tok,
-		Name:       name,
+		Host:             host,
+		Port:             uint16(portNum),
+		SNI:              sni,
+		CertSHA256:       fp,
+		RealityPublicKey: realityPub,
+		RealityShortID:   realitySID,
+		SubToken:         tok,
+		Name:             name,
 	}, nil
 }
 
-// FetchSubscription connects over uTLS (TLS 1.3 + pinned cert SHA-256),
-// authenticates exclusively with the member subscription token using
-// AuthSubMagic, and returns the validated xingzhou-sub/v1 JSON bytes.
+// FetchSubscription connects over uTLS (TLS 1.3 via XTLS REALITY or legacy
+// pinned cert SHA-256), authenticates exclusively with the member subscription
+// token using AuthSubMagic, and returns the validated xingzhou-sub/v1 JSON bytes.
 func FetchSubscription(ctx context.Context, cfg SubFetchConfig) ([]byte, error) {
 	host := strings.TrimSpace(cfg.Host)
 	if host == "" || cfg.Port == 0 || isZeroPSK(cfg.SubToken) {
 		return nil, ErrSubProtocol
 	}
-	fp := strings.ToUpper(strings.TrimSpace(cfg.CertSHA256))
-	if !subHex64RE.MatchString(fp) {
-		return nil, ErrSubProtocol
+	var (
+		expectedPin [32]byte
+		isReality   bool
+		realityPub  []byte
+		realitySID  [8]byte
+		err         error
+	)
+	if strings.TrimSpace(cfg.RealityPublicKey) != "" {
+		realityPub, err = ParseRealityKey(cfg.RealityPublicKey)
+		if err != nil {
+			return nil, ErrSubProtocol
+		}
+		realitySID, err = ParseRealityShortID(cfg.RealityShortID)
+		if err != nil {
+			return nil, ErrSubProtocol
+		}
+		isReality = true
+	} else {
+		fp := strings.ToUpper(strings.TrimSpace(cfg.CertSHA256))
+		if !subHex64RE.MatchString(fp) {
+			return nil, ErrSubProtocol
+		}
+		pinBytes, derr := hex.DecodeString(fp)
+		if derr != nil || len(pinBytes) != 32 {
+			return nil, ErrSubProtocol
+		}
+		copy(expectedPin[:], pinBytes)
 	}
-	pinBytes, err := hex.DecodeString(fp)
-	if err != nil || len(pinBytes) != 32 {
-		return nil, ErrSubProtocol
-	}
-	var expectedPin [32]byte
-	copy(expectedPin[:], pinBytes)
 
 	sni := strings.TrimSpace(cfg.SNI)
 	if sni == "" {
@@ -316,39 +395,51 @@ func FetchSubscription(ctx context.Context, cfg SubFetchConfig) ([]byte, error) 
 		_ = tc.SetNoDelay(true)
 	}
 
-	ucfg := &utls.Config{
-		ServerName:         sni,
-		InsecureSkipVerify: true,
-		MinVersion:         utls.VersionTLS13,
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
-				return ErrSubCertMismatch
+	var uc *utls.UConn
+	if isReality {
+		uc, err = dialReality(dialCtx, raw, sni, realityPub, realitySID)
+		if err != nil {
+			if errors.Is(err, ErrRealityVerificationFailed) {
+				return nil, ErrSubCertMismatch
 			}
-			got := sha256.Sum256(rawCerts[0])
-			if subtle.ConstantTimeCompare(got[:], expectedPin[:]) != 1 {
-				return ErrSubCertMismatch
-			}
-			return nil
-		},
-	}
-
-	uc := utls.UClient(raw, ucfg, utls.HelloChrome_Auto)
-	if err := uc.HandshakeContext(dialCtx); err != nil {
-		_ = raw.Close()
-		if errors.Is(err, ErrSubCertMismatch) {
-			return nil, ErrSubCertMismatch
+			return nil, fmt.Errorf("%w: %v", ErrSubConnectFailed, err)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrSubConnectFailed, err)
+	} else {
+		ucfg := &utls.Config{
+			ServerName:         sni,
+			InsecureSkipVerify: true,
+			MinVersion:         utls.VersionTLS13,
+			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				if len(rawCerts) == 0 {
+					return ErrSubCertMismatch
+				}
+				got := sha256.Sum256(rawCerts[0])
+				if subtle.ConstantTimeCompare(got[:], expectedPin[:]) != 1 {
+					return ErrSubCertMismatch
+				}
+				return nil
+			},
+		}
+
+		uc = utls.UClient(raw, ucfg, utls.HelloChrome_Auto)
+		if err := uc.HandshakeContext(dialCtx); err != nil {
+			_ = raw.Close()
+			if errors.Is(err, ErrSubCertMismatch) {
+				return nil, ErrSubCertMismatch
+			}
+			return nil, fmt.Errorf("%w: %v", ErrSubConnectFailed, err)
+		}
+		cs := uc.ConnectionState()
+		if cs.Version != utls.VersionTLS13 {
+			_ = uc.Close()
+			return nil, ErrSubProtocol
+		}
+		// Clear RenegotiateOnceAsClient set by HelloChrome_Auto to enable TLS 1.3 EKM.
+		ucfg.Renegotiation = utls.RenegotiateNever
 	}
 	defer uc.Close()
 
 	cs := uc.ConnectionState()
-	if cs.Version != utls.VersionTLS13 {
-		return nil, ErrSubProtocol
-	}
-	// Clear RenegotiateOnceAsClient set by HelloChrome_Auto to enable TLS 1.3 EKM.
-	ucfg.Renegotiation = utls.RenegotiateNever
-	cs = uc.ConnectionState()
 	ekm, err := cs.ExportKeyingMaterial(EKMLabel, nil, 32)
 	if err != nil {
 		return nil, ErrSubProtocol

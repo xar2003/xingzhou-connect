@@ -24,6 +24,7 @@ public sealed record SessionSnapshot(
             "VERIFIED" => onBackup ? "已连接（备用节点）" : "已连接",
             "RECHECKING" => onBackup ? "备用复检中" : "正在复检",
             "SWITCHING" => onBackup ? "正在切换至备用节点" : "正在切回主节点",
+            "PORT_BLOCKED" => onBackup ? "备用端口疑似阻断" : "端口疑似阻断",
             "DNS_FAILED" => onBackup ? "备用 DNS 待核实" : "DNS 待核实",
             "TCP_FAILED" => onBackup ? "备用 TCP 待核实" : "TCP 待核实",
             "TLS_FAILED" => onBackup ? "备用 TLS 待核实" : "TLS 待核实",
@@ -41,7 +42,7 @@ public sealed record SessionSnapshot(
     static readonly HashSet<string> WireStates = new(StringComparer.Ordinal)
     {
         "STARTING", "STARTED", "VERIFIED", "RECHECKING", "SWITCHING",
-        "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED",
+        "PORT_BLOCKED", "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED",
         "HELD", "FAULT", "DISCONNECTED"
     };
 
@@ -100,7 +101,7 @@ public static class TrayAlertGate
 
     public static bool IsAlerting(SessionSnapshot? s) =>
         s is { Connected: true } &&
-        s.State is "DNS_FAILED" or "TCP_FAILED" or "TLS_FAILED" or "CERT_FAILED" or "HELD" or "FAULT";
+        s.State is "PORT_BLOCKED" or "DNS_FAILED" or "TCP_FAILED" or "TLS_FAILED" or "CERT_FAILED" or "HELD" or "FAULT";
 
     public static bool IsImmediateDrop(SessionSnapshot? s) =>
         s != null && (s.UnexpectedDrop || (!s.Connected && s.State == "FAULT"));
@@ -227,7 +228,7 @@ public sealed class HealthJournal
     static readonly HashSet<string> AllowedStates = new(StringComparer.Ordinal)
     {
         "STARTING", "STARTED", "VERIFIED", "RECHECKING", "SWITCHING",
-        "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED",
+        "PORT_BLOCKED", "DNS_FAILED", "TCP_FAILED", "TLS_FAILED", "CERT_FAILED",
         "HELD", "FAULT", "DISCONNECTED", "SWITCHED", "RETURNED",
         "RESTARTED", "ROLLED_BACK", "DROPPED", "START_FAILED",
         "APPLIED", "REJECTED", "CHECKED", "UNHEALTHY", "unknown"
