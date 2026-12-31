@@ -237,12 +237,22 @@ func TestAnyTLSCoalescedFragmentPaddingDestroysClientHelloLength(t *testing.T) {
 			t.Fatalf("expected ClientHello split into >=2 coalesced writes, got %d", len(w.writes))
 		}
 		var stream bytes.Buffer
-		for _, wr := range w.writes {
-			if len(wr) == len(hello)+3 {
-				t.Fatalf("a single write equals the raw framed ClientHello length (%d)", len(wr))
+		for i, wr := range w.writes {
+			if len(wr) < 6 || wr[0] != FrameData {
+				t.Fatalf("write %d must start with FrameData", i)
+			}
+			dlen := int(wr[1])<<8 | int(wr[2])
+			if dlen <= 0 || dlen >= len(hello) {
+				t.Fatalf("write %d fragment data length %d was not split from %d", i, dlen, len(hello))
+			}
+			if 3+dlen >= len(wr) || wr[3+dlen] != FramePad {
+				t.Fatalf("write %d missing coalesced FramePad inside same write", i)
 			}
 			sizes[len(wr)] = true
 			stream.Write(wr)
+		}
+		if stream.Len() <= len(hello)+3 {
+			t.Fatalf("coalesced padded stream (%d) did not exceed raw framed length (%d)", stream.Len(), len(hello)+3)
 		}
 		// Reassemble via the wire reader: data frames concatenate to the exact input.
 		var rebuilt bytes.Buffer
