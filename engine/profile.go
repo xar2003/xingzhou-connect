@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const version = "0.9.7"
+const version = "0.9.8"
 const maxConfig = 512 << 10
 
 var invalid = errors.New("invalid profile")

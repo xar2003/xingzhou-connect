@@ -21,6 +21,9 @@ public partial class Shell
             using var output = File.Create(Path.Combine(directory, file + ".png")); enc.Save(output);
         }
         Go(0); Draw("home");
+        previewClipboardInvite = new InvitePreview("xingzhou://sub?v=1", "室友小王-笔记本", "192.0.2.45", 443, IsSubscription: true, IsReality: true, ExtractedFromChat: true);
+        Go(0); Draw("carpool-home");
+        previewClipboardInvite = null;
         Go(1);
         foreach (var proto in Enum.GetValues<Protocol>())
         {
@@ -106,22 +109,22 @@ public partial class Shell
         };
         var sampleUpdateManifest = new UpdateManifest(
             Schema: Updater.ManifestSchema,
-            Version: "0.9.8",
-            PublishedUtc: "2026-12-31T02:00:00Z",
-            AssetName: "Xingzhou-Connect-0.9.8.zip",
-            AssetSize: 55_320_640,
+            Version: "0.9.9",
+            PublishedUtc: "2027-01-01T02:00:00Z",
+            AssetName: "Xingzhou-Connect-0.9.9.zip",
+            AssetSize: 55_480_320,
             AssetSha256: string.Concat(Enumerable.Repeat("9a4f", 16)),
             MinClientVersion: "0.9.0",
             Notes:
             [
-                "默认启用 XTLS REALITY 防阻断伪装（免域名免证书，主动探测透明回落真实公网大站）",
-                "新增 AnyTLS 首 8 包内层握手随机分片与合并填充，消除 TLS-in-TLS 长度指纹",
-                "物理网卡直连复核精确识别「端口疑似阻断 (PORT_BLOCKED)」，支持旧服务端一键原地升级 REALITY"
+                "新增一键微信拼车邀请卡与聊天整段智能提取口令，好友零门槛 30 秒导入并立即连接",
+                "首页新增剪贴板拼车口令自动感知横幅，开箱自动启用国内网站直连与迅雷/BT 直连保护",
+                "车主首页新增「邀请拼车」直达签发入口，分流规则页支持一键添加常见 P2P/BT 下载器强制直连"
             ]);
         var sampleUpdateCheck = new UpdateCheckResult(
             UpdateAvailable: true,
             Eligible: true,
-            CurrentVersion: "0.9.7",
+            CurrentVersion: "0.9.8",
             Manifest: sampleUpdateManifest,
             SourceLabel: "国内镜像",
             BaseUrl: Updater.DefaultMirrorBaseUrl,
@@ -379,7 +382,7 @@ public partial class Shell
         var tlsPlanned = new ServerState
         {
             State = "planned",
-            Version = "0.9.7",
+            Version = "0.9.8",
             Host = tlsTarget.Host,
             Mode = tlsTarget.Mode,
             Port = tlsTarget.Port,
@@ -425,7 +428,7 @@ public partial class Shell
             CertSHA256 = "",
             RealityPublicKey = previewRealityPubA,
             RealityShortID = previewRealitySidA,
-            Previous = "0.9.6",
+            Previous = "0.9.7",
             PreviousHash = new string('b', 64),
             SupportsMembers = true,
             SupportsSubscriptions = true,
@@ -557,7 +560,10 @@ public partial class Shell
             onExport: () => { },
             onCopy: () => { },
             onImportLocal: () => { },
-            onClose: () => { });
+            onClose: () => { },
+            onCopySub: () => { },
+            onCopyShare: () => { },
+            onCopyInviteCard: () => { });
         Body.Children.Add(issuedPanel);
         Say("服务端不保留明文交付副本；关闭本窗口后无法再次查看该密钥（如遗失，吊销后 3 秒重新签发即可）。");
         Draw("member-issued");
@@ -573,7 +579,7 @@ public partial class Shell
         nodes[current] = nodes[current] with { Name = "示例节点", Host = "192.0.2.45" };
         Go(5); Draw("server");
         var target = new DeployTarget("192.0.2.45", 22, "root", "", "", "wg", 51820);
-        var example = new ServerState { State = "planned", Version = "0.9.7", Host = target.Host, Mode = target.Mode, Port = target.Port };
+        var example = new ServerState { State = "planned", Version = "0.9.8", Host = target.Host, Mode = target.Mode, Port = target.Port };
         previewDeployment = new DeploymentPlan(target, "example-gateway", "arm64", new string('a', 64), example);
         Go(5); Draw("server-plan");
         previewDeployment = previewDeployment with

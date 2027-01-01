@@ -26,8 +26,8 @@ static class CoreV072Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.7", "v072 XingzhouContract.ClientVersion == 0.9.7");
-        check(DiagnosticReport.ClientVersion == "0.9.7", "v072 DiagnosticReport.ClientVersion == 0.9.7");
+        check(XingzhouContract.ClientVersion == "0.9.8", "v072 XingzhouContract.ClientVersion == 0.9.8");
+        check(DiagnosticReport.ClientVersion == "0.9.8", "v072 DiagnosticReport.ClientVersion == 0.9.8");
     }
 
     static void VerifyStarterPresetsUntouched(Action<bool, string> check)

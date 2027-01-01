@@ -100,6 +100,7 @@ internal static class ServiceUi
         }
         try
         {
+            Expect(Has("粘贴口令上车") && Has("一键部署开服"), "0.9.8 beginner dual-card carpool home visible");
             await Press("服务器部署");
             Expect(Has("① 初始化密钥并检查服务器") && !Has("部署并导入") && !Has("卸载"), "beginner mode default, no write before inspection");
             var pwdField = Tree(panel).Single(e => AutomationProperties.GetName(e) == "云商一次性初始密码");

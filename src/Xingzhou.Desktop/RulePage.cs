@@ -161,14 +161,16 @@ public partial class Shell
             }
         }
 
-        // ---- Top Header Tools: Preset / Domestic Direct / Import Rules / Export Rules / Sync All Nodes ----
+        // ---- Top Header Tools: Preset / Domestic Direct / P2P Direct / Import Rules / Export Rules / Sync All Nodes ----
         Button presetBtn = Btn("载入常用预设", () => { });
         Button domesticPresetBtn = Btn("国内直连预设", () => { });
+        Button p2pDirectBtn = Btn("防 BT 走节点", () => { });
         Button importRulesBtn = Btn("导入规则", () => { });
         Button exportRulesBtn = Btn("导出规则", () => { });
         Button syncAllBtn = Btn("同步到全部节点", () => { });
         presetBtn.ToolTip = "补充常见国内直连应用（微信、QQ、腾讯会议、钉钉等）与浏览器按网站预设，不覆盖已有规则";
         domesticPresetBtn.ToolTip = "一键添加 40 项常见国内网站及云/静态资源 CDN（含火山引擎、阿里云、腾讯云、华为云、飞书、B 站、淘宝、京东、抖音、小红书、知乎等，不覆盖已有自定义规则），并自动走本地直连 DNS 解析。";
+        p2pDirectBtn.ToolTip = "一键将迅雷、qBittorrent、uTorrent、BitComet、Motrix、aria2c 等常见 P2P/BT 下载器强制设为「直连」，防止拼车或日常下载污染纯净出口 IP（不覆盖已有规则）";
         importRulesBtn.ToolTip = "导入行舟分流规则包 (.json)，仅包含默认出口、应用与网站分流规则，不含任何服务器地址或密钥";
         exportRulesBtn.ToolTip = "仅导出当前草稿的默认出口、应用与网站分流规则（xingzhou-rules/v1），绝不包含服务器地址或密钥";
         syncAllBtn.IsEnabled = nodes.Count > 1 && !busy;
@@ -177,19 +179,20 @@ public partial class Shell
             : "保存 2 个及以上节点后，可将规则一键同步到全部节点";
         AutomationProperties.SetName(presetBtn, "载入常用预设");
         AutomationProperties.SetName(domesticPresetBtn, "国内直连预设");
+        AutomationProperties.SetName(p2pDirectBtn, "防 BT 走节点");
         AutomationProperties.SetName(importRulesBtn, "导入规则");
         AutomationProperties.SetName(exportRulesBtn, "导出规则");
         AutomationProperties.SetName(syncAllBtn, "同步到全部节点");
-        var headerToolBtns = new[] { presetBtn, domesticPresetBtn, importRulesBtn, exportRulesBtn, syncAllBtn };
+        var headerToolBtns = new[] { presetBtn, domesticPresetBtn, p2pDirectBtn, importRulesBtn, exportRulesBtn, syncAllBtn };
         foreach (var toolBtn in headerToolBtns)
         {
-            toolBtn.FontSize = 13.5;
+            toolBtn.FontSize = 13;
             toolBtn.MinHeight = 35;
-            toolBtn.Padding = new Thickness(11, 5, 11, 5);
+            toolBtn.Padding = new Thickness(10, 5, 10, 5);
         }
         AddActions(Tools, headerToolBtns);
         foreach (var toolBtn in headerToolBtns)
-            toolBtn.Margin = new Thickness(6, 0, 0, 0);
+            toolBtn.Margin = new Thickness(5, 0, 0, 0);
 
         // ---- Policy Defaults Strip ----
         var fallback = Dropdown([priRoleLabel, "直连"], defaultVia == "direct" ? 1 : 0);
@@ -1371,6 +1374,20 @@ public partial class Shell
             sites.Clear(); sites.AddRange(updated.Sites);
             RenderRows();
             Say($"已补充 {addedSites} 条国内直连与 CDN 规则（本地 DNS 直连解析，点击保存生效）。");
+        });
+
+        p2pDirectBtn.Click += (_, _) => Try(() =>
+        {
+            var (updated, added) = RulePresets.ApplyP2pDirectProtection(BuildDraft(), overwriteExisting: false);
+            if (added == 0)
+            {
+                Say("常见 BT/P2P 下载器直连保护规则已全部存在。");
+                return;
+            }
+            PushUndo();
+            apps.Clear(); apps.AddRange(updated.Apps);
+            RenderRows();
+            Say($"已添加 {added} 款常见 BT/P2P 下载器为强制直连（保护纯净出口 IP），点击保存后生效。");
         });
 
         importRulesBtn.Click += (_, _) => Try(() =>

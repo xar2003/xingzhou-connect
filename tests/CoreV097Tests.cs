@@ -8,8 +8,8 @@ static class CoreV097Tests
 
     public static Task Verify(Action<bool, string> check, Action<Action, string> refuse)
     {
-        check(XingzhouContract.ClientVersion == "0.9.7", "v097 XingzhouContract.ClientVersion == 0.9.7");
-        check(DiagnosticReport.ClientVersion == "0.9.7", "v097 DiagnosticReport.ClientVersion == 0.9.7");
+        check(XingzhouContract.ClientVersion == "0.9.8", "v097 XingzhouContract.ClientVersion == 0.9.8");
+        check(DiagnosticReport.ClientVersion == "0.9.8", "v097 DiagnosticReport.ClientVersion == 0.9.8");
         check(DeployTarget.DefaultTlsSni == "www.apple.com", "v097 default deploy SNI is a real public REALITY target");
 
         string pbk = B64Url(RandomNumberGenerator.GetBytes(32));

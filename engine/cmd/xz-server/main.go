@@ -34,7 +34,7 @@ const (
 	serviceConfig = "/etc/xingzhou-connect/service.json"
 )
 
-const release = "0.9.7"
+const release = "0.9.8"
 var usage = errors.New("usage: xz-server plan|install --mode wg|awg --host IPv4 [--port N --client IP --dns IP --lan-source IP] | status | restart|upgrade|rollback|uninstall|claim|ack --expect STAMP | trial SOURCE_IP --host LAN_IP [options] | gen-tls-config [flags] | serve-tls [flags] | plan-tls|install-tls --host IPv4 [--port N --sni HOST --wan-dev auto|DEV --node-id ID --label LABEL] | status-tls|verify-tls | claim-tls|ack-tls|restart-tls|upgrade-tls|rollback-tls|uninstall-tls|list-tls-members|issue-tls-member|revoke-tls-member|rotate-tls-member-sub|prune-tls-member --expect STAMP | enable-reality-tls --expect STAMP [--sni HOST] | version")
 
 func parse(args []string) (gateway.Options, error) {

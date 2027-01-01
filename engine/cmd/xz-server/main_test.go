@@ -98,8 +98,8 @@ func TestGenTLSConfigCommand(t *testing.T) {
 }
 
 func TestVersionAndTLSCommandDispatch(t *testing.T) {
-	if release != "0.9.7" {
-		t.Fatalf("release=%q want 0.9.7", release)
+	if release != "0.9.8" {
+		t.Fatalf("release=%q want 0.9.8", release)
 	}
 	if err := command([]string{"version"}); err != nil {
 		t.Fatalf("version command failed: %v", err)

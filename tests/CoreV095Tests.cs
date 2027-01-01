@@ -92,8 +92,8 @@ static class CoreV095Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.7", "v095 XingzhouContract.ClientVersion == 0.9.7");
-        check(DiagnosticReport.ClientVersion == "0.9.7", "v095 DiagnosticReport.ClientVersion == 0.9.7");
+        check(XingzhouContract.ClientVersion == "0.9.8", "v095 XingzhouContract.ClientVersion == 0.9.8");
+        check(DiagnosticReport.ClientVersion == "0.9.8", "v095 DiagnosticReport.ClientVersion == 0.9.8");
     }
 
     static void VerifyDualExitModelAndValidation(string tempDir, Action<bool, string> check, Action<Action, string> refuse)
@@ -499,7 +499,7 @@ static class CoreV095Tests
         var snap = new SessionSnapshot("VERIFIED", "已连接", "primary", "tls", 28, true, false, false, null, roundTrippedView);
         string report = DiagnosticReport.BuildRedactedReport(primary, null, snap, roundTrippedView, journal, secondary);
 
-        check(report.Contains("0.9.7", StringComparison.Ordinal) &&
+        check(report.Contains("0.9.8", StringComparison.Ordinal) &&
               report.Contains("应用规则总数：6（proxy=1, secondary=2, direct=1, deny=1, web=1）", StringComparison.Ordinal) &&
               report.Contains("网站规则总数：5（proxy=1, secondary=2, direct=1, deny=1）", StringComparison.Ordinal),
               "v095 DiagnosticReport counts secondary apps and sites separately");

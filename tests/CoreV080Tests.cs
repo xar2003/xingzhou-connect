@@ -99,8 +99,8 @@ static class CoreV080Tests
 
     static void VerifyVersionContract(Action<bool, string> check)
     {
-        check(XingzhouContract.ClientVersion == "0.9.7", "v080 XingzhouContract.ClientVersion == 0.9.7");
-        check(DiagnosticReport.ClientVersion == "0.9.7", "v080 DiagnosticReport.ClientVersion == 0.9.7");
+        check(XingzhouContract.ClientVersion == "0.9.8", "v080 XingzhouContract.ClientVersion == 0.9.8");
+        check(DiagnosticReport.ClientVersion == "0.9.8", "v080 DiagnosticReport.ClientVersion == 0.9.8");
     }
 
     static void VerifyShareUri(Action<bool, string> check, Action<Action, string> refuse)

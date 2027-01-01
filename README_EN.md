@@ -12,7 +12,7 @@ Includes four modular protocol engines — **AnyTLS (`TD-TLS-1 · REALITY · BBR
 
 ![Xingzhou Connect Home](docs/images/home.png)
 
-[Download Latest Release](https://github.com/xar2003/xingzhou-connect/releases/latest) · [Quick Start (CN)](START.md) · [Server Deployment (CN)](docs/SERVER.md) · [Testing & Verification (CN)](docs/TESTING.md) · [Dependencies & Licensing (CN)](docs/DEPENDENCIES.md)
+[Download Latest Release](https://github.com/xar2003/xingzhou-connect/releases/latest) · [Domestic Mirror (CN)](https://dl.xiao.uno/xingzhou/) · [Quick Start (CN)](START.md) · [Server Deployment (CN)](docs/SERVER.md) · [Testing & Verification (CN)](docs/TESTING.md) · [Dependencies & Licensing (CN)](docs/DEPENDENCIES.md)
 
 ---
 
@@ -40,13 +40,18 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ---
 
-## Key Capabilities (`v0.9.7`)
+## Key Capabilities (`v0.9.8`)
 
-- **XTLS REALITY Anti-Blocking Camouflage, Coalesced First-Packet Fragment Padding, Honest `PORT_BLOCKED` Diagnostics & 1-Click In-Place Migration (`0.9.7`)**:
+- **1-Minute Beginner Carpool Onboarding, 1-Click WeChat Invite Card, Full-Message Token Auto-Sense, Clean-IP P2P Protection & Domestic Beginner Download Page (`0.9.8`)**:
+  - **1-Click WeChat Carpool Invite Card & Home Quick Entry (`邀请拼车`)**: dedicated quick entry on Home and **Server Deployment** issues an isolated 32B PSK member credential and copies a formatted WeChat invite card (bundling the domestic HTTPS beginner download link + invite token, protected by 60-second SHA-256-guarded clipboard auto-clear).
+  - **Taobao-Style Full-Message Token Auto-Extraction & First-Launch Clipboard Auto-Sense (`一键导入并立即连接`)**: automatically extracts `xingzhou://sub?...` or `xingzhou://tls?...` tokens embedded anywhere inside a full chat message without manual link trimming; on a fresh launch, Home automatically senses a valid token on the clipboard and offers a 1-click **Import & Connect Immediately (`一键导入并立即连接`)** banner.
+  - **Built-In Clean-IP Carpool Protection (`ApplyCarpoolStarter`)**: invite onboarding automatically configures **40 domestic websites & cloud CDNs** plus **13 common P2P/BT downloaders** (`Thunder`, `qBittorrent`, `uTorrent`, `BitComet`, `Motrix`, `aria2c`, etc.) to **forced direct (`direct`)**, preventing accidental BitTorrent/P2P traffic from polluting shared clean server IPs.
+  - **Zero-Dependency Domestic HTTPS Beginner Download Page (`https://dl.xiao.uno/xingzhou/` · `docs/mirror/index.html`)**: single self-contained static HTML5 page reading same-origin `latest.json` for 1-click Windows x64 ZIP download, copyable SHA-256 verification box, honest Windows SmartScreen 2-click guidance, and a 30-second 3-step visual onboarding walkthrough.
+- **XTLS REALITY Anti-Blocking Camouflage, Coalesced First-Packet Fragment Padding, Honest `PORT_BLOCKED` Diagnostics & 1-Click In-Place Migration (`0.9.7+`)**:
   - **Default XTLS REALITY Camouflage (Zero Domain / Zero Self-Signed Cert)**: new AnyTLS deployments and nodes default to **XTLS REALITY** targeting `www.apple.com` (with 1-click chips for `learn.microsoft.com` / `www.icloud.com`), eliminating fake `.internal` SNIs and self-signed certificate fingerprints. Unauthenticated active probes are rate-limited and transparently relayed to the real destination, receiving its genuine public CA-signed certificate; 100% backward-compatible with legacy certificate-pinned AnyTLS nodes.
   - **Symmetric Coalesced First-Packet Fragment + Padding Obfuscation**: both client and server split inner TLS ClientHello/ServerHello across the first 8 packets per stream into randomized fragments coalesced with `FramePad` inside a single outer TLS 1.3 record write — defeating TLS-in-TLS length fingerprinting with zero bulk-transfer overhead from packet 8 onward.
   - **Physical-Uplink Verification & Honest `PORT_BLOCKED` ("端口疑似阻断") Diagnostics**: when an in-tunnel DoT probe times out, the engine performs a 2.5s direct physical-uplink TCP check against `server:port`; if the outer port is blackholed along the route, it reports **`PORT_BLOCKED`** instead of a misleading `"DNS 待核实"` (`DNS_FAILED`), while dual-exit sessions continue enforcing the strict anti-ban confirmation gate (never silent IP auto-switching).
-  - **1-Click In-Place Server REALITY Migration (`enable-reality-tls`)**: **Server Deployment** detects legacy Pin-TLS servers and offers a 1-click **Upgrade to REALITY Anti-Blocking (`升级为 REALITY 防阻断`)** workflow that upgrades `xz-server` to `0.9.7` if needed, generates X25519 REALITY keys + ShortID, updates the local DPAPI profile in-place while preserving owner PSK, members, and all split-routing rules, and verifies the real public CA decoy handshake over the physical NIC.
+  - **1-Click In-Place Server REALITY Migration (`enable-reality-tls`)**: **Server Deployment** detects legacy Pin-TLS servers and offers a 1-click **Upgrade to REALITY Anti-Blocking (`升级为 REALITY 防阻断`)** workflow that upgrades `xz-server` to `0.9.8` if needed, generates X25519 REALITY keys + ShortID, updates the local DPAPI profile in-place while preserving owner PSK, members, and all split-routing rules, and verifies the real public CA decoy handshake over the physical NIC.
 - **Seamless Live Hot-Selection (Primary/Secondary Exits & Node Editing) + Zero-Disconnect Second-Server Deployment (`0.9.6+`)**:
   - **Live Home Hot-Select Dropdowns (Scroll-Wheel Protected)**: switch the **Primary Exit** or **Secondary Exit (2nd Server)** directly from the Home card even while connected — Xingzhou validates, persists to Windows DPAPI, and performs a clean automatic disconnect → reconnect; when no second AnyTLS node exists yet, a 1-click **＋ Deploy 2nd Server** button opens the guided wizard without dropping your active tunnel.
   - **Live Connected Node Editing & Smart Impact Classification (`NodeSwitchPolicy`)**: **Node Settings** is no longer locked read-only while connected — freely browse, edit, create, or import standby nodes without interrupting the active tunnel; metadata-only updates (`Name` / `ExitRoleLabel`) hot-apply with zero drop; tunnel or dual-exit binding edits save and seamlessly reconnect automatically, with 1-click **Set as Secondary & Reconnect** and **Switch Primary & Reconnect** actions.
@@ -112,9 +117,9 @@ Developers and engineers working heavily with cloud dev tools, AI platforms, and
 
 ## Quick Start
 
-1. Download `Xingzhou-Connect-x.y.z.zip` from [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest), extract it, and run `Xingzhou.Connect.exe`.
-2. **Beginner 4-Step Server Deploy**: Open **Server Deployment (服务器部署)**, enter your Linux host's public IPv4, SSH port, user, and one-time initial password (or switch to your existing SSH key), click **① Init Key & Inspect Server** → verify host fingerprint → **Deploy & Import**, wait for the automatic `:443` physical-uplink TLS verification pass, and click **Go Connect →**.
-3. **Import existing configs**: Paste a hosted subscription link (`xingzhou://sub?...`) or offline share code (`xingzhou://tls?...`), or drag and drop `tls-nodes.json` or a WireGuard / AmneziaWG `.conf` file onto the window to store it encrypted in Windows DPAPI.
+1. Download `Xingzhou-Connect-x.y.z.zip` from [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest) or the domestic HTTPS download page ([dl.xiao.uno/xingzhou](https://dl.xiao.uno/xingzhou/)), right-click **Extract All**, and run `Xingzhou.Connect.exe`.
+2. **Beginner 4-Step Server Deploy**: Open **Server Deployment (服务器部署)**, enter your Linux host's public IPv4, SSH port, user, and one-time initial password (or switch to your existing SSH key), click **① Init Key & Inspect Server** → verify host fingerprint → **Deploy & Import**, wait for the automatic `:443` physical-uplink TLS verification pass, and click **Go Connect →** (use **邀请拼车** anytime to generate a 1-click WeChat invite card for additional devices or trusted friends).
+3. **30-Second Invite Onboarding / Existing Configs**: Copy the entire invite message from chat and launch Xingzhou Connect — Home automatically senses the clipboard token for 1-click **Import & Connect Immediately (`一键导入并立即连接`)** with built-in 40-site domestic + 13-app P2P forced-direct protection (`ApplyCarpoolStarter`); or drag and drop `tls-nodes.json` / WireGuard / AmneziaWG `.conf` onto the window to encrypt it into Windows DPAPI.
 
 ---
 
@@ -129,12 +134,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.7.zip` release package with `SHA256SUMS`).
+Pass `-Offline` once Go and .NET caches are populated. Artifacts are written to `artifacts/` (`Xingzhou.Connect.exe`, 4 standalone protocol component ZIPs, `amd64`/`arm64` Linux `xz-server` binaries, UI render previews, and the deterministic `Xingzhou-Connect-0.9.8.zip` release package with `SHA256SUMS`).
 
 Maintainers sign release manifests offline using Windows CurrentUser DPAPI-sealed ECDSA P-256 keys (stored outside the repository):
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.7.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.8.zip -MinClientVersion 0.6.0 -Notes "Release highlights"
 ```
 
 ---
@@ -144,7 +149,8 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | Path | Responsibility |
 | --- | --- |
 | `src/Xingzhou.Desktop/` | WPF desktop UI, 4-step beginner deploy wizard & physical-uplink `:443` verification UI (`ServerPage.cs`), early Named Pipe `SSH_ASKPASS` handler (`App.xaml.cs`), per-member credential/subscription dialogs (`MemberDialogs.cs`), signed dual-source updater UI (`UpdateDialog.cs`), 3-tab hot-reload rules page, native app icons, cache cleanup card, live throughput charts, LAN passthrough strip, and redacted diagnostics |
-| `src/Xingzhou.Core/` | Dual-exit model & anti-ban `PrimaryExitAlertGate`, DPAPI saved server coordinate store (`ServerTargetStore`), zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & share codes (`Subscription.cs`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
+| `src/Xingzhou.Core/` | Dual-exit model & anti-ban `PrimaryExitAlertGate`, DPAPI saved server coordinate store (`ServerTargetStore`), zero-disk-persistence Named Pipe password-to-Ed25519 bootstrap & anti-lockout SSH hardening (`SshBootstrap.cs`), physical-uplink `:443` TLS reachability probe (`PortReachabilityProbe.cs`), zero-trust updater (`Updater.cs`), hosted subscription & full-message token extraction (`Subscription.cs`), clean-IP P2P direct protection preset (`RulePresets.ApplyCarpoolStarter`), old-cache cleaner (`StorageCleaner.cs`), config & `xingzhou-rules/v1` parsers, Windows DPAPI storage, engine verification, SSH deployment with rule inheritance, Broker hot-reload & failover supervisor, telemetry client |
+| `docs/mirror/` | Zero-dependency static Chinese beginner download page (`index.html`, reading same-origin `latest.json` with SHA-256 copy & 3-step onboarding walkthrough) |
 | `engine/` | Four standalone Go engines (`wg` / `awg` / `tcp` / `tls`), inbound/outbound byte accounting, health probing, and `XINGZHOU_TELEM_PIPE` |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS wire protocol, XTLS REALITY handshake & rate-limited decoy fallback, coalesced first-8-packet fragment padding, uTLS pre-warmed session pool, server relay, and zero-subprocess Linux BBR/fq telemetry |
 | `engine/cmd/xz-server/` | Single static Linux binary (`amd64`/`arm64`) managing AnyTLS and WireGuard/AmneziaWG lifecycles |

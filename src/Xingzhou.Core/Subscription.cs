@@ -24,12 +24,27 @@ public sealed record SubscriptionSyncResult(
     string MemberLabel,
     string UpdatedUtc);
 
+public sealed record InvitePreview(
+    string ExtractedUri,
+    string DisplayLabel,
+    string Host,
+    int Port,
+    bool IsSubscription,
+    bool IsReality,
+    bool ExtractedFromChat)
+{
+    public override string ToString() =>
+        $"InvitePreview({DisplayLabel}, {Host}:{Port}, Sub={IsSubscription}, Reality={IsReality}, Chat={ExtractedFromChat}, Uri={Subscription.MaskUri(ExtractedUri)})";
+}
+
 public static class Subscription
 {
     public const string SubSchema = "xingzhou-sub/v1";
+    public const string DefaultDownloadLandingUrl = "https://dl.xiao.uno/xingzhou/";
     public const int MaxUriLength = 2048;
     public const int MaxSubPayloadBytes = 32768;
     public const int MaxSubStderrBytes = 4096;
+    const int MaxInvitePeekChars = 16384;
 
     const string SharePrefix = "xingzhou://tls?";
     const string SubPrefix = "xingzhou://sub?";
@@ -46,6 +61,14 @@ public static class Subscription
         RegexOptions.Compiled);
     static readonly Regex MaskSecretParamRx = new(@"([?&](?:tok|k)=)[^&#\s]*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly Regex Base64Url43Rx = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.Compiled);
+    static readonly Regex InviteTokenRx = new(
+        @"xingzhou://(?:sub|tls)\?[^\s\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFE00-\uFE0F\uFEFF\uD800-\uDFFF\u2190-\u27BF\u2B00-\u2BFF""'<>`\\#,;!?:「」『』【】（）()\[\]{}《》〈〉“”‘’，。；！？、：…—]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly char[] TrailingChatPunctuation =
+    [
+        '.', ',', ';', '!', '?', ':', ')', ']', '}', '>', '\'', '"', '`',
+        '。', '，', '；', '！', '？', '：', '）', '】', '」', '』', '》', '〈', '〉', '、', '“', '”', '‘', '’', '…', '—'
+    ];
 
     static readonly HashSet<string> AllowedShareKeys = new(StringComparer.Ordinal)
     {
@@ -71,6 +94,146 @@ public static class Subscription
         !string.IsNullOrEmpty(raw) && raw.Trim().StartsWith(SubPrefix, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsSupportedUri(string? raw) => IsShareUri(raw) || IsSubUri(raw);
+
+    static List<string> CollectDistinctUriCandidates(string? rawText)
+    {
+        var results = new List<string>(2);
+        if (string.IsNullOrWhiteSpace(rawText))
+            return results;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match match in InviteTokenRx.Matches(rawText))
+        {
+            string candidate = match.Value.TrimEnd(TrailingChatPunctuation);
+            if (candidate.Length <= SubPrefix.Length)
+                continue;
+
+            string prefix = candidate[..SubPrefix.Length];
+            if (prefix.Equals(SubPrefix, StringComparison.OrdinalIgnoreCase) && !prefix.Equals(SubPrefix, StringComparison.Ordinal))
+                candidate = SubPrefix + candidate[SubPrefix.Length..];
+            else if (prefix.Equals(SharePrefix, StringComparison.OrdinalIgnoreCase) && !prefix.Equals(SharePrefix, StringComparison.Ordinal))
+                candidate = SharePrefix + candidate[SharePrefix.Length..];
+
+            if (!candidate.AsSpan(SubPrefix.Length).Contains('='))
+                continue;
+
+            if (seen.Add(candidate))
+                results.Add(candidate);
+        }
+        return results;
+    }
+
+    public static bool TryExtractUri(string? rawText, out string extractedUri)
+    {
+        var candidates = CollectDistinctUriCandidates(rawText);
+        if (candidates.Count == 1 && candidates[0].Length <= MaxUriLength)
+        {
+            extractedUri = candidates[0];
+            return true;
+        }
+        extractedUri = "";
+        return false;
+    }
+
+    public static string ExtractSupportedUri(string? rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+            throw new InputError("请粘贴好友发来的拼车邀请消息、专属订阅链接（xingzhou://sub?...）或分享码（xingzhou://tls?...）。");
+
+        var candidates = CollectDistinctUriCandidates(rawText);
+        if (candidates.Count > 1)
+            throw new InputError("检测到多条不同的拼车口令，请每次仅粘贴一条。");
+
+        if (!TryExtractUri(rawText, out string uri))
+            throw new InputError("未能识别有效的行舟口令，请粘贴包含 xingzhou://sub?... 或 xingzhou://tls?... 的消息。");
+
+        if (IsSubUri(uri))
+            _ = ParseSubUri(uri);
+        else if (IsShareUri(uri))
+            _ = ParseShareUri(uri);
+        else
+            throw new InputError("未能识别有效的行舟口令，请粘贴包含 xingzhou://sub?... 或 xingzhou://tls?... 的消息。");
+
+        return uri;
+    }
+
+    public static bool TryPeekInvite(string? rawText, out InvitePreview? preview)
+    {
+        preview = null;
+        if (string.IsNullOrWhiteSpace(rawText) || rawText.Length > MaxInvitePeekChars)
+            return false;
+
+        try
+        {
+            if (!TryExtractUri(rawText, out string uri))
+                return false;
+
+            bool fromChat = !string.Equals(rawText.Trim(), uri, StringComparison.Ordinal);
+            if (IsSubUri(uri))
+            {
+                var p = ParseSubUri(uri);
+                string label = string.IsNullOrWhiteSpace(p.Name) ? $"{p.Host}:{p.Port}" : p.Name;
+                preview = new InvitePreview(uri, label, p.Host, p.Port, IsSubscription: true, IsReality: p.IsReality, ExtractedFromChat: fromChat);
+                return true;
+            }
+            if (IsShareUri(uri))
+            {
+                var n = ParseShareUri(uri);
+                string label = string.IsNullOrWhiteSpace(n.Name) ? $"{n.Host}:{n.Port}" : n.Name;
+                preview = new InvitePreview(uri, label, n.Host, n.Port, IsSubscription: false, IsReality: n.IsReality, ExtractedFromChat: fromChat);
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            preview = null;
+            return false;
+        }
+    }
+
+    static string SanitizeInviteText(string? raw, int maxLen, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return fallback;
+        var sb = new StringBuilder(Math.Min(raw.Length, maxLen + 8));
+        foreach (char ch in raw)
+        {
+            if (!char.IsControl(ch))
+                sb.Append(ch);
+        }
+        string cleaned = sb.ToString().Trim();
+        if (cleaned.Length == 0)
+            return fallback;
+        if (cleaned.Length <= maxLen)
+            return cleaned;
+        int len = char.IsHighSurrogate(cleaned[maxLen - 1]) ? maxLen - 1 : maxLen;
+        string clamped = cleaned[..len].TrimEnd();
+        return clamped.Length > 0 ? clamped : fallback;
+    }
+
+    public static string BuildCarpoolInviteCard(
+        string subOrShareUri,
+        string? memberLabel = null,
+        string? clientVersion = null,
+        string? downloadUrl = null)
+    {
+        string cleanUri = ExtractSupportedUri(subOrShareUri);
+        string candidateLabel = SanitizeInviteText(memberLabel, maxLen: 40, fallback: "");
+        if (candidateLabel.Length == 0 && TryPeekInvite(cleanUri, out var peek) && peek != null)
+            candidateLabel = SanitizeInviteText(peek.DisplayLabel, maxLen: 40, fallback: "");
+        string label = candidateLabel.Length > 0 ? candidateLabel : "拼车成员";
+
+        string ver = SanitizeInviteText(clientVersion, maxLen: 32, fallback: XingzhouContract.ClientVersion);
+        string dl = SanitizeInviteText(downloadUrl, maxLen: 512, fallback: DefaultDownloadLandingUrl);
+
+        return $"【行舟 Connect 拼车邀请 · {label}】\n" +
+               $"1. 免代理直连下载 Windows 客户端（v{ver}）：\n" +
+               $"{dl}\n" +
+               "2. 复制本条完整消息后打开行舟，首页会自动识别口令，点「一键导入并立即连接」即可（也可点「导入订阅」整段粘贴）：\n" +
+               $"{cleanUri}\n" +
+               "拼车公约：一人一码请勿外传；已默认开启国内网站与迅雷/BT 直连保护，请勿强行挂 BT 走节点，共同维护纯净出口。";
+    }
 
     public static string MaskUri(string? uri)
     {

@@ -19,6 +19,23 @@ public static class RulePresets
         new("brave.exe", "web")
     ];
 
+    static readonly Rule[] P2pDirectAppsData =
+    [
+        new("Thunder.exe", "direct"),
+        new("ThunderPlatform.exe", "direct"),
+        new("ThunderVIP.exe", "direct"),
+        new("DownloadSDKServer.exe", "direct"),
+        new("xunlei.exe", "direct"),
+        new("qBittorrent.exe", "direct"),
+        new("uTorrent.exe", "direct"),
+        new("BitTorrent.exe", "direct"),
+        new("BitComet.exe", "direct"),
+        new("Motrix.exe", "direct"),
+        new("aria2c.exe", "direct"),
+        new("BitSpirit.exe", "direct"),
+        new("fdm.exe", "direct")
+    ];
+
     static readonly Rule[] StarterSitesData =
     [
         new("chatgpt.com", "proxy", true),
@@ -119,6 +136,7 @@ public static class RulePresets
     ];
 
     public static Rule[] StarterApps => [.. StarterAppsData];
+    public static Rule[] P2pDirectApps => [.. P2pDirectAppsData];
     public static Rule[] StarterSites => [.. StarterSitesData];
     public static Rule[] DomesticDirectSites => [.. DomesticDirectSitesData];
     public static Rule[] DualExitMediaToSecondarySites => [.. DualExitMediaToSecondarySitesData];
@@ -185,6 +203,51 @@ public static class RulePresets
 
     public static (Node Updated, int AddedSites) ApplyDomesticDirect(Node node, bool overwriteExisting = false) =>
         ApplySitePreset(node, DomesticDirectSitesData, overwriteExisting);
+
+    public static (Node Updated, int AddedApps) ApplyP2pDirectProtection(Node node, bool overwriteExisting = false)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        var apps = new List<Rule>(node.Apps);
+        var appIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < apps.Count; i++)
+            appIndex.TryAdd(apps[i].Match, i);
+
+        int addedApps = 0;
+        foreach (var rule in P2pDirectAppsData)
+        {
+            if (appIndex.TryGetValue(rule.Match, out int existingIdx))
+            {
+                if (overwriteExisting && apps[existingIdx] != rule)
+                {
+                    apps[existingIdx] = rule;
+                    addedApps++;
+                }
+                continue;
+            }
+            if (apps.Count >= 256) break;
+            appIndex[rule.Match] = apps.Count;
+            apps.Add(rule);
+            addedApps++;
+        }
+
+        var updated = node with
+        {
+            Apps = [.. apps]
+        };
+        Validation.Rules(updated);
+        return (updated, addedApps);
+    }
+
+    public static (Node Updated, int AddedApps, int AddedSites) ApplyCarpoolStarter(Node node, bool overwriteExisting = false)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        var (afterStarter, starterApps, starterSites) = ApplyStarter(node, overwriteExisting);
+        var (afterP2p, p2pApps) = ApplyP2pDirectProtection(afterStarter, overwriteExisting);
+        var (finalNode, domesticSites) = ApplyDomesticDirect(afterP2p, overwriteExisting);
+        return (finalNode, starterApps + p2pApps, starterSites + domesticSites);
+    }
 
     public static (Node Updated, int AddedSites) ApplyDualExitHighBandwidthToSecondary(Node node, bool overwriteExisting = true) =>
         ApplySitePreset(node, DualExitMediaToSecondarySitesData, overwriteExisting);

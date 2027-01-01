@@ -200,6 +200,8 @@ await CoreV096Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.9.6 hot-select node/secondary edit impact policy & active-session host isolation ({assertions})");
 await CoreV097Tests.Verify(Check, Refuse);
 Console.WriteLine($"PASS 0.9.7 REALITY model, share/sub URIs, import, PORT_BLOCKED health & server records ({assertions})");
+await CoreV098Tests.Verify(Check, Refuse);
+Console.WriteLine($"PASS 0.9.8 WeChat invite extraction/peek/card & P2P clean-IP carpool preset ({assertions})");
 try
 {
     // No user profile or active adapter is read or modified.

@@ -29,7 +29,9 @@ public partial class Shell
 #if XZ_LAB
         Say("验收工具不提供远程部署。");
 #else
-        bool openNewWizard = !preview && serverPageOpenNewWizard;
+        bool autoIssueCarpool = !preview && pendingCarpoolIssue;
+        pendingCarpoolIssue = false;
+        bool openNewWizard = !autoIssueCarpool && !preview && serverPageOpenNewWizard;
         serverPageOpenNewWizard = false;
         var initialPlan = preview ? previewDeployment : null;
         int initialProtocol = openNewWizard
@@ -1684,8 +1686,8 @@ public partial class Shell
                 Row(refreshBtn, Gap(8), issueBtn));
 
             string subNote = supportsSub
-                ? "各成员使用独立 32B PSK，支持复用 :443 专属订阅与零中断热更新；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。"
-                : $"各成员使用独立 32B PSK，升级至 {bundle} 可启用复用 :443 的托管专属订阅；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。";
+                ? "各成员独立 32B PSK，建议 2–4 人熟人合租维护纯净 IP；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。"
+                : $"各成员独立 32B PSK，建议 2–4 人熟人合租维护纯净 IP（升级至 {bundle} 可启用复用 :443 的托管专属订阅）；统计仅含连接数与总流量，绝不记录任何访问域名或目标 IP。";
             var subtitle = Label(subNote, 11.8, Muted);
             subtitle.Margin = new Thickness(0, 3, 0, 5);
 
@@ -1765,15 +1767,16 @@ public partial class Shell
                         {
                             var captured = member;
                             var rotateBtn = SmallBtn(
-                                member.HasSubscription ? "轮换订阅" : "生成订阅",
+                                member.HasSubscription ? "重发邀请" : "生成邀请",
                                 () => { _ = TryAsync(() => RotateMemberSubFlow(captured)); });
                             rotateBtn.MinHeight = 27;
                             rotateBtn.Padding = new Thickness(9, 2, 9, 2);
                             rotateBtn.FontSize = 12;
                             rotateBtn.IsEnabled = supportsSub && !memberLoading;
                             rotateBtn.Foreground = BrushOf(supportsSub ? "#0E6F5E" : Muted);
-                            if (!supportsSub)
-                                rotateBtn.ToolTip = $"升级服务端至 {bundle} 后可启用托管专属订阅。";
+                            rotateBtn.ToolTip = supportsSub
+                                ? "零中断刷新该成员的 :443 专属订阅口令，并弹出可一键复制的微信拼车邀请卡"
+                                : $"升级服务端至 {bundle} 后可启用托管专属订阅。";
                             var revokeBtn = MemberDialogs.DangerSmallBtn("一键吊销", () => { _ = TryAsync(() => RevokeMemberFlow(captured)); });
                             revokeBtn.MinHeight = 27;
                             revokeBtn.Padding = new Thickness(10, 2, 10, 2);
@@ -2546,7 +2549,94 @@ public partial class Shell
             Invalidate();
         };
 
+        if (autoIssueCarpool)
+        {
+            var tlsSaved = savedTargets.Where(t => t.Mode == "tls").ToArray();
+            var carpoolTarget = tlsSaved.FirstOrDefault(t =>
+                    Selected != null &&
+                    string.Equals(t.Host, Selected.Host, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(t.IdentityPath))
+                ?? tlsSaved.FirstOrDefault(t =>
+                    Selected != null &&
+                    string.Equals(t.Host, Selected.Host, StringComparison.OrdinalIgnoreCase))
+                ?? tlsSaved.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.IdentityPath))
+                ?? tlsSaved.FirstOrDefault();
+
+            syncing = true;
+            try
+            {
+                if (carpoolTarget != null)
+                {
+                    host.Text = carpoolTarget.Host;
+                    sshPort.Text = carpoolTarget.SshPort.ToString(CultureInfo.InvariantCulture);
+                    user.Text = carpoolTarget.User;
+                    protocol.SelectedIndex = 3;
+                    port.Text = carpoolTarget.Port.ToString(CultureInfo.InvariantCulture);
+                    sni.Text = Validation.IsPublicRealitySni(carpoolTarget.Sni) ? carpoolTarget.Sni : DeployTarget.DefaultTlsSni;
+                    wanDev.Text = carpoolTarget.WanDev;
+                    if (!string.IsNullOrWhiteSpace(carpoolTarget.IdentityPath))
+                    {
+                        identity.Text = carpoolTarget.IdentityPath;
+                        known.Text = string.IsNullOrWhiteSpace(carpoolTarget.KnownHostsPath) ? DeployTarget.DefaultHosts : carpoolTarget.KnownHostsPath;
+                        authMode = 1;
+                    }
+                }
+                else
+                {
+                    protocol.SelectedIndex = 3;
+                }
+
+                if ((authMode == 0 || string.IsNullOrWhiteSpace(identity.Text)) &&
+                    int.TryParse(sshPort.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int parsedSp) &&
+                    SshBootstrap.FindManagedSshCredentials(storage, host.Text.Trim(), parsedSp) is { } managedCreds)
+                {
+                    identity.Text = managedCreds.IdentityPath;
+                    known.Text = managedCreds.KnownHostsPath;
+                    authMode = 1;
+                }
+            }
+            finally { syncing = false; }
+            Remember();
+        }
+
         Refresh();
+
+        if (autoIssueCarpool)
+        {
+            async Task AutoOpenCarpoolIssueAsync()
+            {
+                if (!PageAlive()) return;
+                if (checkedPlan is { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } } readyPlan &&
+                    readyPlan.Target == ReadTarget())
+                {
+                    await TryAsync(IssueMemberFlow);
+                    return;
+                }
+
+                if (authMode == 1 && !string.IsNullOrWhiteSpace(identity.Text) && Validation.IsV4(host.Text.Trim()))
+                {
+                    await During(async () =>
+                    {
+                        Say("正在连接服务器准备签发微信拼车邀请卡…");
+                        await InspectCore();
+                    });
+                    if (!PageAlive()) return;
+                    if (checkedPlan is { Target.Mode: "tls", Remote: { Running: true, CanClaim: false, SupportsMembers: true } })
+                    {
+                        await TryAsync(IssueMemberFlow);
+                    }
+                    else if (checkedPlan is { Target.Mode: "tls", Remote: { Running: true, SupportsMembers: false } })
+                    {
+                        Say($"当前服务端版本较旧，请先点击「更新服务」升级至 {bundle} 后即可签发拼车邀请卡。", true);
+                    }
+                    return;
+                }
+
+                Say("请先点击检查服务器，完成后即可一键签发拼车邀请卡。");
+            }
+
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { _ = AutoOpenCarpoolIssueAsync(); }));
+        }
 #endif
     }
 }

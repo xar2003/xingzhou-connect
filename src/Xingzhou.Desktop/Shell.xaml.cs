@@ -37,6 +37,9 @@ public partial class Shell : Window
     Node? activeSecondaryNode;
     PendingReconnect? pendingReconnect;
     bool serverPageOpenNewWizard;
+    bool dismissedClipboardInvite;
+    InvitePreview? previewClipboardInvite;
+    bool pendingCarpoolIssue;
     bool primaryAlertDialogOpen;
     bool previewConnected;
     string? previewDirectDns;
@@ -285,6 +288,53 @@ public partial class Shell : Window
     void OpenNewServerWizard()
     {
         serverPageOpenNewWizard = true;
+        Go(5);
+    }
+    InvitePreview? TryDetectClipboardInvite()
+    {
+        if (preview) return previewClipboardInvite;
+        try
+        {
+            if (!Clipboard.ContainsText()) return null;
+            string text = Clipboard.GetText();
+            return Subscription.TryPeekInvite(text, out var p) ? p : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+    void JumpToCarpoolInvite()
+    {
+#if !XZ_LAB
+        try
+        {
+            var tlsTargets = new ServerTargetStore(storage).LoadAll()
+                .Where(t => t.Mode == "tls")
+                .ToArray();
+            var matched = tlsTargets.FirstOrDefault(t =>
+                    Selected != null &&
+                    string.Equals(t.Host, Selected.Host, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(t.IdentityPath))
+                ?? tlsTargets.FirstOrDefault(t =>
+                    Selected != null &&
+                    string.Equals(t.Host, Selected.Host, StringComparison.OrdinalIgnoreCase))
+                ?? tlsTargets.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.IdentityPath))
+                ?? tlsTargets.FirstOrDefault();
+            if (matched != null)
+            {
+                managementUser = matched.User;
+                managementSshPort = matched.SshPort.ToString(CultureInfo.InvariantCulture);
+                managementIdentity = matched.IdentityPath;
+                managementHosts = matched.KnownHostsPath;
+                managementTlsSni = Validation.IsPublicRealitySni(matched.Sni) ? matched.Sni : DeployTarget.DefaultTlsSni;
+                managementTlsWanDev = matched.WanDev;
+            }
+        }
+        catch { }
+#endif
+        serverPageOpenNewWizard = false;
+        pendingCarpoolIssue = true;
         Go(5);
     }
     async Task BindSecondaryAndApplyAsync(Guid primaryId, Guid? secondaryId, bool applyRoleDefaultIfBlank = false, int returnPage = 0)
@@ -710,12 +760,25 @@ public partial class Shell : Window
     }
     void PickShareOrSub()
     {
-        string? raw = MemberDialogs.OpenShareImportDialog(this);
-        if (string.IsNullOrWhiteSpace(raw)) return;
-        _ = During(() => ImportShareOrSubAsync(raw.Trim()));
+        var choice = MemberDialogs.OpenCarpoolImportDialog(this, canAutoConnect: session == null);
+        if (choice == null) return;
+        _ = ImportAndOptionallyConnectAsync(choice.Uri, wantConnect: choice.AutoConnect);
     }
-    async Task ImportShareOrSubAsync(string uri)
+    async Task ImportAndOptionallyConnectAsync(string rawUriOrChat, bool wantConnect)
     {
+        bool imported = false;
+        await During(async () =>
+        {
+            imported = await ImportShareOrSubUriAsync(rawUriOrChat, autoConnect: false);
+        });
+        if (imported && wantConnect && session == null && !windowClosed && !closing && Selected is { } targetNode)
+        {
+            await Connect(targetNode);
+        }
+    }
+    async Task<bool> ImportShareOrSubUriAsync(string rawUriOrChat, bool autoConnect = false)
+    {
+        string uri = Subscription.ExtractSupportedUri(rawUriOrChat);
         if (Subscription.IsShareUri(uri))
         {
             Say("正在解析离线一行分享码…");
@@ -731,8 +794,8 @@ public partial class Shell : Window
             }
             else
             {
-                (candidate, _, _) = RulePresets.ApplyStarter(candidate);
-                policyNote = "（已附带常用直连与浏览器分流预设）";
+                (candidate, _, _) = RulePresets.ApplyCarpoolStarter(candidate);
+                policyNote = "（已自动配齐国内直连与防 BT 走节点保护）";
             }
             Validation.Check(candidate);
             var id = Guid.NewGuid();
@@ -748,13 +811,14 @@ public partial class Shell : Window
                 if (page == 1) Editor(candidate, editNodeId: id);
                 else Go(0);
                 Say($"已从一行分享码导入节点「{candidate.Name}」{policyNote}（当前连接未中断；可在首页副出口热选或节点设置一键切换）。");
-                return;
+                return false;
             }
             current = id;
             lastDropSnapshot = null;
             Go(0);
             Say($"已从一行分享码导入并加密保存节点「{candidate.Name}」{policyNote}，尚未连接。");
-            return;
+            if (autoConnect && !busy) _ = Connect(candidate);
+            return true;
         }
         if (Subscription.IsSubUri(uri))
         {
@@ -789,13 +853,14 @@ public partial class Shell : Window
                         Go(0);
                         Say($"已同步最新节点配置「{merged.Name}」（本地分流规则已保留，当前连接未中断）。");
                     }
-                    return;
+                    return false;
                 }
                 current = existingMatch.Key;
                 lastDropSnapshot = null;
                 Go(0);
                 Say($"已同步最新节点配置「{merged.Name}」（本地分流规则已保留）。");
-                return;
+                if (autoConnect && !busy) _ = Connect(merged);
+                return true;
             }
 
             Node? policyDonor = Selected is { } existing && (existing.Apps.Length > 0 || existing.Sites.Length > 0) ? existing : null;
@@ -809,8 +874,8 @@ public partial class Shell : Window
             }
             else
             {
-                (fresh, _, _) = RulePresets.ApplyStarter(fresh);
-                policyNote = "（已附带常用直连与浏览器分流预设）";
+                (fresh, _, _) = RulePresets.ApplyCarpoolStarter(fresh);
+                policyNote = "（已自动配齐国内直连与防 BT 走节点保护）";
             }
             Validation.Check(fresh);
             var newId = Guid.NewGuid();
@@ -826,13 +891,14 @@ public partial class Shell : Window
                 if (page == 1) Editor(fresh, editNodeId: newId);
                 else Go(0);
                 Say($"已从专属订阅导入节点「{fresh.Name}」{policyNote}（当前连接未中断；可在首页副出口热选或节点设置一键切换）。");
-                return;
+                return false;
             }
             current = newId;
             lastDropSnapshot = null;
             Go(0);
             Say($"已从专属订阅导入并加密保存节点「{fresh.Name}」{policyNote}，尚未连接。");
-            return;
+            if (autoConnect && !busy) _ = Connect(fresh);
+            return true;
         }
         throw new InputError("未能识别的链接格式，请使用 xingzhou://sub?... 或 xingzhou://tls?...。");
     }
@@ -916,7 +982,36 @@ public partial class Shell : Window
     {
         var node = Selected;
         bool isLive = session != null || (preview && previewConnected);
-        AddActions(Tools, Btn("导入订阅", PickShareOrSub), Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
+        bool showCarpoolOwnerInvite = false;
+        if (node != null)
+        {
+            if (preview)
+            {
+                showCarpoolOwnerInvite = node.Protocol == Protocol.AnyTls && string.IsNullOrEmpty(node.SubscriptionMemberId);
+            }
+            else
+            {
+#if !XZ_LAB
+                try { showCarpoolOwnerInvite = new ServerTargetStore(storage).LoadAll().Any(t => t.Mode == "tls"); }
+                catch { }
+#endif
+            }
+        }
+        if (showCarpoolOwnerInvite)
+        {
+            var carpoolInviteBtn = Btn("邀请拼车", JumpToCarpoolInvite);
+            AutomationProperties.SetName(carpoolInviteBtn, "邀请拼车");
+            carpoolInviteBtn.Foreground = BrushOf("#0E6F5E");
+            carpoolInviteBtn.Background = BrushOf("#E8F6F2");
+            carpoolInviteBtn.BorderBrush = BrushOf("#B8DFD3");
+            carpoolInviteBtn.FontWeight = FontWeights.SemiBold;
+            carpoolInviteBtn.ToolTip = "一键签发微信拼车邀请卡（独立 32B PSK 凭据，随时可零中断吊销）";
+            AddActions(Tools, carpoolInviteBtn, Btn("导入订阅", PickShareOrSub), Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
+        }
+        else
+        {
+            AddActions(Tools, Btn("导入订阅", PickShareOrSub), Btn("导入 tls-nodes.json", PickTlsNodes), Btn("导入 .conf", PickFile), Btn("＋  添加节点", () => NewNode(), true));
+        }
         var hero = new Grid { ClipToBounds = true, MinHeight = 120 };
         var art = new Viewbox { Width = 284, Height = 148, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Stretch = Stretch.Uniform };
         var scene = new Canvas { Width = 316, Height = 178 };
@@ -944,7 +1039,7 @@ public partial class Shell : Window
         headline.MaxWidth = 420; headline.HorizontalAlignment = HorizontalAlignment.Left;
         headline.TextWrapping = TextWrapping.NoWrap; headline.TextTrimming = TextTrimming.CharacterEllipsis;
         string protoDesc = node == null
-            ? "导入 tls-nodes.json、.conf，或为自己的服务器创建节点。"
+            ? "粘贴好友微信拼车口令 30 秒上车，或 4 步零命令自建专属云服务器。"
             : node.Protocol == Protocol.AnyTls
                 ? (node.IsReality
                     ? $"{TitleOf(node.Protocol)}  ·  REALITY  ·  BBR 会话池    {node.Host}  ·  {node.Port}"
@@ -978,24 +1073,130 @@ public partial class Shell : Window
         }
         if (node == null)
         {
-            var rows = Stack(Label("选择接入方式", 15.5, Ink, true), Gap(0, 8));
-            void Option(string code, string title, string subtitle, string action, Action select)
+            if (!dismissedClipboardInvite && TryDetectClipboardInvite() is { } clipInvite)
             {
-                var icon = PanelCard(Symbol(code, 17), 9, "#F0F8F6", 9);
-                icon.Margin = new Thickness(0); icon.BorderThickness = new Thickness(0);
-                rows.Children.Add(Apart(Row(icon, Gap(12), Stack(Label(title, 13.8, Ink, true), Label(subtitle, 12.2, Muted))), SmallBtn(action, select)));
+                var ignoreClipBtn = SmallBtn("忽略", () =>
+                {
+                    dismissedClipboardInvite = true;
+                    Go(0);
+                });
+                AutomationProperties.SetName(ignoreClipBtn, "忽略");
+
+                var quickConnectBtn = Btn("一键导入并立即连接", () =>
+                {
+                    _ = ImportAndOptionallyConnectAsync(clipInvite.ExtractedUri, wantConnect: true);
+                }, primary: true);
+                quickConnectBtn.MinHeight = 36;
+                quickConnectBtn.Padding = new Thickness(14, 5, 14, 5);
+                quickConnectBtn.FontSize = 13.2;
+                quickConnectBtn.FontWeight = FontWeights.SemiBold;
+                quickConnectBtn.Background = BrushOf("#0E6F5E");
+                quickConnectBtn.BorderBrush = BrushOf("#0E6F5E");
+                quickConnectBtn.Foreground = Brushes.White;
+                AutomationProperties.SetName(quickConnectBtn, "一键导入并立即连接");
+
+                var clipLeft = Stack(
+                    Row(
+                        Badge("剪贴板已识别拼车口令", "#0E6F5E", "#D5EFE6"),
+                        Gap(9),
+                        Label($"好友拼车邀请 · 「{clipInvite.DisplayLabel}」", 15, Ink, true)),
+                    Gap(0, 4),
+                    Label($"网关 {clipInvite.Host}:{clipInvite.Port}  ·  自动启用国内网站直连与迅雷/BT 直连保护，无需手动配置", 12.4, "#2B564E"));
+
+                var clipRight = Row(ignoreClipBtn, Gap(8), quickConnectBtn);
+                clipRight.VerticalAlignment = VerticalAlignment.Center;
+
+                var clipBanner = PanelCard(Apart(clipLeft, clipRight), 13, "#EAF8F3", 14);
+                clipBanner.Padding = new Thickness(16, 11, 16, 11);
+                clipBanner.BorderBrush = BrushOf("#8FD4BE");
+                clipBanner.Margin = new Thickness(0, 0, 0, 10);
+                Body.Children.Add(clipBanner);
             }
-            Border SlimDivider() => new() { Height = 1, Background = BrushOf("#E5EDEE"), Margin = new Thickness(0, 8, 0, 8) };
-            Option("\uE71B", "粘贴分享码或专属订阅链接", "支持 0.8.0+ / 0.9.7+ 复用 :443 专属订阅（xingzhou://sub）与一行分享码（xingzhou://tls）。", "导入订阅", PickShareOrSub);
-            rows.Children.Add(SlimDivider());
-            Option("\uE72E", "导入 tls-nodes.json", "一键导入 1.8.0 / 0.9.7 服务端导出的 AnyTLS (REALITY · BBR) 节点，自动附带常用分流预设。", "一键导入", PickTlsNodes);
-            rows.Children.Add(SlimDivider());
-            Option("\uE8E5", "已有客户端配置", "从 .conf 识别 WireGuard 或 AmneziaWG。", "选择文件", PickFile);
-            rows.Children.Add(SlimDivider());
-            Option("\uE8F1", "手动填写", "输入 AnyTLS、WireGuard、AmneziaWG 或 SSH TCP 参数。", "手动配置", () => NewNode(Protocol.AnyTls));
-            rows.Children.Add(SlimDivider());
-            Option("\uE968", "从服务器开始", "通过 SSH 一键部署 AnyTLS / WireGuard / AmneziaWG 服务并直接加密入库。", "一键部署", () => Go(5));
-            Body.Children.Add(PanelCard(rows, 16));
+
+            var pasteCarpoolBtn = Btn("粘贴口令上车", PickShareOrSub, primary: true);
+            pasteCarpoolBtn.MinHeight = 38;
+            pasteCarpoolBtn.FontSize = 13.5;
+            pasteCarpoolBtn.FontWeight = FontWeights.SemiBold;
+            pasteCarpoolBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            pasteCarpoolBtn.Background = BrushOf("#0E6F5E");
+            pasteCarpoolBtn.BorderBrush = BrushOf("#0E6F5E");
+            pasteCarpoolBtn.Foreground = Brushes.White;
+            AutomationProperties.SetName(pasteCarpoolBtn, "粘贴口令上车");
+
+            var carpoolDock = new DockPanel();
+            DockPanel.SetDock(pasteCarpoolBtn, Dock.Bottom);
+            carpoolDock.Children.Add(pasteCarpoolBtn);
+            var carpoolTitle = Label("粘贴好友拼车口令 / 订阅", 17.5, Ink, true);
+            carpoolTitle.Margin = new Thickness(0, 9, 0, 0);
+            var carpoolDesc = Label("直接粘贴整条微信拼车邀请消息（自动提取口令），开箱配齐国内直连与防 BT 保护。", 12.8, Muted);
+            carpoolDesc.Margin = new Thickness(0, 5, 0, 12);
+            carpoolDock.Children.Add(Stack(
+                Apart(Badge("小白首选 · 拼车上车", "#0E6F5E", "#E2F4EE"), Label("拼车 / 副机 30 秒上车", 12, "#0E6F5E", true)),
+                carpoolTitle,
+                carpoolDesc));
+
+            var carpoolCard = new Border
+            {
+                Background = BrushOf("#F4FBF8"),
+                BorderBrush = BrushOf("#9FD8C4"),
+                BorderThickness = new Thickness(1.5),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(18, 14, 18, 14),
+                Child = carpoolDock
+            };
+
+            var deployServerBtn = Btn("一键部署开服", () => Go(5));
+            deployServerBtn.MinHeight = 38;
+            deployServerBtn.FontSize = 13.5;
+            deployServerBtn.FontWeight = FontWeights.SemiBold;
+            deployServerBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            deployServerBtn.Background = BrushOf("#EEF4FC");
+            deployServerBtn.BorderBrush = BrushOf("#BDD2F0");
+            deployServerBtn.Foreground = BrushOf("#1E5AA8");
+            AutomationProperties.SetName(deployServerBtn, "一键部署开服");
+
+            var selfHostDock = new DockPanel();
+            DockPanel.SetDock(deployServerBtn, Dock.Bottom);
+            selfHostDock.Children.Add(deployServerBtn);
+            var selfHostTitle = Label("部署自己的云服务器", 17.5, Ink, true);
+            selfHostTitle.Margin = new Thickness(0, 9, 0, 0);
+            var selfHostDesc = Label("4 步新手引导，初始密码自动转安全密钥并启用 REALITY 防阻断，支持一键签发拼车口令。", 12.8, Muted);
+            selfHostDesc.Margin = new Thickness(0, 5, 0, 12);
+            selfHostDock.Children.Add(Stack(
+                Apart(Badge("独立服务器 · 零命令", "#1E5AA8", "#E7F0FD"), Label("自建车主 · 1 分钟开服", 12, "#1E5AA8", true)),
+                selfHostTitle,
+                selfHostDesc));
+
+            var selfHostCard = new Border
+            {
+                Background = BrushOf("#FFFFFF"),
+                BorderBrush = BrushOf("#D4E1EC"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(18, 14, 18, 14),
+                Child = selfHostDock
+            };
+
+            var twinRow = Pair(carpoolCard, selfHostCard, 1.0, 12);
+            twinRow.Margin = new Thickness(0, 0, 0, 10);
+            Body.Children.Add(twinRow);
+
+            var advTlsBtn = SmallBtn("导入 tls-nodes.json", PickTlsNodes);
+            var advConfBtn = SmallBtn("导入 .conf 配置", PickFile);
+            var advManualBtn = SmallBtn("手动填写参数", () => NewNode(Protocol.AnyTls));
+            AutomationProperties.SetName(advConfBtn, "导入 .conf 配置");
+            AutomationProperties.SetName(advManualBtn, "手动填写参数");
+
+            var advancedCard = PanelCard(
+                Apart(
+                    Stack(
+                        Label("其他导入与高级配置", 13.8, Ink, true),
+                        Label("兼容离线 tls-nodes.json、WireGuard / AmneziaWG 配置与手动参数填写", 12, Muted)),
+                    Row(advTlsBtn, Gap(8), advConfBtn, Gap(8), advManualBtn)),
+                13, "#FFFFFF", 13);
+            advancedCard.Padding = new Thickness(16, 10, 16, 10);
+            advancedCard.Margin = new Thickness(0);
+            Body.Children.Add(advancedCard);
         }
         else
         {

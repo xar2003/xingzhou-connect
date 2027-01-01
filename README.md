@@ -12,7 +12,7 @@
 
 ![行舟 Connect 首页](docs/images/home.png)
 
-[快速下载 (Releases)](https://github.com/xar2003/xingzhou-connect/releases/latest) · [Windows 快速开始](START.md) · [服务器部署](docs/SERVER.md) · [构建与验收](docs/TESTING.md) · [组件与许可](docs/DEPENDENCIES.md)
+[快速下载 (Releases)](https://github.com/xar2003/xingzhou-connect/releases/latest) · [国内镜像下载页](https://dl.xiao.uno/xingzhou/) · [Windows 快速开始](START.md) · [服务器部署](docs/SERVER.md) · [构建与验收](docs/TESTING.md) · [组件与许可](docs/DEPENDENCIES.md)
 
 ---
 
@@ -40,13 +40,18 @@
 
 ---
 
-## 核心特性（当前版本 `0.9.7`）
+## 核心特性（当前版本 `0.9.8`）
 
-- **XTLS REALITY 防阻断伪装、首包分片合并填充、`PORT_BLOCKED` 诚实诊断与旧服务端一键原地升级（`0.9.7` 核心升级）**：
+- **1 分钟新手极速接入、微信一键邀请卡片、整段口令自动感应、纯净出口 P2P 直连保护与国内镜像下载页（`0.9.8` 核心升级）**：
+  - **一键微信邀请卡片与首页「邀请拼车」快捷入口**：首页与「服务器部署」成员管理区新增 **「邀请拼车」** 快捷入口，为亲友或副机签发独立 32B PSK 凭据后一键复制排版清晰的微信邀请卡片（自带国内 HTTPS 新手下载页与专属口令，仍享 60 秒 SHA-256 校验自动清空剪贴板）。
+  - **整段消息口令自动提取与首次启动剪贴板感应（「一键导入并立即连接」）**：支持类似电商口令的**整段聊天文本自动提取**（受邀好友无需手动截取 `xingzhou://sub?...` 或 `xingzhou://tls?...` 链接）；客户端首次空白启动时自动感应剪贴板中的有效口令，首页直接弹出 **「一键导入并立即连接」** 引导卡。
+  - **内置纯净出口保护预设（`ApplyCarpoolStarter` · 国内直连 + P2P/BT 强制直连）**：受邀口令导入时自动执行 `ApplyCarpoolStarter`，一次性配齐 **40 项国内常用网站/云 CDN** 以及 **13 款常见 P2P/BT 下载工具**（`Thunder` 迅雷、`qBittorrent`、`uTorrent`、`BitComet`、`Motrix`、`aria2c` 等）为**强制直连（`direct`）**，彻底防止误开 BT/P2P 下载污染合用的纯净出口 IP。
+  - **零外部依赖国内 HTTPS 新手下载页（`https://dl.xiao.uno/xingzhou/` · `docs/mirror/index.html`）**：单文件静态落地页同源读取 `latest.json` 动态展示最新 Windows x64 免安装压缩包、体积、一键复制 SHA-256 校验框、Windows SmartScreen 首次运行诚实双步提示与 30 秒图文接入指引。
+- **XTLS REALITY 防阻断伪装、首包分片合并填充、`PORT_BLOCKED` 诚实诊断与旧服务端一键原地升级（`0.9.7+`）**：
   - **默认 XTLS REALITY 防阻断传输伪装（免域名 · 免自签证书）**：新建与新部署 AnyTLS 节点默认采用 **XTLS REALITY**（默认伪装目标 `www.apple.com`，支持一键切换 `learn.microsoft.com` / `www.icloud.com` 等真实 TLS 1.3 + H2 公网大站），彻底消除 `.internal` 伪域名与自签证书特征。未持有合法 ShortID / X25519 派生凭据的主动探测将被服务端限速透明转发至真实目标大站并返回真实公网 CA 证书；同时 **100% 向下兼容**既有传统证书钉扎节点。
   - **AnyTLS 首 8 包内层握手随机分片与合并填充（消除 TLS-in-TLS 指纹）**：端云双向对每条新流的前 8 个数据包自动将内层 TLS ClientHello / ServerHello 按随机比例切分，并与随机长度 `FramePad` 合并至单条外层 TLS 1.3 记录写出，打散固定握手包长特征；第 8 包后零额外开销满速传输。
   - **物理网卡直连复核与 `PORT_BLOCKED`（「端口疑似阻断」）精准诊断**：当隧道探活出现 `DNS_FAILED` 时，内核自动经物理主网卡对服务器外层 `IP:Port` 执行 2.5 秒直连 TCP 复核——若外层端口被动态阻断黑洞，直接如实报告 **`PORT_BLOCKED`（端口疑似阻断）**，告别误导性的「DNS 待核实」；双出口模式下依然严格遵守防风控红线（仅弹窗提示确认，绝不静默自动切 IP）。
-  - **旧服务端一键原地升级 REALITY（`enable-reality-tls`）**：「服务器部署」页检测到运行中的传统自签证书 AnyTLS 服务端时，直接提供 **「一键升级 REALITY 防阻断」** ——自动完成 `0.9.7` 二进制升级（如需）、生成 X25519 REALITY 密钥对与 ShortID、原地更新本机 DPAPI 加密节点并物理直连实测真实公网 CA 回落证书，**完整保留主密钥、已签发合租成员与全部分流规则**。
+  - **旧服务端一键原地升级 REALITY（`enable-reality-tls`）**：「服务器部署」页检测到运行中的传统自签证书 AnyTLS 服务端时，直接提供 **「一键升级 REALITY 防阻断」** ——自动完成 `0.9.8` 二进制升级（如需）、生成 X25519 REALITY 密钥对与 ShortID、原地更新本机 DPAPI 加密节点并物理直连实测真实公网 CA 回落证书，**完整保留主密钥、已签发合租成员与全部分流规则**。
 - **连接中热选主/副出口自动平滑重连 & 不断连部署第二台服务器（`0.9.6+`）**：
   - **首页与节点设置全功能热选择**：已连接状态下无需手动断开再重连，首页「当前节点」卡片直接开放**主出口节点**与**副出口（第二台服务器）**防滚轮误触下拉热选，选定即自动完成平滑断开并重连；尚无第二台 AnyTLS 节点时一键点 **「＋ 部署第二台」** 直达向导。
   - **节点设置页告别连接中只读锁定**：连接期间随时点击顶部「全部节点（点击直切）」查看、编辑或新建/导入节点；编辑待命节点或仅改当前节点名称/角色标签**零断连热生效**；改动主/副出口连接参数或绑定关系点击「保存并应用」自动平滑重连，也支持一键 **「设为当前副出口并重连」** / **「切换为主节点并重连」**。
@@ -101,9 +106,9 @@
 
 ## 快速上手
 
-1. 前往 [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest)（或通过已安装客户端内一键检查更新）下载最新 `Xingzhou-Connect-x.y.z.zip` 并解压，运行 `Xingzhou.Connect.exe`。
-2. **纯新手 4 步自建自己的主机**：打开左侧「服务器部署」，填入云商公网 IPv4、SSH 端口与一次性初始密码（或切至已有私钥），点击「① 初始化密钥并检查服务器」→ 核对主机指纹 →「部署并导入」，自动完成转密钥防爆破、防火墙/BBR 优化、DPAPI 入库与 443 物理直连校验，点「立即前往连接 →」即可使用。
-3. **已有节点配置**：直接粘贴成员专属订阅（`xingzhou://sub?...`）或离线分享码（`xingzhou://tls?...`），或将 `tls-nodes.json` / WireGuard / AmneziaWG `.conf` 拖入窗口即可加密入库，首次导入自动附带常用分流预设。
+1. 前往 [GitHub Releases](https://github.com/xar2003/xingzhou-connect/releases/latest) 或国内 HTTPS 新手下载页 [dl.xiao.uno/xingzhou](https://dl.xiao.uno/xingzhou/)（或通过已安装客户端内一键检查更新）下载最新 `Xingzhou-Connect-x.y.z.zip`，右键「全部解压缩」后运行 `Xingzhou.Connect.exe`。
+2. **纯新手 4 步自建自己的主机**：打开左侧「服务器部署」，填入云商公网 IPv4、SSH 端口与一次性初始密码（或切至已有私钥），点击「① 初始化密钥并检查服务器」→ 核对主机指纹 →「部署并导入」，自动完成转密钥防爆破、防火墙/BBR 优化、DPAPI 入库与 443 物理直连校验，点「立即前往连接 →」即可使用；也可点击首页 **「邀请拼车」** 为副机或亲友一键生成微信邀请卡片。
+3. **受邀口令 / 已有节点配置**：直接复制整段微信邀请消息后打开客户端，点击首页自动感应弹出的 **「一键导入并立即连接」**（自动提取 `xingzhou://sub?...` 或 `xingzhou://tls?...` 并启用 40 项国内网站与 13 款 P2P/BT 下载工具直连保护）；也可将 `tls-nodes.json` / WireGuard / AmneziaWG `.conf` 拖入窗口加密入库。
 4. 详细操作、浏览器扩展安装与接管验收说明请参阅 [Windows 快速开始](START.md)、[服务器部署](docs/SERVER.md) 与 [接管验收工具](docs/TAKEOVER.md)。
 
 ---
@@ -119,12 +124,12 @@ pwsh -NoProfile -File ./scripts/Review-Source.ps1
 pwsh -NoProfile -File ./scripts/Build.ps1
 ```
 
-离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.7.zip`（附 `.sha256` 与 `SHA256SUMS`）。
+离线缓存就绪后可加 `-Offline`。构建产物输出至 `artifacts/`：主程序位于 `artifacts/desktop/Xingzhou.Connect.exe`，四个独立协议组件位于 `artifacts/packages/`，双架构 Linux 服务端位于 `artifacts/server/`，完整发行包位于 `artifacts/Xingzhou-Connect-0.9.8.zip`（附 `.sha256` 与 `SHA256SUMS`）。
 
 维护者离线签发更新清单（首次通过 `-GenerateKey` 在 `%LOCALAPPDATA%\XingzhouReleaseKeys\` 生成 Windows DPAPI 密封私钥，绝不落盘明文、绝不进仓库）：
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.7.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
+pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-Connect-0.9.8.zip -MinClientVersion 0.6.0 -Notes "发布说明条目"
 ```
 
 ---
@@ -134,7 +139,8 @@ pwsh -NoProfile -File ./scripts/Sign-Release.ps1 -Archive ./artifacts/Xingzhou-C
 | 路径 | 职责 |
 | --- | --- |
 | `src/Xingzhou.Desktop/` | WPF 桌面端、纯新手 4 步部署向导与 443 物理直连校验页（`ServerPage.cs`）、一次性命名管道 `SSH_ASKPASS` 入口（`App.xaml.cs`）、多成员独立凭据与订阅/分享码交付导入弹窗（`MemberDialogs.cs`）、签名双源智能更新弹窗（`UpdateDialog.cs`）、三标签热更新规则页、原生应用图标与已安装应用扫描、旧版缓存清理卡片、实时吞吐曲线、局域网直通状态条与脱敏诊断预览 |
-| `src/Xingzhou.Core/` | 双出口并行模型与防风控异常门控（`PrimaryExitAlertGate`）、多服务器坐标加密存储（`ServerTargetStore`）、零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与分享码（`Subscription.cs`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
+| `src/Xingzhou.Core/` | 双出口并行模型与防风控异常门控（`PrimaryExitAlertGate`）、多服务器坐标加密存储（`ServerTargetStore`）、零落盘一次性内存管道密码转密钥与防锁死加固（`SshBootstrap.cs`）、物理网卡直连 `:443` TLS 指纹探测（`PortReachabilityProbe.cs`）、零信任签名更新器（`Updater.cs`）、托管订阅与整段邀请口令自动提取（`Subscription.cs`）、纯净出口 P2P 直连保护预设（`RulePresets.ApplyCarpoolStarter`）、旧缓存清理器（`StorageCleaner.cs`）、配置与通用规则包（`xingzhou-rules/v1`）解析校验、DPAPI 加密存储、四组件校验、SSH 部署与自动规则继承编排、Broker 热重载与跨协议容灾编排、遥测与脱敏报告 |
+| `docs/mirror/` | 零外部依赖国内 HTTPS 静态新手下载页（`index.html`，同源读取 `latest.json`、一键复制 SHA-256 与 30 秒接入指引） |
 | `engine/` | 四协议 Go 内核（`wg` / `awg` / `tcp` / `tls`）、精确上/下行流量计数、五态探活与 `XINGZHOU_TELEM_PIPE` 只读遥测 IPC |
 | `engine/internal/tdtls/` | TD-TLS-1 AnyTLS 线协议、XTLS REALITY 防阻断握手与公网回落、首 8 包随机分片合并填充、uTLS 预热会话池、服务端中继与零子进程 BBR/fq 遥测 |
 | `engine/cmd/xz-server/` | Linux 双架构（`amd64`/`arm64`）单程序托管服务端，覆盖 AnyTLS 与 WG/AWG 全生命周期 |

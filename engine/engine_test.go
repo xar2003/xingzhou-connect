@@ -787,8 +787,8 @@ func resolveDNSRule(t *testing.T, dnsCfg obj, qname string, ruleSets ...adapter.
 }
 
 func TestVersionAndDirectDNSValidation(t *testing.T) {
-	if version != "0.9.7" {
-		t.Fatalf("version=%q want 0.9.7", version)
+	if version != "0.9.8" {
+		t.Fatalf("version=%q want 0.9.8", version)
 	}
 	base := makeFlavorTestProfile(t)
 	for _, good := range []string{"", "192.168.1.1", "223.5.5.5", "10.0.0.1", "172.30.255.3", "172.30.255.8", "172.31.254.4"} {

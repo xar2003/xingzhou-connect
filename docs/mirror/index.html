@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>行舟 Connect 官方镜像下载 · Windows 64 位免安装绿色版</title>
+  <meta name="description" content="行舟 Connect 国内 HTTPS 镜像下载页：开源 Windows 智能分流客户端与 Linux 自建网关，支持邀请口令 30 秒一键接入与纯净出口保护。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect rx='16' width='64' height='64' fill='%230E6F5E'/%3E%3Cpath fill='%23fff' d='M36 8 33 39Q22 35 11 40Z M10 45Q20 41 31 43Q41 45 55 39Q46 52 34 53Q19 54 10 45Z'/%3E%3Cpath fill='%2391e9d3' d='M40 15Q47 25 51 36Q45 35 37 39Z'/%3E%3C/svg%3E">
+  <style>
+    :root { --bg:#F5F8F9; --card:#FFFFFF; --ink:#143F4B; --muted:#526E77; --line:#D7E3E6; --emerald:#0E6F5E; --emerald-dk:#0A594B; --emerald-soft:#E9F5F2; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:"Segoe UI","Microsoft YaHei UI",system-ui,sans-serif; color:var(--ink); background:radial-gradient(900px 360px at 50% -110px,rgba(14,111,94,.13),transparent 72%),var(--bg); line-height:1.65; -webkit-font-smoothing:antialiased; }
+    a { color:var(--emerald); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    .wrap { max-width:920px; margin:0 auto; padding:24px 18px 46px; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:20px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .brand-title { font-size:20px; font-weight:700; line-height:1.2; }
+    .brand-sub { font-size:13px; color:var(--muted); }
+    .nav-links { display:flex; gap:10px; font-size:13px; font-weight:600; }
+    .nav-links a { padding:6px 12px; border-radius:999px; background:rgba(255,255,255,.88); border:1px solid var(--line); color:var(--ink); text-decoration:none; }
+    .nav-links a:hover { border-color:var(--emerald); color:var(--emerald); }
+    .hero { background:var(--card); border:1px solid var(--line); border-top:4px solid var(--emerald); border-radius:16px; padding:28px 26px 24px; box-shadow:0 12px 32px rgba(20,63,75,.06); margin-bottom:24px; }
+    .badge { display:inline-flex; align-items:center; gap:7px; padding:5px 12px; border-radius:999px; background:var(--emerald-soft); color:var(--emerald); font-size:13px; font-weight:600; margin-bottom:13px; }
+    .badge-dot { width:7px; height:7px; border-radius:50%; background:var(--emerald); }
+    h1 { margin:0 0 10px; font-size:clamp(23px,3.5vw,31px); line-height:1.28; letter-spacing:-.015em; }
+    .lead { margin:0 0 20px; color:var(--muted); font-size:15px; max-width:760px; }
+    .btn-primary { display:inline-flex; align-items:center; justify-content:center; gap:10px; padding:14px 26px; border-radius:11px; background:var(--emerald); color:#FFF; font-size:17px; font-weight:700; box-shadow:0 6px 18px rgba(14,111,94,.24); transition:background .15s,transform .12s; }
+    .btn-primary:hover { background:var(--emerald-dk); text-decoration:none; transform:translateY(-1px); }
+    .dl-meta { font-size:13.3px; color:var(--muted); margin:10px 0 16px; }
+    .sha-box { background:var(--bg); border:1px solid var(--line); border-radius:11px; padding:12px 14px; margin-bottom:15px; }
+    .sha-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:6px; font-size:13px; font-weight:600; }
+    .sha-actions { display:flex; align-items:center; gap:10px; }
+    .btn-copy { cursor:pointer; padding:3px 10px; border-radius:7px; border:1px solid var(--emerald); background:#FFF; color:var(--emerald); font:600 12.5px inherit; }
+    .btn-copy:hover { background:var(--emerald-soft); }
+    .sha-code { display:block; font:12.8px "Cascadia Mono",Consolas,ui-monospace,monospace; color:var(--ink); word-break:break-all; background:#FFF; border:1px solid var(--line); border-radius:7px; padding:7px 10px; }
+    .sha-cmd { margin-top:6px; font:12px "Cascadia Mono",Consolas,ui-monospace,monospace; color:var(--muted); word-break:break-all; }
+    .notes-box { border-top:1px dashed var(--line); padding-top:13px; }
+    .notes-title { font-size:13.5px; font-weight:700; margin:0 0 7px; }
+    .notes-list { margin:0; padding-left:19px; font-size:13.5px; color:var(--muted); }
+    .notes-list li { margin-bottom:4px; }
+    .sec-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:8px; margin:0 0 13px; }
+    .sec-head h2 { margin:0; font-size:19.5px; }
+    .sec-tag { font-size:13px; color:var(--emerald); font-weight:600; }
+    .steps,.pillars { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:15px; margin-bottom:22px; }
+    .step-card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 17px; display:flex; flex-direction:column; }
+    .step-num { display:inline-flex; align-items:center; justify-content:center; width:29px; height:29px; border-radius:8px; background:var(--emerald-soft); color:var(--emerald); font-weight:700; font-size:14px; margin-bottom:9px; }
+    .step-card h3 { margin:0 0 7px; font-size:15.8px; }
+    .step-card p { margin:0 0 11px; font-size:13.8px; color:var(--muted); }
+    .tip-amber { margin-top:auto; background:#FFF9EB; border:1px solid #F0D999; color:#5E4308; border-radius:9px; padding:9px 11px; font-size:12.6px; line-height:1.55; }
+    .tip-soft { margin-top:auto; background:var(--bg); border:1px solid var(--line); border-radius:9px; padding:9px 11px; font-size:12.6px; color:var(--ink); line-height:1.55; }
+    .pillar { background:rgba(255,255,255,.8); border:1px solid var(--line); border-radius:12px; padding:14px 15px; font-size:13.3px; color:var(--muted); }
+    .pillar strong { display:block; color:var(--ink); margin-bottom:4px; font-size:14px; }
+    code { font-family:"Cascadia Mono",Consolas,ui-monospace,monospace; font-size:.92em; background:rgba(20,63,75,.06); padding:1px 5px; border-radius:5px; }
+    footer { border-top:1px solid var(--line); padding-top:16px; font-size:12.6px; color:var(--muted); }
+    .foot-links { display:flex; flex-wrap:wrap; gap:15px; margin-bottom:9px; font-weight:600; }
+    footer p { margin:5px 0; }
+    @media (max-width:780px) { .hero { padding:20px 16px; } .btn-primary { width:100%; font-size:16px; } .steps,.pillars { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <svg width="42" height="42" viewBox="0 0 64 64" aria-hidden="true">
+          <defs><linearGradient id="xz-sea" x1="0" y1="0" x2=".85" y2="1"><stop offset="0" stop-color="#0E6F5E"/><stop offset="1" stop-color="#143F4B"/></linearGradient></defs>
+          <rect rx="15" width="64" height="64" fill="url(#xz-sea)"/>
+          <path fill="#FFFFFF" d="M36 8 33 39Q22 35 11 40Z M10 45Q20 41 31 43Q41 45 55 39Q46 52 34 53Q19 54 10 45Z"/>
+          <path fill="#91E9D3" d="M40 15Q47 25 51 36Q45 35 37 39Z"/>
+        </svg>
+        <div>
+          <div class="brand-title">行舟 Connect</div>
+          <div class="brand-sub">开源 Windows 智能分流客户端与 Linux 自建网关</div>
+        </div>
+      </div>
+      <nav class="nav-links" aria-label="快捷链接">
+        <a href="https://github.com/xar2003/xingzhou-connect" target="_blank" rel="noopener noreferrer">GitHub 开源仓库</a>
+        <a href="./latest.json">签名清单 latest.json</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="badge"><span class="badge-dot"></span>行舟 Connect · Windows 64 位免安装绿色版 · GPL-3.0 开源</div>
+        <h1 id="hero-title">纯净独享网关 · 多设备独立凭据 30 秒极速接入</h1>
+        <p class="lead">专为开发者、工程师与熟人多设备独立凭据协同打造。免安装解压即用，复制整段邀请口令即可一键导入连接，自动启用国内常用网站直连与 P2P/BT 下载直连保护，不干扰局域网与本地调试网口。</p>
+        <a id="dl-btn" class="btn-primary" href="./Xingzhou-Connect-0.9.8.zip">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+          <span id="dl-label">下载行舟 Connect v0.9.8 (Windows x64)</span>
+        </a>
+        <div id="dl-meta" class="dl-meta">文件大小 52.6 MB · 当前版本 v0.9.8 · Windows 10 / 11 64 位免安装绿色版（需 .NET Desktop Runtime 10 x64）</div>
+
+        <div class="sha-box">
+          <div class="sha-head">
+            <span>安装包 SHA-256 完整性校验与离线签名</span>
+            <div class="sha-actions">
+              <a href="./latest.json.sig">ECDSA 离线签名 (.sig)</a>
+              <button type="button" id="copy-sha" class="btn-copy">复制 SHA-256</button>
+            </div>
+          </div>
+          <code id="sha-val" class="sha-code">32f118e5fe7d75ce2dc7bf853a2e3d6883db8f512182e2290d8e78b5b47559c2</code>
+          <div id="sha-cmd" class="sha-cmd">PowerShell 校验：Get-FileHash .\Xingzhou-Connect-0.9.8.zip -Algorithm SHA256</div>
+        </div>
+
+        <div class="notes-box">
+          <h2 id="notes-title" class="notes-title">v0.9.8 版本要点</h2>
+          <ul id="notes-list" class="notes-list">
+            <li>支持微信邀请卡片与整段聊天口令自动提取，首次打开自动感应剪贴板「一键导入并立即连接」</li>
+            <li>内置纯净出口保护（ApplyCarpoolStarter）：自动配置 40 项国内常用站/云 CDN 与 13 款常见 P2P/BT 下载工具强制直连</li>
+            <li>内置 AnyTLS (TD-TLS-1 · REALITY · BBR 遥测)、WireGuard、AmneziaWG 四协议内核与多网卡精细分流</li>
+            <li>支持 ECDSA P-256 离线验签双源智能更新，所有节点凭据仅在本机使用 Windows DPAPI 加密存储</li>
+          </ul>
+        </div>
+      </section>
+
+      <section aria-labelledby="steps-title">
+        <div class="sec-head">
+          <h2 id="steps-title">好友邀请 / 多设备 30 秒极速接入</h2>
+          <span class="sec-tag">零命令行 · 无需手改配置</span>
+        </div>
+        <div class="steps">
+          <article class="step-card">
+            <div class="step-num">1</div>
+            <h3>第 1 步 · 下载并解压运行</h3>
+            <p>点击上方按钮下载压缩包，在 <code>.zip</code> 文件上<strong>右键「全部解压缩」</strong>后双击 <code>Xingzhou.Connect.exe</code>（请勿直接在压缩包预览窗内双击）。</p>
+            <div class="tip-amber"><strong>首次运行提示：</strong>因 Windows Authenticode 开源代码签名<strong>正在准备获取中</strong>，首次运行如遇 Windows 蓝框提示（“Windows 已保护你的电脑”）：点击<strong>「更多信息」→「仍要运行」</strong>即可，可核对上方 SHA-256 与 ECDSA 离线签名。</div>
+          </article>
+          <article class="step-card">
+            <div class="step-num">2</div>
+            <h3>第 2 步 · 复制整条邀请口令</h3>
+            <p>在微信/聊天窗口直接复制好友（或自己主设备）发来的<strong>整段邀请消息</strong>，无需手动截取链接。</p>
+            <div class="tip-soft"><strong>独立凭据协同：</strong>每位成员均拥有独立 32B PSK 密钥与 <code>:443</code> 托管专属订阅，互不干扰，服务端零域名/目标 IP 隐私日志。</div>
+          </article>
+          <article class="step-card">
+            <div class="step-num">3</div>
+            <h3>第 3 步 · 一键导入并立即连接</h3>
+            <p>打开行舟后首页会自动感应剪贴板口令，点击<strong>「一键导入并立即连接」</strong>即可自动启用国内常用网站直连与 P2P/BT 下载直连保护。</p>
+            <div class="tip-soft"><strong>纯净独享出口保护：</strong>自动将 40 项国内网站/云 CDN 与迅雷、qBittorrent、BitComet、Motrix、aria2c 等 13 款 P2P 工具设为强制直连。</div>
+          </article>
+        </div>
+      </section>
+
+      <section class="pillars" aria-label="核心架构与安全保障">
+        <div class="pillar"><strong>多网卡精细分流与调试口直通</strong>国内网站与办公软件原生直连，局域网私网段与次级以太网调试口（NAS / 树莓派 / 工业网口）保持原生直通，支持连接中零 UAC 热更新。</div>
+        <div class="pillar"><strong>自建网关 4 步图形化部署</strong>自有 Linux 主机可在「服务器部署」经一次性内存命名管道安全生成 Ed25519 密钥、自动开启防火墙与 BBR 调优并直连校验 443。</div>
+        <div class="pillar"><strong>加密传输与 BBR 遥测验签</strong>端侧会话池与云端内核 BBR 遥测直观可查；内置更新强制通过客户端内嵌 ECDSA P-256 公钥离线验签与 SHA-256 校验，失败自动回滚。</div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="foot-links">
+        <a href="https://github.com/xar2003/xingzhou-connect" target="_blank" rel="noopener noreferrer">GitHub 源码仓库</a>
+        <a href="https://github.com/xar2003/xingzhou-connect/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
+        <a href="./latest.json">更新清单 (./latest.json)</a>
+        <a href="./latest.json.sig">离线签名 (./latest.json.sig)</a>
+      </div>
+      <p><strong>开源协议与签名状态：</strong>本项目以 <strong>GNU General Public License v3.0 (GPL-3.0)</strong> 开源；Windows Authenticode 开源代码签名<strong>正在准备获取中</strong>，所有发行包均经公开 GitHub Actions 可复现构建并提供 SHA-256 与 ECDSA P-256 离线签名校验。</p>
+      <p><strong>零上传本地 DPAPI 隐私承诺：</strong>本页面无任何 Cookie、外部脚本或追踪器；客户端零统计、零后台上报，节点凭据仅经本机 Windows DPAPI（CurrentUser）加密保存，除非由用户明确请求，绝不向任何其他网络系统传输信息。</p>
+      <p><strong>纯粹工具声明：</strong>行舟 Connect 是完全开源的本地网络客户端与自建网关工具，不提供、不内置、也不售卖任何服务器节点、订阅或网络流量。</p>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      var btn = document.getElementById("dl-btn"), label = document.getElementById("dl-label"), meta = document.getElementById("dl-meta");
+      var shaVal = document.getElementById("sha-val"), shaCmd = document.getElementById("sha-cmd"), copyBtn = document.getElementById("copy-sha");
+      var notesTitle = document.getElementById("notes-title"), notesList = document.getElementById("notes-list"), hash = "32f118e5fe7d75ce2dc7bf853a2e3d6883db8f512182e2290d8e78b5b47559c2";
+
+      copyBtn.addEventListener("click", function () {
+        if (!hash) return;
+        var done = function () { copyBtn.textContent = "已复制 ✓"; setTimeout(function () { copyBtn.textContent = "复制 SHA-256"; }, 1800); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(hash).then(done, function () {});
+        } else {
+          var ta = document.createElement("textarea"); ta.value = hash; ta.style.position = "fixed"; ta.style.opacity = "0";
+          document.body.appendChild(ta); ta.select(); try { if (document.execCommand("copy")) done(); } catch (_) {} document.body.removeChild(ta);
+        }
+      });
+
+      fetch("./latest.json", { cache: "no-cache", credentials: "omit" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data || typeof data.version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(data.version)) return;
+          if (typeof data.asset_name !== "string" || !/^Xingzhou-Connect-[0-9A-Za-z._-]+\.zip$/.test(data.asset_name)) return;
+          if (typeof data.asset_sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(data.asset_sha256)) return;
+          if (typeof data.asset_size !== "number" || !isFinite(data.asset_size) || data.asset_size <= 0) return;
+
+          var mb = (data.asset_size / 1048576).toFixed(1) + " MB";
+          var pub = typeof data.published_utc === "string" && /^\d{4}-\d{2}-\d{2}/.test(data.published_utc) ? " · 发布于 " + data.published_utc.slice(0, 10) : "";
+          btn.setAttribute("href", "./" + data.asset_name);
+          label.textContent = "下载行舟 Connect v" + data.version + " (Windows x64)";
+          meta.textContent = "文件大小 " + mb + pub + " · Windows 10 / 11 64 位免安装绿色版（需 .NET Desktop Runtime 10 x64）";
+          hash = data.asset_sha256.toLowerCase();
+          shaVal.textContent = hash;
+          shaCmd.textContent = "PowerShell 校验：Get-FileHash .\\" + data.asset_name + " -Algorithm SHA256";
+          copyBtn.hidden = false;
+          notesTitle.textContent = "v" + data.version + " 版本要点";
+          if (Array.isArray(data.notes) && data.notes.length > 0) {
+            var frag = document.createDocumentFragment();
+            data.notes.slice(0, 8).forEach(function (n) {
+              if (typeof n === "string" && n.trim()) { var li = document.createElement("li"); li.textContent = n.trim(); frag.appendChild(li); }
+            });
+            if (frag.childNodes.length > 0) { notesList.textContent = ""; notesList.appendChild(frag); }
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>
